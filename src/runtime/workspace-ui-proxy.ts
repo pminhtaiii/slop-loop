@@ -123,11 +123,16 @@ export interface ConversationDispatchOptions {
   readonly fetch?: typeof globalThis.fetch | undefined;
 }
 
+export function studioScope(req: IncomingMessage, proxyToken: string): string {
+  const caller = req.headers['x-studio-caller'];
+  return createHash('sha256')
+    .update(proxyToken + ':' + (typeof caller === 'string' ? caller.trim() : ''))
+    .digest('hex');
+}
+
 export function tryDispatchConversationApi(opts: ConversationDispatchOptions): boolean {
   const { req, res, urlPath, proxyToken, activityRegistry } = opts;
-  const rawCaller = req.headers['x-studio-caller'];
-  const callerSub = typeof rawCaller === 'string' && rawCaller.trim() ? rawCaller.trim() : '';
-  const callerScope = createHash('sha256').update(`${proxyToken}:${callerSub}`).digest('hex');
+  const callerScope = studioScope(req, proxyToken);
 
   if (urlPath.startsWith('/api/activity/')) {
     const activityId = urlPath.slice('/api/activity/'.length);

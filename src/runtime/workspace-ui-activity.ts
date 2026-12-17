@@ -84,7 +84,7 @@ interface Subscriber {
 interface OperationEntry {
   readonly activityId: string;
   readonly ownerScope: string;
-  readonly workflow: ActivityWorkflow;
+  workflow: ActivityWorkflow;
   readonly bindingKey: string;
   readonly events: ActivityEventPayload[];
   readonly subscribers: Set<Subscriber>;
@@ -93,6 +93,8 @@ interface OperationEntry {
 
 export interface WorkspaceActivityRegistry {
   allocate(input: ActivityAllocationInput): ActivityAllocationResult;
+  /** Resolve a reserved default slot once, before its first event. */
+  bindIntake(activityId: string, workflow: 'repair' | 'questions'): boolean;
   emit(activityId: string, event: ActivityEventInput): ActivityEventPayload | null;
   stream(req: IncomingMessage, res: ServerResponse, activityId: string, callerScope: string): void;
   closeAll(): void;
@@ -184,8 +186,34 @@ function boundEventPayload(base: ActivityEventPayload): ActivityEventPayload {
 }
 
 function sendJsonError(res: ServerResponse, status: number, code: string, message: string, extra?: Readonly<Record<string, unknown>>): void {
+  sendActivityJson(res, status, { ok: false, error: { code, message, ...(extra ?? {}) } });
+}
+
+export async function readActivityBody(req: IncomingMessage): Promise<{ ok: true; v: Record<string, unknown> } | { ok: false; st: number; code: string }> {
+  const chunks: Buffer[] = [];
+  let bytes = 0;
+  try {
+    for await (const c of req) {
+      const buf = c as Buffer;
+      if ((bytes += buf.byteLength) > 262_144) return (req.resume(), { ok: false, st: 413, code: 'BODY_TOO_LARGE' });
+      chunks.push(buf);
+    }
+  } catch {
+    return { ok: false, st: 400, code: 'REQUEST_ERROR' };
+  }
+  const text = Buffer.concat(chunks, bytes).toString('utf8').trim();
+  if (!text) return { ok: true, v: {} };
+  try {
+    const p: unknown = JSON.parse(text);
+    return typeof p === 'object' && p !== null && !Array.isArray(p) ? { ok: true, v: p as Record<string, unknown> } : { ok: false, st: 400, code: 'INVALID_JSON' };
+  } catch {
+    return { ok: false, st: 400, code: 'INVALID_JSON' };
+  }
+}
+
+export function sendActivityJson(res: ServerResponse, status: number, body: unknown): void {
   if (res.writableEnded || res.destroyed) return;
-  const text = JSON.stringify({ ok: false, error: { code, message, ...(extra ?? {}) } });
+  const text = JSON.stringify(body);
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Content-Length': Buffer.byteLength(text, 'utf8'),
@@ -269,6 +297,13 @@ export function createWorkspaceActivityRegistry(options: WorkspaceActivityRegist
         finishedAtMs: null,
       });
       return { ok: true, activityId };
+    },
+
+    bindIntake(activityId, workflow) {
+      const entry = ops.get(activityId);
+      if (!entry || entry.workflow !== 'default' || entry.events.length) return false;
+      entry.workflow = workflow;
+      return true;
     },
 
     emit(activityId: string, event: ActivityEventInput): ActivityEventPayload | null {

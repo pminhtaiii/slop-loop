@@ -1,16 +1,30 @@
 /** Conversational UC-03 repair & UC-05 approval HTTP/SSE route handler for Studio. */
-import { randomUUID } from 'node:crypto';
+import { requestTargets, type StructuredSlot } from './studio-targets.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { executeRepair } from './workspace-ui-repair-request.ts';
+import {
+  sendJson,
+  sendErr,
+  okRes,
+  codeOf,
+  refusedStart,
+  expOf,
+  unwrap,
+  executeRepair,
+  isObj,
+  readBody,
+  parseStart,
+  only,
+  txt,
+  intOf,
+  parseDecision,
+  parseContinue,
+  parseAnswer,
+  idOf,
+} from './workspace-ui-repair-request.ts';
 import { sanitizeActivityText, type ActivityKind, type WorkspaceActivityRegistry } from './workspace-ui-activity.ts';
 import { matchWorkspaceRoute } from './workspace-ui-routes.ts';
 
-const MAX_BODY = 64 * 1024;
 const TIMEOUT_MS = 120_000;
-const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
-const CODE_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/u;
-const SHA_RE = /^sha256:[a-f0-9]{64}$/u;
-const QD_RE = /^(?:sha256:)?[a-f0-9]{64}$/u;
 const STAGES: Readonly<Record<string, string>> = {
   investigation_completed: 'investigate',
   plan_proposed: 'proposed_plan',
@@ -24,6 +38,7 @@ const STAGES: Readonly<Record<string, string>> = {
 
 export interface ConversationRepairContext {
   readonly activity: WorkspaceActivityRegistry;
+  readonly acceptVersion?: ((id: string, version: number | undefined, experiment: Obj) => boolean) | undefined;
   readonly getTargetUrl: () => string | undefined;
   readonly isMissingRepairHost: () => boolean;
   readonly operatorToken: string;
@@ -33,109 +48,6 @@ export interface ConversationRepairContext {
 }
 
 type Obj = Record<string, unknown>;
-const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v) && [Object.prototype, null].includes(Object.getPrototypeOf(v) as object | null);
-const only = (o: Obj, ks: readonly string[]) => Object.keys(o).every(k => ks.includes(k));
-const txt = (v: unknown, max = 4096) => (typeof v === 'string' && v.trim() && Buffer.byteLength(v, 'utf8') <= max ? v.trim() : undefined);
-const listOk = (v: unknown, maxI: number, maxB: number) => Array.isArray(v) && v.length <= maxI && v.every(x => txt(x, maxB));
-const idOf = (v: unknown) => (typeof v === 'string' && ID_RE.test(v) ? v : undefined);
-const intOf = (v: unknown, min: number) => (typeof v === 'number' && Number.isSafeInteger(v) && v >= min ? v : undefined);
-const codeOf = (v: unknown, fb = 'UPSTREAM_ERROR') => (typeof v === 'string' && CODE_RE.test(v) ? v : fb);
-const unwrap = (b: unknown) => (isObj(b) ? (isObj(b['result']) ? b['result'] : b) : undefined);
-const expOf = (b: unknown) => {
-  const i = unwrap(b),
-    e = i && isObj(i['experiment']) ? i['experiment'] : i;
-  return e && idOf(e['id']) ? e : undefined;
-};
-
-const sendJson = (res: ServerResponse, s: number, body: unknown) => {
-  if (res.writableEnded || res.destroyed) return;
-  const raw = JSON.stringify(body);
-  res.writeHead(s, {
-    'Content-Type': 'application/json; charset=utf-8',
-    'Content-Length': Buffer.byteLength(raw, 'utf8'),
-    'Cache-Control': 'no-store',
-    'X-Content-Type-Options': 'nosniff',
-    'Referrer-Policy': 'no-referrer',
-  });
-  res.end(raw);
-};
-
-const okRes = (res: ServerResponse, result: unknown) => sendJson(res, 202, { ok: true, result });
-const sendErr = (res: ServerResponse, s: number, c: string, m: string, aid?: string) =>
-  sendJson(res, s, { ok: false, error: { code: codeOf(c, 'REQUEST_FAILED'), message: sanitizeActivityText(m, 240), ...(aid ? { activityId: aid } : {}) } });
-
-async function readBody(req: IncomingMessage): Promise<Obj | [number, string, string]> {
-  const buf: Buffer[] = [];
-  let n = 0;
-  try {
-    for await (const c of req) {
-      const ch = Buffer.from(c as Uint8Array);
-      if ((n += ch.byteLength) > MAX_BODY) return [413, 'REQUEST_TOO_LARGE', 'Too large.'];
-      buf.push(ch);
-    }
-    const raw = Buffer.concat(buf).toString('utf8').trim(),
-      p: unknown = raw ? JSON.parse(raw) : null;
-    return isObj(p) ? p : [400, 'INVALID_REQUEST', 'Object required.'];
-  } catch {
-    return [400, 'INVALID_JSON', 'Invalid JSON.'];
-  }
-}
-
-function parseStart(b: Obj) {
-  if (!only(b, ['profileId', 'source', 'idempotencyKey'])) return;
-  const pid = b['profileId'] === undefined ? undefined : txt(b['profileId'], 128),
-    key = b['idempotencyKey'] === undefined ? `rep-${randomUUID()}` : idOf(b['idempotencyKey']),
-    s = b['source'];
-  if ((b['profileId'] !== undefined && !pid) || !key || !isObj(s)) return;
-  if (s['kind'] === 'catalog') {
-    return only(s, ['kind', 'caseIds']) && Array.isArray(s['caseIds']) && s['caseIds'].length && listOk(s['caseIds'], 128, 128)
-      ? { ...(pid ? { profileId: pid } : {}), idempotencyKey: key, source: s }
-      : undefined;
-  }
-  if (s['kind'] !== 'bug' || !only(s, ['kind', 'repositoryId', 'checkSetId', 'bugInput']) || !txt(s['repositoryId'], 128) || !txt(s['checkSetId'], 128) || !isObj(s['bugInput'])) return;
-  const bug = s['bugInput'];
-  if (!only(bug, ['goal', 'observedBehavior', 'expectedBehavior', 'reproduction', 'acceptanceCriteria', 'constraints'])) return;
-  if (!txt(bug['goal']) || !txt(bug['observedBehavior']) || !txt(bug['expectedBehavior']) || (bug['reproduction'] !== undefined && typeof bug['reproduction'] !== 'string')) return;
-  if ((bug['acceptanceCriteria'] !== undefined && !listOk(bug['acceptanceCriteria'], 16, 1024)) || (bug['constraints'] !== undefined && !listOk(bug['constraints'], 16, 1024))) return;
-  return { ...(pid ? { profileId: pid } : {}), idempotencyKey: key, source: s };
-}
-
-function parseDecision(b: Obj) {
-  if (!only(b, ['presentationDigest', 'expectedVersion', 'decision', 'idempotencyKey'])) return;
-  const pd = b['presentationDigest'],
-    ev = intOf(b['expectedVersion'], 1),
-    dec = b['decision'],
-    key = idOf(b['idempotencyKey']);
-  return typeof pd === 'string' && SHA_RE.test(pd) && ev !== undefined && (dec === 'approve' || dec === 'reject') && key
-    ? { presentationDigest: pd, expectedVersion: ev, decision: dec, idempotencyKey: key }
-    : undefined;
-}
-
-function parseContinue(b: Obj) {
-  if (!only(b, ['kind', 'expectedTaskVersion', 'expectedControlVersion', 'feedback', 'decisionRef', 'idempotencyKey'])) return;
-  const k = b['kind'],
-    tv = intOf(b['expectedTaskVersion'], k === 'end' ? 0 : 1),
-    cv = intOf(b['expectedControlVersion'], 0),
-    fb = b['feedback'] === undefined ? undefined : txt(b['feedback'], 4096),
-    dr = b['decisionRef'] === undefined ? undefined : idOf(b['decisionRef']),
-    key = b['idempotencyKey'] === undefined ? `dir-${randomUUID()}` : idOf(b['idempotencyKey']);
-  return (k === 'resume' || k === 'revise' || k === 'end') && tv !== undefined && cv !== undefined && (b['feedback'] === undefined || fb) && (b['decisionRef'] === undefined || dr) && key
-    ? { kind: k, expectedTaskVersion: tv, expectedControlVersion: cv, feedback: fb, decisionRef: dr, idempotencyKey: key }
-    : undefined;
-}
-
-function parseAnswer(b: Obj) {
-  if (!only(b, ['questionId', 'questionDigest', 'experimentVersion', 'expectedVersion', 'answers', 'idempotencyKey'])) return;
-  const qid = idOf(b['questionId']),
-    qd = b['questionDigest'],
-    ev = intOf(b['expectedVersion'] ?? b['experimentVersion'], 1),
-    key = b['idempotencyKey'] === undefined ? `ans-${randomUUID()}` : idOf(b['idempotencyKey']),
-    raw = b['answers'];
-  return qid && typeof qd === 'string' && QD_RE.test(qd) && ev !== undefined && key && Array.isArray(raw) && raw.length && listOk(raw, 16, 1024)
-    ? { questionId: qid, questionDigest: qd, expectedVersion: ev, answers: (raw as string[]).map(s => s.trim()), idempotencyKey: key }
-    : undefined;
-}
-
 function originOf(c: ConversationRepairContext) {
   const raw = c.isMissingRepairHost() ? undefined : c.getTargetUrl();
   if (!raw) return undefined;
@@ -180,7 +92,9 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
           : await (ctx.fetch ?? globalThis.fetch)(o + p, { method: m, redirect: 'error', headers, signal, ...(m === 'POST' ? { body } : {}) });
       status = r.status;
       const t = await r.text();
-      return { ok: true as const, status, body: t ? (JSON.parse(t) as unknown) : null };
+      const result: unknown = t ? JSON.parse(t) : null;
+      if (executionId && status < 300 && expOf(result)?.['id'] !== executionId) return { ok: false as const, status: 502, c: 'INVALID_EXPERIMENT_RESPONSE', m: 'Wrong experiment.' };
+      return { ok: true as const, status, body: result };
     } catch (err) {
       if (err instanceof SyntaxError) return { ok: false as const, status: status >= 400 ? status : 502, c: 'UPSTREAM_INVALID_JSON', m: 'Non-JSON.' };
       const to = err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError');
@@ -230,13 +144,19 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
 
   async function projectResult(aid: string, init: Obj, fcInit = false) {
     const tr = { idx: 0, fc: fcInit, diff: false };
+    const id = String(init['id']);
+    const stale = () => emit(aid, 'waiting', 'status_unknown', 'Stale experiment state. Reload before continuing.', id);
+    const version = intOf(init['version'], 0);
+    if (ctx.acceptVersion && !ctx.acceptVersion(id, version, init)) return void stale();
     let cur = init;
     project(aid, cur, tr);
     if (cur['status'] === 'running') {
       const b = await callOk(aid, 'GET', `/api/experiments/${encodeURIComponent(String(cur['id']))}`);
       if (b === undefined) return;
       const next = expOf(b);
-      if (!next) return void fail(aid, 'INVALID_EXPERIMENT_RESPONSE', 'Invalid state.');
+      if (!next || next['id'] !== cur['id']) return void fail(aid, 'INVALID_EXPERIMENT_RESPONSE', 'Invalid state.');
+      const nextVersion = intOf(next['version'], 0);
+      if ((version !== undefined && (nextVersion ?? -1) < version) || (ctx.acceptVersion && !ctx.acceptVersion(id, nextVersion, next))) return void stale();
       cur = next;
       project(aid, cur, tr);
     }
@@ -247,35 +167,85 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
       code = st.toUpperCase().replace(/-/g, '_'),
       d = { status: st, ...(ver !== undefined ? { version: ver } : {}) };
     if (st === 'waiting-approval' || st === 'waiting-info') emit(aid, 'waiting', st === 'waiting-approval' ? 'approval_pending' : 'clarification_pending', 'Awaiting input.', eid, code, d);
-    else if (st === 'completed') emit(aid, 'completed', 'deliver', 'Completed.', eid, code, d);
-    else fail(aid, code, 'Ended without completion.', eid);
+    else if (st === 'completed') {
+      const milestones: unknown[] = Array.isArray(cur['milestones']) ? cur['milestones'] : [];
+      const latest = milestones.findLast(m => isObj(m) && (m['kind'] === 'verification_completed' || m['kind'] === 'patch_applied'));
+      if (isObj(latest) && latest['kind'] === 'verification_completed' && latest['outcome'] === 'failure') fail(aid, 'VERIFICATION_FAILED', 'Verification failed.', eid);
+      else emit(aid, 'completed', 'deliver', 'Completed.', eid, code, d);
+    } else fail(aid, code, 'Ended without completion.', eid);
   }
 
   async function contDir(aid: string, eid: string, dr: Obj, pfx: string) {
     const rcpt = isObj(dr['receipt']) ? dr['receipt'] : undefined,
-      de = expOf(dr),
+      de = expOf(dr, true),
       ref = rcpt ? idOf(rcpt['receiptRef']) : undefined,
       ver = de ? intOf(de['version'], 1) : undefined;
     if (!ref || ver === undefined) return void fail(aid, 'CONTINUATION_UNAVAILABLE', 'Missing receipt.', eid);
     executionId = eid;
     const b = await callOk(aid, 'POST', `/api/experiments/${encodeURIComponent(eid)}/continue`, { idempotencyKey: `${pfx}-cont`, expectedVersion: ver, directionRef: ref });
     const exp = b === undefined ? undefined : expOf(b);
-    if (b !== undefined && !exp) return void fail(aid, 'INVALID_EXPERIMENT_RESPONSE', 'Invalid continuation.', eid);
+    if (b !== undefined && exp?.['id'] !== eid) return void fail(aid, 'INVALID_EXPERIMENT_RESPONSE', 'Invalid continuation.', eid);
     if (exp) await projectResult(aid, exp, true);
   }
 
-  async function admit<T>(req: IncomingMessage, res: ServerResponse, scope: string, bind: (v: T) => string, parse: (b: Obj) => T | undefined, eid?: string) {
+  async function admit<T>(req: IncomingMessage, res: ServerResponse, scope: string, bind: (v: T) => string, parse: (b: Obj) => T | undefined | Promise<T | undefined>, eid?: string) {
     const body = await readBody(req);
     if (Array.isArray(body)) return void sendErr(res, ...body);
-    const v = parse(body);
+    const registry = !eid ? requestTargets(req) : undefined;
+    const targets = 'selection' in body ? registry : undefined;
+    const key = targets && idOf(body['idempotencyKey']);
+    if (targets && !key) return void sendErr(res, 400, 'INVALID_REQUEST', 'Invalid request payload.');
+    const prior = key && targets?.structuredStart(scope, 'rep-s:' + key, body);
+    if (prior) {
+      if (!prior.ok) return void sendErr(res, prior.status, prior.code, 'Cannot admit request.');
+      return void okRes(res, { activityId: prior.activityId });
+    }
+    if (registry?.pendingRepairs.has(scope)) return void sendErr(res, 409, 'ADMISSION_UNKNOWN', 'Reconcile the current repair with the operator.');
+    const v = await parse(body);
     if (!v) return void sendErr(res, 400, 'INVALID_REQUEST', 'Invalid request payload.');
-    const slot = ctx.activity.allocate({ ownerScope: scope, workflow: 'repair', bindingKey: bind(v) });
-    if (!slot.ok) return void sendErr(res, slot.status, slot.code, 'Capacity exhausted.');
+    const bindingKey = bind(v);
+    const allocate = () => ctx.activity.allocate({ ownerScope: scope, workflow: 'repair', bindingKey });
+    const slot: StructuredSlot = targets?.structuredStart(scope, bindingKey, body, allocate) ?? allocate();
+    if (!slot.ok) return void sendErr(res, slot.status, slot.code, 'Cannot admit request.');
+    if (slot.replay) return void okRes(res, { activityId: slot.activityId });
     emit(slot.activityId, 'started', 'admitted', 'Admitted.', eid);
-    return { v, id: slot.activityId };
+    return { v, id: slot.activityId, release: slot.release };
   }
 
-  return { emit, fail, callUp, callOk, projectResult, contDir, admit };
+  async function start(aid: string, body: NonNullable<ReturnType<typeof parseStart>>, remember: (id: string) => void, release?: () => Promise<void>): Promise<true | undefined> {
+    emit(aid, 'progress', 'investigating', 'Starting investigation.');
+    const up = await callUp('POST', '/api/experiments', body, aid);
+    const exp = up.ok && up.status >= 200 && up.status < 300 ? expOf(up.body) : undefined;
+    if (exp) {
+      remember(String(exp['id']));
+      await projectResult(aid, exp);
+      return;
+    }
+    // Only a definitive refusal without an earlier admission hint permits cleanup and retry.
+    if (!executionId && up.ok && refusedStart(up.status, up.body)) {
+      await release?.();
+      const error = upErr(up);
+      fail(aid, error.c, error.m);
+      return true;
+    }
+    emit(aid, 'waiting', 'status_unknown', 'Outcome unknown. Reconcile with the operator.', executionId, up.ok ? undefined : up.c);
+    return;
+  }
+
+  return { emit, fail, callUp, callOk, projectResult, contDir, admit, start };
+}
+
+/** Dispatch exactly once after intake reservation. Lost owner receipts are ambiguous. */
+export async function startIntakeRepair(
+  ctx: ConversationRepairContext,
+  aid: string,
+  body: NonNullable<ReturnType<typeof parseStart>>,
+  remember: (id: string) => void,
+  discard: () => Promise<void>,
+): Promise<true | undefined> {
+  const origin = originOf(ctx);
+  if (!origin) return;
+  return makeOps(ctx, origin).start(aid, body, remember, discard);
 }
 
 export async function handleConversationRepairRoute(req: IncomingMessage, res: ServerResponse, urlPath: string, callerScope: string, ctx: ConversationRepairContext): Promise<boolean> {
@@ -283,19 +253,56 @@ export async function handleConversationRepairRoute(req: IncomingMessage, res: S
   if (!route || !route.name.startsWith('repair')) return false;
   const origin = originOf(ctx);
   if (!origin) return (sendErr(res, 503, 'REAL_REPAIR_HOST_REQUIRED', 'Configure --host or --target.'), true);
-  const ops = makeOps(ctx, origin);
+  const targets = requestTargets(req);
+  const owner = targets?.owner(callerScope, route.params['id'] ?? '');
+  if (targets && route.name !== 'repairStartAsync' && !owner) return (sendErr(res, 409, 'OWNER_UNAVAILABLE', 'No unique repair owner. Reconcile with the operator.'), true);
+  const acceptVersion = targets?.acceptVersion.bind(targets, callerScope);
+  let ops = makeOps({ ...ctx, fetch: owner ?? ctx.fetch, acceptVersion }, origin);
+  let selected: Awaited<ReturnType<NonNullable<typeof targets>['resolve']>>;
 
   if (route.name === 'repairStartAsync') {
-    const a = await ops.admit(req, res, callerScope, v => `rep-s:${v.idempotencyKey}`, parseStart);
+    const a = await ops.admit<NonNullable<ReturnType<typeof parseStart>>>(
+      req,
+      res,
+      callerScope,
+      v => `rep-s:${v.idempotencyKey}`,
+      async body => {
+        if (!('selection' in body)) return parseStart(body);
+        const bugInput = body['bugInput'];
+        if (!only(body, ['selection', 'idempotencyKey', 'bugInput']) || !isObj(bugInput) || 'reproduction' in bugInput) return;
+        selected = await targets?.resolve(req, body['selection']);
+        if (!selected?.target.repair) return;
+        const { profileId, repositoryId, checkSetId } = selected.target.repair;
+        const { reproduction } = selected.target.repair;
+        return parseStart({ profileId, idempotencyKey: body['idempotencyKey'], source: { kind: 'bug', repositoryId, checkSetId, bugInput: reproduction ? { ...bugInput, reproduction } : bugInput } });
+      },
+    );
     if (!a) return true;
+    const selectedOwner = await selected?.prepareRepair().catch(() => undefined);
+    if ((selected && !selectedOwner) || targets?.pendingRepairs.has(callerScope)) {
+      a.release?.();
+      await selected?.discard();
+      const code = selected && !selectedOwner ? 'TARGET_UNAVAILABLE' : 'ADMISSION_UNKNOWN';
+      ops.fail(a.id, code, 'Repair was not dispatched.');
+      sendErr(res, 409, code, 'Repair was not dispatched.', a.id);
+      return true;
+    }
+    if (selectedOwner) ops = makeOps({ ...ctx, fetch: selectedOwner, acceptVersion }, origin);
+    targets?.pendingRepairs.add(callerScope);
     okRes(res, { activityId: a.id });
-    void (async () => {
-      ops.emit(a.id, 'progress', 'investigating', 'Starting investigation.');
-      const b = await ops.callOk(a.id, 'POST', '/api/experiments', { ...(a.v.profileId ? { profileId: a.v.profileId } : {}), idempotencyKey: a.v.idempotencyKey, source: a.v.source });
-      const exp = b === undefined ? undefined : expOf(b);
-      if (b !== undefined && !exp) return void ops.fail(a.id, 'INVALID_EXPERIMENT_RESPONSE', 'Invalid response.');
-      if (exp) await ops.projectResult(a.id, exp);
-    })();
+    void ops.start(
+      a.id,
+      a.v,
+      id => {
+        targets?.pendingRepairs.delete(callerScope);
+        targets?.remember(callerScope, id, selectedOwner ?? ctx.fetch ?? globalThis.fetch);
+      },
+      async () => {
+        targets?.pendingRepairs.delete(callerScope);
+        a.release?.();
+        await selected?.discard();
+      },
+    );
     return true;
   }
 
@@ -306,6 +313,11 @@ export async function handleConversationRepairRoute(req: IncomingMessage, res: S
 
   if (route.name === 'repairStateRefresh' || route.name === 'repairApprovalRead') {
     const up = await ops.callUp('GET', `/api/experiments/${enc}${route.name === 'repairApprovalRead' ? '/approval' : ''}`);
+    if (up.ok && up.status < 400 && route.name === 'repairStateRefresh') {
+      const exp = expOf(up.body);
+      if (exp?.['id'] !== rawId || (acceptVersion && !acceptVersion(rawId, intOf(exp['version'], 0), exp)))
+        return (sendErr(res, 502, 'INVALID_EXPERIMENT_RESPONSE', 'Invalid or stale experiment.'), true);
+    }
     if (up.ok && up.status < 400) sendJson(res, up.status, up.body ?? { ok: true, result: null });
     else {
       const e = upErr(up);
@@ -344,7 +356,10 @@ export async function handleConversationRepairRoute(req: IncomingMessage, res: S
     const op = await postOp('rep-c', 'directions', parseContinue);
     if (!op) return true;
     const dr = unwrap(op.up);
-    if (!dr) return rej(op.id, 502, 'INVALID_DIRECTION_RESPONSE', 'Bad direction.');
+    const direction = expOf(dr, true);
+    const version = direction && intOf(direction['version'], 1);
+    if (!dr || direction?.['id'] !== rawId || version === undefined || (acceptVersion && !acceptVersion(rawId, version, direction)))
+      return rej(op.id, 502, 'INVALID_DIRECTION_RESPONSE', 'Bad direction.');
     okRes(res, { activityId: op.id, direction: dr });
     if (op.v.kind === 'end') ops.emit(op.id, 'completed', 'ended', 'Stopped.', rawId, 'ENDED');
     else {
@@ -358,7 +373,7 @@ export async function handleConversationRepairRoute(req: IncomingMessage, res: S
     const op = await postOp('rep-a', 'answers', parseAnswer);
     if (!op) return true;
     const exp = expOf(op.up);
-    if (!exp) return rej(op.id, 502, 'INVALID_EXPERIMENT_RESPONSE', 'Bad state.');
+    if (exp?.['id'] !== rawId) return rej(op.id, 502, 'INVALID_EXPERIMENT_RESPONSE', 'Bad state.');
     okRes(res, { activityId: op.id, experiment: exp });
     ops.emit(op.id, 'progress', 'answers_recorded', 'Answers recorded.', rawId);
     await ops.projectResult(op.id, exp);

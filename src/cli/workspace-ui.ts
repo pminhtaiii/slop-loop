@@ -1,4 +1,7 @@
 /** Loopback Studio documents, authenticated local operations and console proxy. */
+import { createIntake } from '../runtime/studio-intake.ts';
+import type { IntakeProvider } from '../runtime/studio-intake-provider.ts';
+import { createTargetRegistry, type StudioTargets } from '../runtime/studio-targets.ts';
 import { resolveTriageTarget } from '../runtime/workspace-ui-target.ts';
 import { resolveCanonicalPath } from '../runtime/uc01-http-support.ts';
 import { randomBytes } from 'node:crypto';
@@ -27,7 +30,7 @@ import { createRecoveryOwner } from '../runtime/studio-recovery.ts';
 import { inspectReview, type ReviewHost } from '../runtime/studio-review.ts';
 
 export interface WorkspaceUiCliArgs {
-  readonly studio?: { recovery?: StudioOwners['recovery']; reviewHost?: ReviewHost };
+  readonly studio?: { targets?: StudioTargets; intake?: IntakeProvider; auto?: IntakeProvider; recovery?: StudioOwners['recovery']; reviewHost?: ReviewHost };
   readonly targetUrl?: string | undefined;
   readonly hostPath?: string | undefined;
   readonly standalone?: boolean | undefined;
@@ -153,7 +156,7 @@ export function parseWorkspaceUiArgs(args: readonly string[]): WorkspaceUiCliArg
 
 export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promise<WorkspaceUiServer> {
   const proxyTimeoutMs = requireProxyTimeout(options.proxyTimeoutMs);
-  // Programmatic callers historically supplied the harness through repoRoot.
+  // Legacy callers pass the harness through repoRoot.
   const harness = resolve(options.harnessRoot ?? options.repoRoot ?? process.cwd());
   const repoRoot = resolve(options.harnessRoot ?? process.cwd(), options.repoRoot ?? '.');
   if (!statSync(repoRoot, { throwIfNoEntry: false })?.isDirectory()) {
@@ -244,6 +247,11 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
     },
     proxyTimeoutMs,
   );
+  const missingHost = Boolean(options.live) && !options.hostPath && !options.targetUrl;
+  const repairTimeoutMs = options.proxyTimeoutMs ?? 90 * 60_000;
+  const getUc02TargetUrl = () => (options.live ? uc02TargetUrl : (uc02TargetUrl ?? targetUrl));
+  const targets = options.studio?.targets ? createTargetRegistry(options.studio.targets, proxyToken, getUc02TargetUrl, targetUrl) : undefined;
+  const intake = createIntake(options.studio?.intake, activityRegistry, proxyToken, missingHost ? undefined : targetUrl, options.studio?.auto, getUc02TargetUrl, repairTimeoutMs);
   const server = createServer((req, res) => {
     const urlPath = (req.url ?? '/').split('?')[0] ?? '/';
     const method = req.method ?? 'GET';
@@ -272,6 +280,22 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
       }
     }
 
+    if (targets) targets.attach(req);
+    if (urlPath === '/api/conversations/intake') {
+      void intake.handle(req, res).catch(() => sendWorkspaceJsonError(res, 500, 'UNKNOWN', 'Check intake status.'));
+      return;
+    }
+    if (urlPath === '/api/conversations/targets') {
+      if (!targets || method !== 'GET') return sendWorkspaceJsonError(res, 404, 'UNAVAILABLE', 'Targets unavailable.');
+      void targets
+        .list(req)
+        .then(result => {
+          res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify({ ok: true, result }));
+        })
+        .catch(() => sendWorkspaceJsonError(res, 503, 'UNAVAILABLE', 'Targets unavailable.'));
+      return;
+    }
     if (urlPath === '/api/studio' || /^\/api\/activity\/[a-f0-9-]{36}(?:\/result)?$/.test(urlPath)) {
       void studio.handle(req, res, urlPath).catch(() => sendWorkspaceJsonError(res, 500, 'UNAVAILABLE', 'Inspect current state.'));
       return;
@@ -287,7 +311,7 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
         sendWorkspacePage(req, res, renderWorkspaceUiHtml(target));
         return;
       case 'conversation':
-        sendWorkspacePage(req, res, renderConversationUiHtml(destination.workflow, !!options.studio, target?.id, target?.name));
+        sendWorkspacePage(req, res, renderConversationUiHtml(destination.workflow, !!options.studio, target?.id, target?.name, !!targets, !!targets && options.studio?.auto?.allowed === true));
         return;
       case 'local': {
         if (
@@ -298,10 +322,10 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
             proxyToken,
             activityRegistry,
             triageRoute,
-            getUc02TargetUrl: () => uc02TargetUrl ?? targetUrl,
-            repairTimeoutMs: options.proxyTimeoutMs ?? 90 * 60_000,
+            getUc02TargetUrl,
+            repairTimeoutMs,
             getRepairTargetUrl: () => (resolvedTarget === 'standalone' ? undefined : resolvedTarget),
-            isMissingRepairHost: () => resolvedTarget === 'standalone' || (Boolean(options.live) && !options.hostPath && !options.targetUrl),
+            isMissingRepairHost: () => resolvedTarget === 'standalone' || missingHost,
             fetch: options.fetch,
           })
         ) {
@@ -385,6 +409,7 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
         activityRegistry.closeAll();
         studio.close();
         await new Promise<void>(resolveClose => server.close(() => resolveClose()));
+        await targets?.close();
         if (closeEmbedded) await closeEmbedded();
       },
     };
