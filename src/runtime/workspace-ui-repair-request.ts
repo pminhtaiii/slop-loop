@@ -158,7 +158,7 @@ export function parseAnswer(b: Obj): { questionId: string; questionDigest: strin
     : undefined;
 }
 
-export function upErr(up: { ok: true; status: number; body: unknown } | { ok: false; status: number; c: string; m: string }) {
+export function upErr(up: { ok: true; status: number; body: unknown } | { ok: false; status: number; c: string; m: string }): { c: string; m: string } {
   if (!up.ok) return { c: up.c, m: up.m };
   const fb = `HTTP_${up.status}`,
     e = isObj(up.body) ? up.body['error'] : undefined,
