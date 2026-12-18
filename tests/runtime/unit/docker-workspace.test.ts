@@ -1,4 +1,4 @@
-import {CommandViews} from '../../../src/foundation/docker-command-views.ts';
+import { CommandViews } from '../../../src/foundation/docker-command-views.ts';
 import { inDockerCheck, collectDockerTiming, timeDocker } from '../../../src/foundation/docker-operation-timing.ts';
 import { runArguments } from '../../../src/foundation/docker-controller-argv.ts';
 import test from 'node:test';
@@ -4654,13 +4654,19 @@ test('required checks mount private tmpfs and discard reuse after failed executi
   assert.equal(manager.getActiveCommandView(workspaceId), null);
 });
 
-test('a same-name volume containing foreign bytes cannot satisfy a reuse hit',async()=>{
- const controller=new FakeDockerLifecycleController();
- const manager=new DockerWorkspaceManager({controller});
- const {view,ws}=await setupWorkspaceWithAdmittedView(manager,controller);
- const registry=new CommandViews();
- registry.publish(view,'owner');
- const volume={getWorkspaceViewVolumes:()=>[view.viewId],measureRepositoryVolume:async()=>({canonicalRevisionDigest:view.canonicalRevisionDigest,entries:[createSnapshotEntry('src/solution.py','changed'),createSnapshotEntry('tests/test_solution.py','def test_solve(): pass\n')]})};
- await assert.rejects(registry.canReuse(view,'owner',volume,undefined,1),/STALE_COMMAND_VIEW/);
- assert.equal(registry.current(ws.workspaceId,view.canonicalRevisionDigest),null);
+test('a same-name volume containing foreign bytes cannot satisfy a reuse hit', async () => {
+  const controller = new FakeDockerLifecycleController();
+  const manager = new DockerWorkspaceManager({ controller });
+  const { view, ws } = await setupWorkspaceWithAdmittedView(manager, controller);
+  const registry = new CommandViews();
+  registry.publish(view, 'owner');
+  const volume = {
+    getWorkspaceViewVolumes: () => [view.viewId],
+    measureRepositoryVolume: async () => ({
+      canonicalRevisionDigest: view.canonicalRevisionDigest,
+      entries: [createSnapshotEntry('src/solution.py', 'changed'), createSnapshotEntry('tests/test_solution.py', 'def test_solve(): pass\n')],
+    }),
+  };
+  await assert.rejects(registry.canReuse(view, 'owner', volume, undefined, 1), /STALE_COMMAND_VIEW/);
+  assert.equal(registry.current(ws.workspaceId, view.canonicalRevisionDigest), null);
 });
