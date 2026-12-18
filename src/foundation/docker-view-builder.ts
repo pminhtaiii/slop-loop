@@ -136,11 +136,13 @@ export async function buildDockerCommandView(params: CommandViewOwnerBindingPara
     throw new Error('CONTROLLER_MATERIALIZE_METHOD_REQUIRED: Injected controller missing materializeView method');
   }
 
+  const snapshotOf = controller.getCanonicalSnapshot.bind(controller);
+  const materialize = controller.materializeView.bind(controller);
   // Section 10 Case 20: Command-view builder participates in workspace gate
   const gateLease = await operations.acquireReadLease(params.workspaceId, requestedRev ?? initialRev);
   let finishValidation: ReturnType<typeof beginValidation> | undefined;
   try {
-    const snapshot: CanonicalRepositorySnapshot = await timeDocker('snapshot', () => controller.getCanonicalSnapshot!(params.workspaceId));
+    const snapshot: CanonicalRepositorySnapshot = await timeDocker('snapshot', () => snapshotOf(params.workspaceId));
     finishValidation = beginValidation();
     if (!snapshot || typeof snapshot !== 'object') {
       throw new Error('INVALID_SNAPSHOT: Controller returned invalid snapshot');
@@ -330,7 +332,7 @@ export async function buildDockerCommandView(params: CommandViewOwnerBindingPara
       operations.invalidateViews(params.workspaceId);
       // Materialize view on controller passing permitted bytes only and read-only view identity
       await timeDocker('materialize', () =>
-        controller.materializeView!({
+        materialize({
           view: commandView,
           files: Object.freeze({ ...permittedBytes }),
         }),

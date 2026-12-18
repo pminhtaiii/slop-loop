@@ -34,7 +34,7 @@ export class DockerWorkspaceManager {
   private readonly canonicalVolumes = new Map<string, { readonly repoVolumeId: string; readonly scratchVolumeId: string }>();
   private readonly canonicalRevisions = new Map<string, string>();
   readonly #views = new CommandViews();
-  usesIsolatedScratch(view: CommandView) {
+  usesIsolatedScratch(view: CommandView): boolean {
     return this.#views.isBound(view);
   }
   private readonly activeWriterLeases = new Map<string, WorkspaceLease>();
@@ -345,13 +345,15 @@ export class DockerWorkspaceManager {
 
   admitMeasuredCommandView(params: CommandViewOwnerBindingParams, operation?: WorkspaceEffectScope): Promise<IssuedCommandView> {
     let published: IssuedCommandView | undefined;
-    return this.within(params?.workspaceId, 'command-view', operation, async scope => {
-      published = await this.#admit(params, scope);
-      return published;
-    }).catch(error => {
-      if (params?.reuseBinding || (published && this.#views.active.get(params.workspaceId) === published.view)) this.#views.active.delete(params.workspaceId);
-      throw error;
-    });
+    return this.#views.serialize(params?.workspaceId, () =>
+      this.within(params?.workspaceId, 'command-view', operation, async scope => {
+        published = await this.#admit(params, scope);
+        return published;
+      }).catch(error => {
+        if (published && this.#views.active.get(params.workspaceId) === published.view) this.#views.active.delete(params.workspaceId);
+        throw error;
+      }),
+    );
   }
 
   #admit(params: CommandViewOwnerBindingParams, operation: WorkspaceEffectScope | undefined): Promise<IssuedCommandView> {

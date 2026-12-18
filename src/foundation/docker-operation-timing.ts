@@ -6,6 +6,30 @@ type Phase = 'baseline' | 'verify';
 type Operation = 'snapshot' | 'validation' | 'volume' | 'helper' | 'execution' | 'cleanup' | 'materialize' | 'create' | 'start' | 'wait' | 'inspect' | 'rm';
 const checks = new AsyncLocalStorage<{ phase: Phase; check: number }>();
 const stream = channel('slop-loop.docker.operation');
+interface Span extends Interval {
+  phase: Phase;
+  check: number;
+  operation: Operation;
+  outcome: string;
+}
+const recording = new AsyncLocalStorage<Span[]>();
+function emit(span: Span): void {
+  recording.getStore()?.push(Object.freeze(span));
+  if (stream.hasSubscribers) stream.publish(span);
+}
+
+/** Scope collection to one repair. The caller supplies observed waits on the same performance clock. */
+export async function collectDockerTiming<T>(
+  run: () => Promise<T>,
+  approvals: readonly Interval[] = [],
+  models: readonly Interval[] = [],
+): Promise<{ result: T; spans: readonly Span[]; wallMs: number; totals: ReturnType<typeof reconcileDockerTime> }> {
+  const spans: Span[] = [];
+  const start = performance.now();
+  const result = await recording.run(spans, run);
+  const end = performance.now();
+  return { result, spans: [...spans], wallMs: end - start, totals: reconcileDockerTime(start, end, spans, approvals, models) };
+}
 
 export async function inDockerCheck<T>(phase: Phase, check: number, run: () => T | Promise<T>): Promise<T> {
   return checks.run({ phase, check }, run);
@@ -13,7 +37,7 @@ export async function inDockerCheck<T>(phase: Phase, check: number, run: () => T
 
 export async function timeDocker<T>(operation: Operation, run: () => T | Promise<T>): Promise<T> {
   const context = checks.getStore();
-  if (!context || !stream.hasSubscribers) return run();
+  if (!context || (!stream.hasSubscribers && !recording.getStore())) return run();
   const startMs = performance.now();
   let outcome = 'failure';
   try {
@@ -29,15 +53,16 @@ export async function timeDocker<T>(operation: Operation, run: () => T | Promise
     if (error instanceof Error && /^(SNAPSHOT_READ_TIMEOUT|TIMEOUT)\b/u.test(error.message)) outcome = 'timeout';
     throw error;
   } finally {
-    stream.publish({ ...context, operation, startMs, durationMs: performance.now() - startMs, outcome });
+    emit({ ...context, operation, startMs, durationMs: performance.now() - startMs, outcome });
   }
 }
 
-export function beginValidation() {
+export function beginValidation(): (success: boolean) => void {
   const context = checks.getStore();
   const startMs = performance.now();
   return (success: boolean) => {
-    if (context && stream.hasSubscribers) stream.publish({ ...context, operation: 'validation', startMs, durationMs: performance.now() - startMs, outcome: success ? 'success' : 'failure' });
+    if (context && (stream.hasSubscribers || recording.getStore()))
+      emit({ ...context, operation: 'validation', startMs, durationMs: performance.now() - startMs, outcome: success ? 'success' : 'failure' });
   };
 }
 
@@ -47,7 +72,13 @@ interface Interval {
 }
 
 /** Clip to one monotonic window. Overlaps count once, with approval then model waits taking precedence. */
-export function reconcileDockerTime(start: number, end: number, docker: readonly Interval[], approvals: readonly Interval[], models: readonly Interval[]) {
+export function reconcileDockerTime(
+  start: number,
+  end: number,
+  docker: readonly Interval[],
+  approvals: readonly Interval[],
+  models: readonly Interval[],
+): { dockerMs: number; approvalMs: number; modelMs: number; unmeasuredMs: number } {
   const covered = (spans: readonly Interval[]) => {
     let cursor = start,
       total = 0;

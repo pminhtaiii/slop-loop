@@ -316,7 +316,7 @@ export class StructuredCommandExecutor {
     }
 
     // Dispatch to trusted controller with cleanup in finally on rejection
-    let rawOutput: unknown;
+    let output: StructuredExecutionResult;
     let commandFailure: { error: unknown } | undefined;
     let executionLease: WorkspaceLease | undefined;
     try {
@@ -346,7 +346,8 @@ export class StructuredCommandExecutor {
       }
       const execOpts =
         params.signal !== undefined || params.onExecutionStarted !== undefined || operation !== undefined ? { signal: params.signal, onStarted: params.onExecutionStarted, operation } : undefined;
-      rawOutput = execOpts ? await execFn.call(this.controller, plan, execOpts) : await execFn.call(this.controller, plan);
+      const rawOutput = execOpts ? await execFn.call(this.controller, plan, execOpts) : await execFn.call(this.controller, plan);
+      output = normalizeDockerExecutionOutput(rawOutput, limits, plan);
     } catch (error) {
       if (this.manager.usesIsolatedScratch(activeView)) this.manager.invalidateViews(params.workspaceId, operation);
       commandFailure = { error };
@@ -357,7 +358,7 @@ export class StructuredCommandExecutor {
       }
       try {
         if (typeof this.controller.cleanup === 'function') {
-          await timeDocker('cleanup', () => (operation === undefined ? this.controller.cleanup!() : this.controller.cleanup!(operation)));
+          await timeDocker('cleanup', () => (operation === undefined ? this.controller.cleanup?.() : this.controller.cleanup!(operation)));
         }
       } catch (cleanupError) {
         if (this.manager.usesIsolatedScratch(activeView)) this.manager.invalidateViews(params.workspaceId, operation);
@@ -370,7 +371,7 @@ export class StructuredCommandExecutor {
       }
     }
 
-    // Enforce command view and workspace freshness AGAIN AFTER await; repo or workspace change invalidates cached views
+    // Recheck freshness after execution.
     const activeViewAfter = this.manager.getActiveCommandView(params.workspaceId);
     const revAfter = this.manager.getCanonicalRevision(params.workspaceId);
     const wsAfter = this.manager.getWorkspace(params.workspaceId);
@@ -385,7 +386,6 @@ export class StructuredCommandExecutor {
       throw new Error(`CANONICAL_REVISION_CHANGED: Canonical repository or workspace changed during command execution from '${activeView.canonicalRevisionDigest}' to '${revAfter}'`);
     }
 
-    const output = normalizeDockerExecutionOutput(rawOutput, limits, plan);
     if (this.manager.usesIsolatedScratch(activeView) && output.outcome !== 'success') this.manager.invalidateViews(params.workspaceId, operation);
     return output;
   }
