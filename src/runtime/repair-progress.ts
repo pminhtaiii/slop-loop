@@ -2,8 +2,9 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
 type Phase = 'baseline' | 'verification';
-type Operation = 'resumed' | 'workspace_setup' | 'workspace_ready' | 'workspace_failed' | `${Phase}_${number}_${'preparing' | 'pass' | 'fail' | 'error' | 'not-run' | 'timeout'}`;
-const observers = new AsyncLocalStorage<{ send: (operation: Operation) => void; baseline: number; verification: number }>();
+type Outcome = 'pass' | 'fail' | 'error' | 'timeout' | 'not-run';
+type Operation = `patch_${number}_applied` | 'resumed' | 'workspace_setup' | 'workspace_ready' | 'workspace_failed' | `${Phase}_${number}_${'preparing' | 'validating' | Outcome}`;
+const observers = new AsyncLocalStorage<{ send: (operation: Operation) => void; baseline: number; verification: number; patch: number }>();
 
 /** The observer follows one admitted request only. Closing a browser never cancels the graph. */
 export function withRepairProgress<T>(req: IncomingMessage, res: ServerResponse, run: (admit: (id: string) => void) => T, experiment?: string): T {
@@ -18,20 +19,30 @@ export function withRepairProgress<T>(req: IncomingMessage, res: ServerResponse,
       id = undefined;
     }
   }
-  return observers.run({ send, baseline: 0, verification: 0 }, () =>
+  return observeOperations(send, () =>
     run(value => {
       id = value;
       send();
     }),
   );
 }
+/** Scope operation counters to one execution, including concurrent Studio requests. */
+export function observeOperations<T>(send: (operation: Operation) => void, run: () => T): T {
+  return observers.run({ send, baseline: 0, verification: 0, patch: 0 }, run);
+}
+
+export function patchSettled(): void {
+  const observer = observers.getStore();
+  if (observer) observer.send(`patch_${++observer.patch}_applied`);
+}
+
 export function observeRepair(operation: Operation): void {
   observers.getStore()?.send(operation);
 }
-export function beginCheck(phase: Phase): ((outcome: 'pass' | 'fail' | 'timeout' | 'error' | 'not-run') => void) | undefined {
+export function beginCheck(phase: Phase): ((outcome: Outcome | 'validating') => void) | undefined {
   const observer = observers.getStore();
   if (!observer) return;
   const index = ++observer[phase];
   observer.send(`${phase}_${index}_preparing`);
-  return (outcome: 'pass' | 'fail' | 'timeout' | 'error' | 'not-run') => observer.send(`${phase}_${index}_${outcome}`);
+  return outcome => observer.send(`${phase}_${index}_${outcome}`);
 }

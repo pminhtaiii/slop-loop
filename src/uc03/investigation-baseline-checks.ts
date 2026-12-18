@@ -121,8 +121,10 @@ export async function runBaselineChecks(input: {
 
   // Run every explicitly required check once, even when one result fails or throws.
   const checkResults: CheckResult[] = [];
+  const checks: ReturnType<typeof beginCheck>[] = [];
   for (const check of requiredChecks) {
     const finishCheck = beginCheck('baseline');
+    checks.push(finishCheck);
     try {
       let rawResult: unknown;
       if (isV02) {
@@ -264,7 +266,7 @@ export async function runBaselineChecks(input: {
         outputExcerpt: `Required check execution threw: ${err instanceof Error ? err.message : String(err)}`,
       });
     } finally {
-      finishCheck?.(checkResults.at(-1)?.outcome ?? 'error');
+      if (isV02) finishCheck?.('validating');
     }
   }
 
@@ -272,12 +274,14 @@ export async function runBaselineChecks(input: {
     try {
       const currentState = await (rawStatePort as StatePortV02).loadTask(expectedTaskId);
       if (!currentState || !initialGuardStateDigest || computeGuardedTaskStateDigest(currentState) !== initialGuardStateDigest) {
+        checks.forEach(finish => finish?.('error'));
         return {
           status: 'error',
           reason: 'REVISION_DRIFT: Authoritative task state changed during investigation',
         };
       }
     } catch {
+      checks.forEach(finish => finish?.('error'));
       return {
         status: 'error',
         reason: 'STATE_UNAVAILABLE: Authoritative task state unavailable after investigation',
@@ -285,5 +289,6 @@ export async function runBaselineChecks(input: {
     }
   }
 
+  checkResults.forEach((result, index) => checks[index]?.(result.outcome));
   return { status: 'checks', checkResults };
 }

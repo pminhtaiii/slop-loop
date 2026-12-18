@@ -1,5 +1,5 @@
 /** Conversational UC-03 repair & UC-05 approval HTTP/SSE route handler for Studio. */
-import { projectRepair } from './workspace-ui-repair-projection.ts';
+import { admitOperation, projectRepair } from './workspace-ui-repair-projection.ts';
 import { requestTargets, type StructuredSlot } from './studio-targets.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
@@ -66,13 +66,9 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
               const id = idOf(hint);
               if (!id || !aid) return;
               if (operation !== undefined) {
-                if (id !== executionId || typeof operation !== 'string' || operations.has(operation)) return;
-                const check = /^(baseline|verification)_([1-9][0-9]{0,2})_(preparing|pass|fail|error|timeout|not-run)$/u.exec(operation);
-                if (!check && !['workspace_setup', 'workspace_ready', 'workspace_failed', 'resumed'].includes(operation)) return;
-                if (operation === 'resumed' && p === '/api/experiments') return;
-                operations.add(operation);
-                const outcome = operation.endsWith('_pass') ? 'success' : /_(?:failed|fail|timeout|error)$/u.test(operation) ? 'failure' : 'info';
-                emit(aid, 'progress', operation, 'Confirmed by the repair host.', id, undefined, { outcome });
+                if (id !== executionId) return;
+                const event = admitOperation(operations, operation, p !== '/api/experiments');
+                if (event) emit(aid, 'progress', event.stage, 'Confirmed by the repair host.', id, undefined, { outcome: event.outcome });
                 return;
               }
               if (p === '/api/experiments' && !executionId) {
@@ -108,7 +104,12 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
   }
 
   async function projectResult(aid: string, init: Obj, priorCount = 0, remember?: OnAdmission) {
-    const tr = { idx: priorCount, baseline: operations.has('resumed') || priorCount > 0 || [...operations].some(op => op.startsWith('baseline_')), diff: false };
+    const tr = {
+      idx: priorCount,
+      patches: [...operations].filter(op => op.startsWith('patch_')).length,
+      baseline: operations.has('resumed') || priorCount > 0 || [...operations].some(op => op.startsWith('baseline_')),
+      diff: false,
+    };
     const id = String(init['id']);
     const stale = () => emit(aid, 'waiting', 'status_unknown', 'Stale experiment state. Reload before continuing.', id);
     const version = intOf(init['version'], 0);

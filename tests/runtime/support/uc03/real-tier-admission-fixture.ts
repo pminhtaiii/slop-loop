@@ -133,6 +133,8 @@ export function makeAssembly(overrides?: { input?: number; output?: number; revi
     }),
   };
   const operations = { ...OPERATIONS, getCanonicalRevision: () => rev };
+  // These controlled ports implement only the snapshot, lease and publication operations exercised by the builder.
+  const ports = [controller, operations] as unknown as [Parameters<typeof buildDockerCommandView>[1], Parameters<typeof buildDockerCommandView>[2]];
   return {
     status: 'assembly-ready',
     providerIdentity: { providerId: 'deepseek', modelId: 'deepseek-chat' },
@@ -143,8 +145,8 @@ export function makeAssembly(overrides?: { input?: number; output?: number; revi
     } as unknown as RealTierAssembly['profile'],
     workspaceManager: {
       getFencingGeneration: () => 1,
-      measureCommandView: (params: unknown) => measureDockerCommandView(params as never, controller as never, operations as never),
-      admitMeasuredCommandView: (params: unknown) => buildDockerCommandView(params as never, controller as never, operations as never),
+      measureCommandView: (params: Parameters<typeof measureDockerCommandView>[0]) => measureDockerCommandView(params, ...ports),
+      admitMeasuredCommandView: (params: Parameters<typeof buildDockerCommandView>[0]) => buildDockerCommandView(params, ...ports),
     } as unknown as RealTierAssembly['workspaceManager'],
     executor: { getAdapterIdentity: () => 'adapter-1', getProcessIncarnation: () => 'proc-1', getFencingGeneration: () => 1 } as unknown as RealTierAssembly['executor'],
   } as unknown as RealTierAssembly;

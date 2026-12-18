@@ -1,4 +1,4 @@
-import { withRepairProgress, beginCheck, observeRepair } from '../../../src/runtime/repair-progress.ts';
+import { withRepairProgress, patchSettled, beginCheck, observeRepair } from '../../../src/runtime/repair-progress.ts';
 /** Controlled HTTP/SSE integration tests for conversational UC-03/UC-05 repair & approval routes. */
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -233,7 +233,7 @@ test('POST /api/conversations/repairs streams incremental SSE before held upstre
         observeRepair('workspace_ready');
         beginCheck('baseline')?.('fail');
       });
-      for (const operation of ['baseline_1_preparing', 'pytest /tmp/' + SECRET]) {
+      for (const operation of ['baseline_1_preparing', 'baseline_1_pass', 'baseline_1_validating', 'workspace_failed', 'pytest /tmp/' + SECRET]) {
         res.writeEarlyHints({ link: '</api/experiments/exp-held-1>; rel="status"', 'x-experiment-id': 'exp-held-1', 'x-repair-operation': operation });
       }
       res.writeEarlyHints({ link: '</api/experiments/foreign>; rel="status"', 'x-experiment-id': 'foreign', 'x-repair-operation': 'baseline_2_pass' });
@@ -264,6 +264,7 @@ test('POST /api/conversations/repairs streams incremental SSE before held upstre
           control: { taskVersion: 1, controlVersion: 1 },
           milestones: [
             { kind: 'investigation_completed', node: 'investigate', outcome: 'success', timestamp: '2026-12-15T00:00:00Z', summary: `Found bug with token=${SECRET} at C:\\private\\file.py` },
+            { kind: 'constructor', outcome: 'info' },
             { kind: 'plan_proposed', node: 'plan', outcome: 'info', timestamp: '2026-12-15T00:00:01Z', summary: 'Add zero guard' },
           ],
         },
@@ -346,7 +347,7 @@ test('POST /api/conversations/repairs streams incremental SSE before held upstre
   }
   assert.deepEqual(
     [...rest.matchAll(/"stage":"([^"]+)"/gu)].map(m => m[1]),
-    ['admitted', 'experiment_started', 'workspace_setup', 'workspace_ready', 'baseline_1_preparing', 'baseline_1_fail', 'investigate', 'proposed_plan', 'approval_pending'],
+    ['admitted', 'experiment_started', 'workspace_setup', 'workspace_ready', 'baseline_1_preparing', 'baseline_1_fail', 'investigate', 'stage_update', 'proposed_plan', 'approval_pending'],
   );
   assert.equal(rest.includes(SECRET), false);
   assert.equal(rest.includes('C:\\private'), false);
@@ -424,6 +425,7 @@ test('decision validates consent, requires explicit continuation after approval 
         res,
         async () => {
           observeRepair('resumed');
+          patchSettled();
           const finish = beginCheck('verification');
           await heldResume;
           finish?.('pass');
@@ -531,14 +533,14 @@ test('decision validates consent, requires explicit continuation after approval 
   }
   await reader.cancel();
   const reload = await fetch(ui.url + '/api/conversations/repairs/exp-1', { headers: hdrs });
-  const live = (await reload.json()) as { result: { liveActivityId: string } };
+  const live: unknown = await reload.json();
   releaseResume();
   clearTimeout(timer);
-  assert.equal(live.result.liveActivityId, body.result.activityId);
+  assert.partialDeepStrictEqual(live, { result: { liveActivityId: body.result.activityId } });
   const events = await readSseEvents(ui.url + '/api/activity/' + body.result.activityId, hdrs);
   assert.deepEqual(
     events.map(e => e.stage),
-    ['admitted', 'direction_recorded', 'resumed', 'verification_1_preparing', 'verification_1_pass', 'patch_applied', 'verify', 'review', 'deliver'],
+    ['admitted', 'direction_recorded', 'resumed', 'patch_applied', 'verification_1_preparing', 'verification_1_pass', 'verify', 'review', 'deliver'],
   );
   assert.equal(events.at(-1)?.kind, 'completed');
   assert.equal(upstreamCalls.filter(c => c.path.endsWith('/directions')).length, 1);

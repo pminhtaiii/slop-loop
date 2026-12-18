@@ -16,6 +16,7 @@
  * - Execution helper executeVerificationChecks and state transition builder
  */
 
+import { observeOperations } from '../../../src/runtime/repair-progress.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
@@ -2151,13 +2152,19 @@ test('v0.2 verification admission: missing or stale view, stale state, and stale
 
 test('v0.2 verification admission: authoritative task mutation after guarded execution invalidates verification evidence', async () => {
   const fixture = createGuardedVerificationFixture({ mutateAfterExecution: true });
-  const results = await executeVerificationChecks(fixture.task, fixture.repo, {
-    runId: fixture.state.runId,
-    repoDigest: fixture.state.repositoryRevisionDigest,
-    admissionContext: fixture.admission,
-    executionGuard: fixture.executionGuard,
-    statePort: fixture.journal,
-  });
+  const stages: string[] = [];
+  const results = await observeOperations(
+    stage => stages.push(stage),
+    () =>
+      executeVerificationChecks(fixture.task, fixture.repo, {
+        runId: fixture.state.runId,
+        repoDigest: fixture.state.repositoryRevisionDigest,
+        admissionContext: fixture.admission,
+        executionGuard: fixture.executionGuard,
+        statePort: fixture.journal,
+      }),
+  );
+  assert.deepEqual(stages, ['verification_1_preparing', 'verification_1_validating', 'verification_1_error']);
 
   assert.equal(fixture.repo.commands.length, 1, 'The approved command executes through the receiver once');
   assert.equal(fixture.repo.tests.length, 0, 'The v0.2 caller must not use runTests');
