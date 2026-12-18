@@ -98,12 +98,10 @@ try {
     options.phase = 1;
     options.mode = 'waiting';
     options.failed = width === 390;
-    if (width === 390) {
-      await send('Fix subtraction. Actual eight.');
-      await visible('What should happen instead?');
-      assert.equal(starts.length, count);
-      assert.ok(await prompt.evaluate(el => el === document.activeElement));
-    }
+    await send('Fix subtraction. Actual eight.');
+    await visible('What should happen instead?');
+    assert.equal(starts.length, count);
+    assert.ok(await prompt.evaluate(el => el === document.activeElement));
     let lost = false,
       disconnected = false;
     await page.route('**/api/conversations/intake', async route => {
@@ -114,10 +112,10 @@ try {
       assert.equal(conflict.status(), 409);
       await route.abort();
     });
-    await send(width === 390 ? 'Expected two.' : text);
+    await send('Expected two.');
     await visible(/Observed: Actual eight/);
     await visible(/Target: Calculator/);
-    await visible(/No failing check observed/);
+    await visible(/Baseline evidence unavailable/);
     await visible(/Proposed plan: Correct subtraction/);
     assert.ok(await submit.isDisabled());
     assert.equal(starts.length, count + 1);
@@ -168,12 +166,17 @@ try {
     await visible(options.failed ? 'Checks: Verification failed' : 'Checks: Verification passed');
     assert.ok(lost && disconnected);
     assert.doesNotMatch(await page.locator('#conv-thread').innerText(), /\bPending\b/);
+    const result = page.locator('.repair-result');
+    const confirmed = await result.textContent();
+    assert.match(confirmed, /Applied Patch/);
+    assert.match(confirmed, /return a-b/);
     const link = page.getByRole('link', { name: /Reopen experiment/ });
     await link.click();
     await page.fill('#conv-token-input', token);
     await page.click('#conv-btn-token');
     await visible('Final Outcome: ' + final);
     assert.equal(starts.length, count + 1);
+    assert.equal(await result.textContent(), confirmed);
     assert.deepEqual(actions.slice(-6), ['approve', 'resume', 'continue', 'approve', 'resume', 'continue']);
     console.log(width, 'conflicting key refused, lost receipt and final SSE disconnect recovered, separate plan and verification, same experiment reopened', final);
     await open();

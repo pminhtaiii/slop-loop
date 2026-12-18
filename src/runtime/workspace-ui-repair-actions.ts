@@ -2,6 +2,7 @@ export const REPAIR_ACTIONS = String.raw`  async function reloadState(ctx,id){
     var r=ctx.state.repair, generation=++r.generation;
     if(!id || r.admitting)return;
     function current(){return ctx.state.workflow==="repair" && generation===r.generation;}
+    var confirmed=false;
     r.approval=null;
     ctx.renderAll();
     try{
@@ -10,11 +11,13 @@ export const REPAIR_ACTIONS = String.raw`  async function reloadState(ctx,id){
       var exp=er.experiment||er;
       if(exp.id!==id)throw new Error("Experiment changed.");
       if(exp.status==="completed"&&stageState(exp).f[4])exp=Object.assign({},exp,{status:"failed"});
+      confirmed=true;
+      r.readUncertain=false;
       r.experiment=exp;
       r.experimentId=id;
       r.hostMissing=false;
       r.maxExpVer=Math.max(r.maxExpVer,exp.version||0);
-      if(!tasklessIntake(exp) && (exp.status==="waiting-approval" || exp.status==="waiting-info" || r.decisionRef || ctx.state.streamBroken)){
+      if(!tasklessIntake(exp) && (exp.status==="waiting-approval" || exp.status==="waiting-info" || (!["completed","failed","incomplete","implemented-unverified"].includes(exp.status)&&(r.decisionRef || ctx.state.streamBroken)))){
         var approval=await ctx.apiCall("repairApprovalRead",{id:id});
         if(!current())return;
         var mode=approval?.control?.mode;
@@ -38,6 +41,7 @@ export const REPAIR_ACTIONS = String.raw`  async function reloadState(ctx,id){
       ctx.setStatus(exp.status);
     }catch(e){
       if(!current())return;
+      if(!confirmed&&r.experimentId===id){r.readUncertain=true;ctx.state.streamBroken=true;ctx.setStatus("Status uncertain");}
       if(e.code==="REAL_REPAIR_HOST_REQUIRED"){r.hostMissing=true;ctx.setStatus("Host Required");}
       ctx.state.error=errOf(e,"Refresh failed");
     }
