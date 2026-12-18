@@ -9,6 +9,7 @@ import { CONVERSATION_STREAM } from './workspace-ui-conversation-stream.ts';
 import { TASK_CONVERSATION_SCRIPT } from './studio-conversation.ts';
 import { CONVERSATION_TRIAGE_SCRIPT } from './workspace-ui-conversation-triage.ts';
 import { CONVERSATION_QUESTIONS_SCRIPT } from './workspace-ui-conversation-questions.ts';
+import { CONVERSATION_STEPS } from './workspace-ui-conversation-steps.ts';
 import { CONVERSATION_REPAIR_SCRIPT } from './workspace-ui-conversation-repair.ts';
 import { WORKSPACE_UI_ROUTES } from './workspace-ui-routes.ts';
 
@@ -80,6 +81,7 @@ export const CONVERSATION_UI_SCRIPT = String.raw`(function () {
   }
 
   function setStatus(label) {
+    if (state.workflow === "repair" && label.startsWith("Running (")) label = "Waiting for an update";
     state.statusLabel = label;
     var badge = byId("conv-status-badge");
     if (badge) badge.textContent = label;
@@ -126,9 +128,11 @@ export const CONVERSATION_UI_SCRIPT = String.raw`(function () {
 ${CONVERSATION_TARGETS}
 ${CONVERSATION_AUTO}
 ${CONVERSATION_STREAM}
+${CONVERSATION_STEPS}
 
   function renderActivityDetails(container, activityId, openByDefault) {
     var rec = activityId ? state.activities[activityId] : null;
+    if (rec && state.workflow === "repair" && !state.repair.inspectOnly) return renderRepairSteps(container,rec,activityId);
     if (!rec || !rec.events.length) return;
     var details = document.createElement("details");
     details.className = "conv-activity";
@@ -202,6 +206,7 @@ ${TASK_CONVERSATION_SCRIPT}
   }
 
   function renderAll() {
+    stopStepClock();
     renderNav();
     var thread = byId("conv-thread");
     if (!thread) return;
@@ -233,6 +238,7 @@ ${TASK_CONVERSATION_SCRIPT}
     }
     renderTargets();
     renderAuto(thread);
+    if (focused?.isConnected && focused.closest?.('.repair-step')) focused.focus({preventScroll:true});
     if (focusId) {
       for (var item of thread.querySelectorAll("details.conv-activity")) {
         if (item.getAttribute("data-activity") === focusId) item.querySelector("summary").focus({preventScroll:true});
