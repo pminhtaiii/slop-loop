@@ -75,20 +75,12 @@ export async function admitCommandView(assembly: RealTierAssembly, state: TaskSt
   const fencingGeneration = await manager.within(state.workspaceId, 'admission-metadata', undefined, async () => manager.getFencingGeneration(state.workspaceId));
   if (executor.fencingGeneration !== fencingGeneration) return undefined;
   const isolationProfileRef = assembly.profile.image.label;
-  const { view } = await manager.admitMeasuredCommandView({ workspaceId: state.workspaceId, expectedRevisionDigest: state.repositoryRevisionDigest, requiredFiles: [testPath] });
+  const request = { workspaceId: state.workspaceId, expectedRevisionDigest: state.repositoryRevisionDigest, requiredFiles: [testPath] };
+  const measurement = await manager.measureCommandView(request);
   const issued = await manager.admitMeasuredCommandView({
-    workspaceId: state.workspaceId,
-    expectedRevisionDigest: state.repositoryRevisionDigest,
-    requiredFiles: [testPath],
+    ...request,
     trustedIsolationProfileRef: isolationProfileRef,
-    ownerView: {
-      canonicalRevision: view.canonicalRevisionDigest,
-      exclusionsPolicyVersion: view.exclusionsPolicyVersion,
-      scratchIdentity: view.scratchIdentity,
-      admittedFiles: view.admittedFiles,
-      mountedReadOnly: true,
-      isolationProfileRef,
-    },
+    ownerView: { ...measurement, isolationProfileRef },
   });
   return issued.measured ? { executor, isolationProfileRef, view: issued.view, measured: issued.measured } : undefined;
 }

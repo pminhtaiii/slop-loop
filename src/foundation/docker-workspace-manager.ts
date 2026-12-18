@@ -4,11 +4,11 @@ import { ambientWorkspaceOperation, resolveCommandEnvironmentPolicy } from './do
 import { openScopeLifecycle } from './docker-owned-lifecycle.ts';
 import type { CommandView, TaskWorkspace } from '../contracts/foundation/uc03.ts';
 import { validateTaskWorkspace } from '../contracts/foundation/uc03.ts';
-import { buildDockerCommandView, commandViewController } from './docker-view-builder.ts';
-import type { CommandViewOwnerBindingParams, IssuedCommandView } from './docker-view-builder.ts';
+import { buildDockerCommandView, commandViewController, measureDockerCommandView } from './docker-view-builder.ts';
+import type { CommandViewOwnerBindingParams, DockerViewBuilderOperations, IssuedCommandView, OwnerCommandViewMeasurementV02 } from './docker-view-builder.ts';
 import { StructuredCommandExecutor } from './docker-command-executor.ts';
 import { DockerLifecycleController as RealDockerLifecycleController } from './docker-controller.ts';
-import { computeWorkspaceVolumeIds, isValidFencingGeneration, SHA256_HEX_REGEX, validateDockerProfile } from './docker-workspace-policy.ts';
+import { initialWorkspace, computeWorkspaceVolumeIds, isValidFencingGeneration, SHA256_HEX_REGEX, validateDockerProfile } from './docker-workspace-policy.ts';
 import type {
   AdmitCommandViewParams,
   CreateWorkspaceParams,
@@ -166,29 +166,8 @@ export class DockerWorkspaceManager {
   }
 
   async createWorkspace(params: CreateWorkspaceParams): Promise<TaskWorkspace> {
-    if (!params || typeof params !== 'object') {
-      throw new Error('INVALID_WORKSPACE_PARAMS: params must be an object');
-    }
-    const profileRes = validateDockerProfile(params.profile);
-    if (!profileRes.ok) throw new Error(`INVALID_DOCKER_PROFILE: ${profileRes.errors.map(e => e.message).join('; ')}`);
-
-    if (!SHA256_HEX_REGEX.test(params.initialRevisionDigest)) {
-      throw new Error('INVALID_REVISION_DIGEST: initialRevisionDigest must be sha256 hex digest');
-    }
-
-    const { repoVolumeId, scratchVolumeId } = computeWorkspaceVolumeIds(params.taskId, params.workspaceId);
-
-    const workspace: TaskWorkspace = {
-      taskId: params.taskId,
-      workspaceId: params.workspaceId,
-      containerImageDigest: params.profile.imageDigest,
-      repoVolumeId,
-      scratchVolumeId,
-      expectedRepoState: params.initialRevisionDigest,
-    };
-    const validWs = validateTaskWorkspace(workspace);
-    if (!validWs.ok) throw new Error(`INVALID_TASK_WORKSPACE: ${validWs.errors.map(e => e.message).join('; ')}`);
-
+    const workspace = initialWorkspace(params);
+    const { repoVolumeId, scratchVolumeId } = workspace;
     if (this.workspaces.has(params.workspaceId)) {
       throw new Error(`WORKSPACE_ALREADY_EXISTS: Workspace '${params.workspaceId}' already exists; use resumeWorkspace`);
     }
@@ -346,6 +325,13 @@ export class DockerWorkspaceManager {
     return view;
   }
 
+  /** Preview binding metadata under the same guarded snapshot policy as admission. */
+  measureCommandView(params: AdmitCommandViewParams, operation?: WorkspaceEffectScope): Promise<Omit<OwnerCommandViewMeasurementV02, 'isolationProfileRef'>> {
+    return this.within(params.workspaceId, 'command-view', operation, scope =>
+      measureDockerCommandView(params, commandViewController(this.#real, this.controller, scope), this.#viewOperations(scope)),
+    );
+  }
+
   admitMeasuredCommandView(params: CommandViewOwnerBindingParams, operation?: WorkspaceEffectScope): Promise<IssuedCommandView> {
     let published: IssuedCommandView | undefined;
     return this.within(params?.workspaceId, 'command-view', operation, async scope => {
@@ -360,7 +346,11 @@ export class DockerWorkspaceManager {
   #admit(params: CommandViewOwnerBindingParams, operation: WorkspaceEffectScope | undefined): Promise<IssuedCommandView> {
     const real = this.#real;
     const controller = commandViewController(real, this.controller, operation);
-    return buildDockerCommandView(params, controller, {
+    return buildDockerCommandView(params, controller, this.#viewOperations(operation));
+  }
+
+  #viewOperations(operation: WorkspaceEffectScope | undefined): DockerViewBuilderOperations {
+    return {
       getWorkspace: workspaceId => this.getWorkspace(workspaceId),
       getCanonicalRevision: workspaceId => this.getCanonicalRevision(workspaceId),
       acquireReadLease: (workspaceId, expectedRevision) => this.acquireReadLease(workspaceId, expectedRevision, operation),
@@ -375,6 +365,6 @@ export class DockerWorkspaceManager {
         views.add(view.viewId);
         this.activeViews.set(workspaceId, view);
       },
-    });
+    };
   }
 }

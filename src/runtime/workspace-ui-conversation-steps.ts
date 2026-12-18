@@ -13,6 +13,7 @@ export const CONVERSATION_STEPS = String.raw`
 
   function stepLabel(event) {
     var labels = {
+      experiment_started:"Experiment admitted",workspace_setup:"Setting up Docker workspace",workspace_ready:"Docker workspace ready",workspace_failed:"Docker workspace setup",resumed:"Repair resumed",
       admitted:"Request accepted", investigating:"Investigation started", investigate:"Investigation",
       failing_check:"Baseline check", proposed_plan:"Plan proposed", approval_pending:"Approval requested",
       approval_recorded:"Approval recorded", clarification_pending:"Clarification requested",
@@ -21,6 +22,8 @@ export const CONVERSATION_STEPS = String.raw`
       replan:"Plan revision", deliver:"Delivery", ended:"Stopped", running:"Last reported running",
       status_unknown:"Status uncertain"
     };
+    var check=/^(baseline|verification)_([1-9][0-9]{0,2})_(preparing|pass|fail|timeout|error|not-run)$/.exec(event.stage);
+    if(check)return (check[1]==="baseline"?"Baseline":"Verification")+" check "+check[2]+" · "+({preparing:"preparing",pass:"passed",fail:"failed",timeout:"timed out",error:"error","not-run":"not run"})[check[3]];
     var name = Object.hasOwn(labels,event.stage) ? labels[event.stage] : "Repair update";
     if (event.kind === "failed" || event.details?.outcome === "failure") return name+" · failed";
     if (event.details?.outcome === "success") return name+" · succeeded";

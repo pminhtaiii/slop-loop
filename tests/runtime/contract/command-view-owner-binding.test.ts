@@ -9,6 +9,10 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { DockerWorkspaceManager } from '../../../src/foundation/docker-workspace-manager.ts';
+import { createRealTierAdmissions } from '../../../src/runtime/real-tier-admissions.ts';
+import { seedTaskState } from '../../../src/runtime/real-tier-task-seed.ts';
+import { createFixture, makeAssembly, makeTaskState, TASK, tokenLedgersWith, WORKSPACE_ID as HOST_WORKSPACE, RUN_ID } from '../support/uc03/real-tier-admission-fixture.ts';
 import { buildDockerCommandView, isMeasuredCommandViewIsolation } from '../../../src/foundation/docker-view-builder.ts';
 import type { IssuedCommandView, MeasuredCommandViewIsolation, OwnerCommandViewMeasurementV02 } from '../../../src/foundation/docker-view-builder.ts';
 import { admissionCommandView, commandExecutionLimits } from '../../../src/foundation/repository-admission.ts';
@@ -346,4 +350,87 @@ test('a genuine record paired with a mutated view refuses', async () => {
   assert.equal(mutated.viewId, view.viewId);
   assert.equal(mutated.viewDigest, view.viewDigest);
   assert.throws(() => admissionCommandView(mutated, measured), /ISOLATION_RECORD_VIEW_UNHASHED/u);
+});
+
+async function calculatorManager(controller: RecordingController) {
+  const manager = new DockerWorkspaceManager({ controller });
+  await manager.createWorkspace({
+    taskId: TASK.taskId,
+    workspaceId: HOST_WORKSPACE,
+    initialRevisionDigest: TASK.initialRevisionDigest,
+    profile: {
+      profileId: PROFILE_REF,
+      image: 'python:3.12-slim',
+      imageDigest: REVISION,
+      user: '1000:1000',
+      readOnlyRootFilesystem: true,
+      network: 'none',
+      limits: { timeoutMs: 30_000, maxMemoryBytes: 536_870_912, maxCpuCores: 2, maxPids: 64 },
+      mounts: [
+        { source: 'vol-repo', target: '/workspace/repo', readOnly: true },
+        { source: 'vol-scratch', target: '/workspace/scratch', readOnly: false },
+      ],
+    },
+  });
+  controller.snapshotToReturn = { ...snapshot(), canonicalRevisionDigest: TASK.initialRevisionDigest, entries: [...snapshot().entries, entry('tests/test_calc.py', 'def test(): pass')] };
+  return manager;
+}
+
+test('three baseline and three verification admissions materialize six fresh Calculator views', async t => {
+  const controller = new RecordingController();
+  const workspaceManager = await calculatorManager(controller);
+  const assembly = { ...makeAssembly(), workspaceManager };
+  const check = TASK.requiredChecks[0];
+  assert.ok(check);
+  const baseline = seedTaskState(TASK, { taskId: TASK.taskId, runId: RUN_ID, workspaceId: HOST_WORKSPACE });
+  let elapsed = 0;
+  for (const state of [{ ...baseline, node: 'Investigate' as const }, makeTaskState('Verify', tokenLedgersWith(1500))]) {
+    const { port } = await createFixture(state);
+    const admissions = createRealTierAdmissions(assembly, TASK, port);
+    const admit = state.node === 'Investigate' ? admissions.admissionContextForCheck : admissions.admissionContextForVerifyCheck;
+    for (let i = 0; i < 3; i++) {
+      const action = { actionId: state.node + '-' + i, kind: 'run_command' as const, executable: check.executable, argv: check.argv, workingDirectory: 'tests', purpose: check.purpose };
+      const start = performance.now();
+      const result = await admit({ check, action, currentState: state });
+      elapsed += performance.now() - start;
+      assert.equal(result?.policyEvaluationReceipt.result, 'ALLOWED');
+    }
+  }
+  t.diagnostic('Six controlled admissions in ' + elapsed.toFixed(2) + ' ms');
+  assert.equal(controller.materialized.length, 6);
+  assert.equal(new Set(controller.materialized).size, 6);
+});
+
+test('preview never publishes and refuses stale revisions, protected files and changed owner inventory', async () => {
+  const controller = new RecordingController();
+  const manager = await calculatorManager(controller);
+  const request = { workspaceId: HOST_WORKSPACE, expectedRevisionDigest: TASK.initialRevisionDigest };
+  const measurement = await manager.measureCommandView(request);
+  assert.equal(manager.getActiveCommandView(HOST_WORKSPACE), null);
+  await assert.rejects(manager.measureCommandView({ ...request, expectedRevisionDigest: computeFileDigest('stale') }), /STALE_COMMAND_VIEW/u);
+  controller.snapshotToReturn = { ...controller.snapshotToReturn, entries: [...controller.snapshotToReturn.entries, entry('.env', 'excluded'), entry('new.py', 'pass')] };
+  await assert.rejects(manager.measureCommandView({ ...request, requiredFiles: ['.env'] }), /PROTECTED_PATH_FORBIDDEN/u);
+  await assert.rejects(
+    manager.admitMeasuredCommandView({ ...request, ownerView: { ...measurement, isolationProfileRef: PROFILE_REF }, trustedIsolationProfileRef: PROFILE_REF }),
+    /OWNER_VIEW_MISMATCH/u,
+  );
+  assert.equal(manager.getActiveCommandView(HOST_WORKSPACE), null);
+  assert.equal(controller.materialized.length, 0);
+  assert.equal(controller.executedPlans.length, 0);
+});
+
+test('a failed replacement invalidates the last published view even after a successful preview', async () => {
+  const controller = new RecordingController();
+  const manager = await calculatorManager(controller);
+  const request = { workspaceId: HOST_WORKSPACE, expectedRevisionDigest: TASK.initialRevisionDigest };
+  const previous = await manager.admitCommandView(request);
+  const measurement = await manager.measureCommandView(request);
+  assert.equal(manager.getActiveCommandView(HOST_WORKSPACE), previous);
+  assert.equal(controller.materialized.length, 1);
+  controller.materializeView = async () => {
+    throw new Error('write failed');
+  };
+  await assert.rejects(manager.admitMeasuredCommandView({ ...request, ownerView: { ...measurement, isolationProfileRef: PROFILE_REF }, trustedIsolationProfileRef: PROFILE_REF }), /write failed/u);
+  assert.equal(manager.getActiveCommandView(HOST_WORKSPACE), null);
+  assert.equal(controller.executedPlans.length, 0);
 });

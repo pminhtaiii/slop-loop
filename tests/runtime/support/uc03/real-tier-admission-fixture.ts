@@ -9,7 +9,7 @@ import { DurableStore } from '../../../../src/persistence/store.ts';
 import { DurableStatePortV02 } from '../../../../src/persistence/adapters/state-port-v02.ts';
 import { StatePortStore } from '../../../../src/persistence/adapters/state-port-test-support.ts';
 import { bindIssuedDecision } from '../../../../src/persistence/adapters/state-port-test-support.ts';
-import { buildDockerCommandView } from '../../../../src/foundation/docker-view-builder.ts';
+import { buildDockerCommandView, measureDockerCommandView } from '../../../../src/foundation/docker-view-builder.ts';
 import { computeFileDigest } from '../../../../src/foundation/docker-workspace.ts';
 import type { RealTierAssembly } from '../../../../src/runtime/real-tier-assembly.ts';
 import { seedLedgers, seedTaskState } from '../../../../src/runtime/real-tier-task-seed.ts';
@@ -143,6 +143,7 @@ export function makeAssembly(overrides?: { input?: number; output?: number; revi
     } as unknown as RealTierAssembly['profile'],
     workspaceManager: {
       getFencingGeneration: () => 1,
+      measureCommandView: (params: unknown) => measureDockerCommandView(params as never, controller as never, operations as never),
       admitMeasuredCommandView: (params: unknown) => buildDockerCommandView(params as never, controller as never, operations as never),
     } as unknown as RealTierAssembly['workspaceManager'],
     executor: { getAdapterIdentity: () => 'adapter-1', getProcessIncarnation: () => 'proc-1', getFencingGeneration: () => 1 } as unknown as RealTierAssembly['executor'],

@@ -1,3 +1,4 @@
+import { beginCheck } from '../runtime/repair-progress.ts';
 import { traceAgentCall } from '../runtime/langsmith-tracing.ts';
 import { computeCanonicalSha256, validateTaskState } from '../contracts/foundation/uc03.ts';
 import { validateRepositoryAdmissionV02 as validateRepositoryAdmissionRecordV02 } from '../contracts/foundation/uc03/v02/admission/repository.ts';
@@ -121,6 +122,7 @@ export async function runBaselineChecks(input: {
   // Run every explicitly required check once, even when one result fails or throws.
   const checkResults: CheckResult[] = [];
   for (const check of requiredChecks) {
+    const finishCheck = beginCheck('baseline');
     try {
       let rawResult: unknown;
       if (isV02) {
@@ -261,6 +263,8 @@ export async function runBaselineChecks(input: {
         outcome: 'error',
         outputExcerpt: `Required check execution threw: ${err instanceof Error ? err.message : String(err)}`,
       });
+    } finally {
+      finishCheck?.(checkResults.at(-1)?.outcome ?? 'error');
     }
   }
 

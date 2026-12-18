@@ -1,4 +1,5 @@
 /** Conversational UC-03 repair & UC-05 approval HTTP/SSE route handler for Studio. */
+import { projectRepair } from './workspace-ui-repair-projection.ts';
 import { requestTargets, type StructuredSlot } from './studio-targets.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
@@ -15,7 +16,6 @@ import {
   readBody,
   parseStart,
   only,
-  txt,
   intOf,
   parseDecision,
   parseContinue,
@@ -26,16 +26,6 @@ import { type ActivityKind, type WorkspaceActivityRegistry } from './workspace-u
 import { matchWorkspaceRoute } from './workspace-ui-routes.ts';
 
 const TIMEOUT_MS = 120_000;
-const STAGES: Readonly<Record<string, string>> = {
-  investigation_completed: 'investigate',
-  plan_proposed: 'proposed_plan',
-  plan_approved: 'approval_recorded',
-  patch_applied: 'patch_applied',
-  verification_completed: 'verify',
-  review_completed: 'review',
-  replan_triggered: 'replan',
-  task_completed: 'deliver',
-};
 
 export interface ConversationRepairContext {
   readonly activity: WorkspaceActivityRegistry;
@@ -61,6 +51,7 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
     ctx.activity.emit(id, { kind, stage, summary, ...(code ? { outcomeCode: codeOf(code) } : {}), ...(eid || extra ? { optionalFields: { ...(eid ? { experimentId: eid } : {}), ...extra } } : {}) });
   const fail = (id: string, code: string, msg: string, eid?: string) => emit(id, 'failed', 'failed', msg, eid, code);
 
+  const operations = new Set<string>();
   let executionId: string | undefined;
   async function callUp(m: 'GET' | 'POST', p: string, b?: unknown, aid?: string, remember?: OnAdmission) {
     let status = 502;
@@ -71,12 +62,23 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
       const body = JSON.stringify(b ?? {});
       const r =
         execution && (!ctx.fetch || ctx.fetch === globalThis.fetch)
-          ? await executeRepair(new URL(o + p), headers, body, signal, hint => {
+          ? await executeRepair(new URL(o + p), headers, body, signal, (hint, operation) => {
               const id = idOf(hint);
-              if (id && aid && p === '/api/experiments' && !executionId) {
+              if (!id || !aid) return;
+              if (operation !== undefined) {
+                if (id !== executionId || typeof operation !== 'string' || operations.has(operation)) return;
+                const check = /^(baseline|verification)_([1-9][0-9]{0,2})_(preparing|pass|fail|error|timeout|not-run)$/u.exec(operation);
+                if (!check && !['workspace_setup', 'workspace_ready', 'workspace_failed', 'resumed'].includes(operation)) return;
+                if (operation === 'resumed' && p === '/api/experiments') return;
+                operations.add(operation);
+                const outcome = operation.endsWith('_pass') ? 'success' : /_(?:failed|fail|timeout|error)$/u.test(operation) ? 'failure' : 'info';
+                emit(aid, 'progress', operation, 'Confirmed by the repair host.', id, undefined, { outcome });
+                return;
+              }
+              if (p === '/api/experiments' && !executionId) {
                 executionId = id;
                 remember?.(id, true);
-                emit(aid, 'progress', 'investigating', 'Experiment started.', id);
+                emit(aid, 'progress', 'experiment_started', 'Experiment started.', id);
               }
             })
           : await (ctx.fetch ?? globalThis.fetch)(o + p, { method: m, redirect: 'error', headers, signal, ...(m === 'POST' ? { body } : {}) });
@@ -105,35 +107,8 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
     return undefined;
   }
 
-  function project(aid: string, exp: Obj, tr: { idx: number; fc: boolean; diff: boolean }) {
-    const eid = String(exp['id']),
-      ms = Array.isArray(exp['milestones']) ? exp['milestones'] : [];
-    for (; tr.idx < ms.length; tr.idx += 1) {
-      const m = ms[tr.idx];
-      if (!isObj(m)) continue;
-      const k = typeof m['kind'] === 'string' ? m['kind'] : 'stage_update',
-        st = STAGES[k] ?? 'stage_update',
-        out = typeof m['outcome'] === 'string' ? m['outcome'] : 'info',
-        sum = txt(m['summary']) ?? st;
-      if (out === 'failure' || (k === 'investigation_completed' && /fail/iu.test(sum))) tr.fc = true;
-      emit(aid, 'progress', st, 'Milestone recorded.', eid, undefined, { outcome: out === 'success' || out === 'failure' ? out : 'info' });
-    }
-    const st = typeof exp['status'] === 'string' ? exp['status'] : '';
-    if (!tr.fc && ['waiting-approval', 'completed', 'implemented-unverified'].includes(st)) {
-      tr.fc = true;
-      emit(aid, 'progress', 'failing_check', 'No failing check.', eid, undefined, { failingCheckObserved: false });
-    }
-    const rep = isObj(exp['workflowReport']) ? exp['workflowReport'] : undefined,
-      diff = rep && isObj(rep['diff']) ? rep['diff'] : undefined,
-      cnt = diff && Array.isArray(diff['changedFiles']) ? diff['changedFiles'].length : 0;
-    if (!tr.diff && diff && (typeof diff['patch'] === 'string' || cnt > 0)) {
-      tr.diff = true;
-      ctx.activity.emit(aid, { kind: 'progress', stage: 'diff_available', summary: 'Diff available.', ...(cnt > 0 ? { counts: { changedFiles: cnt } } : {}), optionalFields: { experimentId: eid } });
-    }
-  }
-
-  async function projectResult(aid: string, init: Obj, fcInit = false, remember?: OnAdmission) {
-    const tr = { idx: 0, fc: fcInit, diff: false };
+  async function projectResult(aid: string, init: Obj, priorCount = 0, remember?: OnAdmission) {
+    const tr = { idx: priorCount, baseline: operations.has('resumed') || priorCount > 0 || [...operations].some(op => op.startsWith('baseline_')), diff: false };
     const id = String(init['id']);
     const stale = () => emit(aid, 'waiting', 'status_unknown', 'Stale experiment state. Reload before continuing.', id);
     const version = intOf(init['version'], 0);
@@ -141,7 +116,7 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
     remember?.(id, !accepted);
     if (!accepted) return void stale();
     let cur = init;
-    project(aid, cur, tr);
+    projectRepair(ctx.activity, aid, cur, tr);
     if (cur['status'] === 'running') {
       const b = await callOk(aid, 'GET', `/api/experiments/${encodeURIComponent(String(cur['id']))}`);
       if (b === undefined) return;
@@ -150,7 +125,7 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
       const nextVersion = intOf(next['version'], 0);
       if ((version !== undefined && (nextVersion ?? -1) < version) || (ctx.acceptVersion && !ctx.acceptVersion(id, nextVersion, next))) return void stale();
       cur = next;
-      project(aid, cur, tr);
+      projectRepair(ctx.activity, aid, cur, tr);
     }
     if (cur['status'] === 'running') return void emit(aid, 'waiting', 'running', 'Still running. Reload owner state.', String(cur['id']));
     const eid = String(cur['id']),
@@ -177,7 +152,7 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
     const b = await callOk(aid, 'POST', `/api/experiments/${encodeURIComponent(eid)}/continue`, { idempotencyKey: `${pfx}-cont`, expectedVersion: ver, directionRef: ref });
     const exp = b === undefined ? undefined : expOf(b);
     if (b !== undefined && exp?.['id'] !== eid) return void fail(aid, 'INVALID_EXPERIMENT_RESPONSE', 'Invalid continuation.', eid);
-    if (exp) await projectResult(aid, exp, true);
+    if (exp) await projectResult(aid, exp, Array.isArray(de?.['milestones']) ? de['milestones'].length : 0);
   }
 
   async function admit<T>(req: IncomingMessage, res: ServerResponse, scope: string, bind: (v: T) => string, parse: (b: Obj) => T | undefined | Promise<T | undefined>, eid?: string) {
@@ -205,11 +180,10 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
   }
 
   async function start(aid: string, body: NonNullable<ReturnType<typeof parseStart>>, remember: OnAdmission, release?: () => Promise<void>): Promise<true | undefined> {
-    emit(aid, 'progress', 'investigating', 'Starting investigation.');
     const up = await callUp('POST', '/api/experiments', body, aid, remember);
     const exp = up.ok && up.status >= 200 && up.status < 300 ? expOf(up.body) : undefined;
     if (exp) {
-      await projectResult(aid, exp, false, remember);
+      await projectResult(aid, exp, 0, remember);
       return;
     }
     // Only a definitive refusal without an earlier admission hint permits cleanup and retry.
@@ -310,6 +284,14 @@ export async function handleConversationRepairRoute(req: IncomingMessage, res: S
       const exp = expOf(up.body);
       if (up.status < 200 || up.status >= 300 || exp?.['id'] !== rawId || (acceptVersion && !acceptVersion(rawId, intOf(exp['version'], 0), exp)))
         return (sendErr(res, 502, 'INVALID_EXPERIMENT_RESPONSE', 'Invalid or stale experiment.'), true);
+      // Only the local caller-scoped registry may supply a stream identity.
+      const payload = unwrap(up.body);
+      if (payload && 'liveActivityId' in payload) delete payload['liveActivityId'];
+      const live = ctx.activity.liveRepair?.(callerScope, rawId, exp['status'] !== 'running');
+      if (live && ['running', 'waiting-approval', 'waiting-info'].includes(String(exp['status']))) {
+        sendJson(res, 200, { ok: true, result: { experiment: exp, liveActivityId: live } });
+        return true;
+      }
       // Release only the matching terminal admission.
       if (targets?.pendingRepairs.get(callerScope)?.id === rawId && typeof exp['status'] === 'string' && ['completed', 'failed', 'incomplete', 'implemented-unverified'].includes(exp['status'])) {
         targets.pendingRepairs.delete(callerScope);

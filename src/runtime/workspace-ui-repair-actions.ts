@@ -17,6 +17,14 @@ export const REPAIR_ACTIONS = String.raw`  async function reloadState(ctx,id){
       r.experimentId=id;
       r.hostMissing=false;
       r.maxExpVer=Math.max(r.maxExpVer,exp.version||0);
+      if(er.experiment&&hasT(er.liveActivityId)){
+        r.experiment=Object.assign({},exp,{status:"running",control:null});
+        r.busy=true;
+        if(r.pendingActivityId!==er.liveActivityId)attachRepair(ctx,er.liveActivityId);
+        else if(ctx.state.streamBroken){r.attach=function(){ctx.connectActivityStream(er.liveActivityId,hooks(ctx,er.liveActivityId));};r.attach();}
+        ctx.setStatus("Running");
+        return void ctx.renderAll();
+      }
       if(!tasklessIntake(exp) && (exp.status==="waiting-approval" || exp.status==="waiting-info" || (!["completed","failed","incomplete","implemented-unverified"].includes(exp.status)&&(r.decisionRef || ctx.state.streamBroken)))){
         var approval=await ctx.apiCall("repairApprovalRead",{id:id});
         if(!current())return;
@@ -66,7 +74,10 @@ export const REPAIR_ACTIONS = String.raw`  async function reloadState(ctx,id){
       if(id&&!r.experimentId)r.experimentId=id;
     }
     return{
-      onEvent:function(ev){if(!current())return;var r=ctx.state.repair;if(ev.details)select(r,ev.details.experimentId);if(isSup(r,ev,aid)){r.supersededAlert="Ignored replayed approval hold.";return;}ctx.setStatus(ev.kind==="progress"?"Running ("+ev.stage+")":ev.outcomeCode==="REJECTED"?"Rejected":ev.kind);},
+      onEvent:function(ev){if(!current())return;var r=ctx.state.repair;if(ev.details)select(r,ev.details.experimentId);if(ev.kind==="progress"&&ev.stage==="resumed"&&ev.details?.experimentId===r.experiment?.id){
+        r.generation++;r.approval=null;r.decisionRef=null;r.experiment=Object.assign({},r.experiment,{status:"running",control:null});
+      }
+      if(isSup(r,ev,aid)){r.supersededAlert="Ignored replayed approval hold.";return;}ctx.setStatus(ev.kind==="progress"?"Running ("+ev.stage+")":ev.outcomeCode==="REJECTED"?"Rejected":ev.kind);},
       onTerminal:function(rec){if(!current())return;var r=ctx.state.repair,last=rec.events&&rec.events.length?rec.events[rec.events.length-1]:null;ctx.state.pendingSubmit=false;r.busy=false;r.decisionSubmitting=false;r.answerSubmitting=false;if(isSup(r,last,aid)){r.supersededAlert="Ignored replayed approval hold.";return void ctx.renderAll();}r.resolvedIds[aid]=true;r.attach=null;if(last&&last.kind==="failed"&&last.summary)ctx.state.error=(last.outcomeCode?last.outcomeCode+": ":"")+last.summary;select(r,last&&last.details&&last.details.experimentId);
         if(previous&&!r.experimentId&&last&&last.kind==="failed"&&last.outcomeCode==="EXPERIMENT_ACTIVE"){Object.assign(r,previous);if(!r.experimentId){r.blocked=false;ctx.state.streamBroken=false;if(picker)markIntake("");return void ctx.renderAll();}}
         var id=r.experimentId;if(id)void reloadState(ctx,id);else{r.busy=Boolean(bug);ctx.state.streamBroken=true;ctx.state.error="Outcome unknown. Inspect the new experiment in a separate tab.";ctx.renderAll();}},

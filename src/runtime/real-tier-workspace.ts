@@ -1,3 +1,4 @@
+import { observeRepair } from './repair-progress.ts';
 import { replayDockerLifecycleTerminal } from '../foundation/docker-workspace-activity.ts';
 /** Bind/resume the real tier's canonical volume and mirror settled host patches under its writer lease. */
 import { computeCanonicalSha256, isProtectedPath } from '../contracts/foundation/uc03.ts';
@@ -237,9 +238,12 @@ export async function bindRealTierWorkspace(
     }
     const initialize = async (): Promise<void> => {
       try {
+        observeRepair('workspace_setup');
         await assembly.workspaceManager.createWorkspace({ ...ids, profile, initialRevisionDigest: revision });
         await mirrorRealTierWorkspace(assembly, ids, filesystem, revision, maxFileBytes, requiredChecks);
+        observeRepair('workspace_ready');
       } catch (error) {
+        observeRepair('workspace_failed');
         lifecycle.hold('initial-fill-unverified');
         // Unverified fill remains held with its original volumes and evidence.
         throw error;
