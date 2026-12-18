@@ -1,3 +1,4 @@
+import { withRepairProgress } from './repair-progress.ts';
 /**
  * Protected loopback console server for runtime-evaluation/1 (T015).
  *
@@ -346,12 +347,7 @@ export function createConsoleServer(options: ConsoleServerOptions): ConsoleServe
       const body = await readBody(req, res);
       if (body === null) return;
       // Studio can reconnect by ID while the graph runs. Preserve the final status and body for every client.
-      const onAdmitted = (id: string) => {
-        if (req.headers['x-studio-progress'] === '1' && !res.destroyed) {
-          res.writeEarlyHints({ link: `</api/experiments/${encodeURIComponent(id)}>; rel="status"`, 'x-experiment-id': id });
-        }
-      };
-      await serialView(res, () => service.startExperiment(body.value, onAdmitted));
+      await serialView(res, () => withRepairProgress(req, res, onAdmitted => service.startExperiment(body.value, onAdmitted)));
       return;
     }
 
@@ -411,7 +407,7 @@ export function createConsoleServer(options: ConsoleServerOptions): ConsoleServe
         await serialView(res, () => service.issueDirection({ ...body.value, id }));
         return;
       }
-      await serialView(res, () => service.continueExperiment({ ...body.value, id }));
+      await serialView(res, () => withRepairProgress(req, res, () => service.continueExperiment({ ...body.value, id }), id));
       return;
     }
 

@@ -100,6 +100,36 @@ try {
       assert.equal(await status.innerText(), paused);
       assert.equal(starts.length, 1);
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      // Reopen a held experiment while a confirmed continuation is still streaming.
+      await page.route('**/api/conversations/repairs/exp1', async route => {
+        const response = await route.fetch();
+        const { result } = await response.json();
+        await route.fulfill({ json: { ok: true, result: { experiment: result, liveActivityId: reads[0][0] } } });
+      });
+      await page.goto(ui.url + '/conversation/repair?experimentId=exp1');
+      await page.fill('#conv-token-input', token);
+      await page.click('#conv-btn-token');
+      await page.waitForFunction(() => window.sendStep !== undefined);
+      await page.evaluate(() => {
+        window.sendStep(1, 'resumed', 'Confirmed resume');
+        window.sendStep(2, 'workspace_setup', 'Setup');
+        window.sendStep(3, 'workspace_ready', 'Ready');
+        window.sendStep(4, 'baseline_1_preparing', 'Preparing');
+      });
+      await rows.nth(3).waitFor();
+      assert.match(await page.locator('body').innerText(), /Repair Pipeline \(running\)/);
+      await page.clock.fastForward(2200);
+      await page.evaluate(() => {
+        window.sendStep(4, 'baseline_1_preparing', 'Replay');
+        window.sendStep(5, 'baseline_1_fail', 'Failed', 'progress', 'failure');
+        window.sendStep(6, 'verification_1_pass', 'Passed');
+      });
+      await rows.nth(5).waitFor();
+      assert.equal(await rows.count(), 6);
+      assert.match((await rows.allTextContents()).join(' '), /Repair resumed.*Docker workspace.*ready.*Baseline check 1.*preparing.*Baseline check 1.*failed.*Verification check 1.*passed/);
+      assert.doesNotMatch(await page.locator('body').innerText(), /waiting-approval|Inspect exact action|Resume task/);
+      assert.equal(starts.length, 1);
+      await page.unroute('**/api/conversations/repairs/exp1');
       await page.fill('#conv-token-input', 'different-operator');
       await page.click('#conv-btn-token');
       assert.equal(await rows.count(), 0);

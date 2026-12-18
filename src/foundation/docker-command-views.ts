@@ -1,6 +1,6 @@
 import type { CommandView } from '../contracts/foundation/uc03.ts';
 import type { DockerLifecycleController } from './docker-controller.ts';
-import type { WorkspaceEffectScope } from './docker-workspace-types.ts';
+import type { DockerLifecycleController as ControllerPort, WorkspaceEffectScope } from './docker-workspace-types.ts';
 
 /** Manager-local materializations. A hit skips only the write, never measurement or authorization. */
 export class CommandViews {
@@ -44,6 +44,10 @@ export class CommandViews {
   ): Promise<boolean> {
     const current = this.active.get(view.workspaceId);
     if (binding && current && this.#bindings.get(current) === binding && current.viewDigest === view.viewDigest) {
+      if (new Set(view.admittedFiles.map(file => file.path.toLowerCase())).size !== view.admittedFiles.length) {
+        if (readers > 1) throw Error('COMMAND_VIEW_IN_USE');
+        return false;
+      }
       if (!real) return true;
       try {
         if (!real.getWorkspaceViewVolumes(view.workspaceId).includes(view.viewId)) throw Error('MISSING_COMMAND_VIEW');
@@ -70,4 +74,18 @@ export class CommandViews {
     this.issued.set(view.workspaceId, ids);
     this.active.set(view.workspaceId, view);
   }
+}
+
+/** Forward every view effect with the same authentic operation. */
+export function commandViewController(real: DockerLifecycleController | null, fallback: ControllerPort, operation: WorkspaceEffectScope | undefined): ControllerPort {
+  return real
+    ? {
+        provenance: 'real',
+        createVolume: volumeId => real.createVolume(volumeId, operation),
+        hasVolume: volumeId => real.hasVolume(volumeId, operation),
+        removeVolume: volumeId => real.removeVolume(volumeId, operation),
+        getCanonicalSnapshot: workspaceId => real.getCanonicalSnapshot(workspaceId, operation),
+        materializeView: view => real.materializeView({ ...view, operation }),
+      }
+    : fallback;
 }

@@ -82,21 +82,13 @@ export async function admitCommandView(
   const isolationProfileRef = assembly.profile.image.label;
   const reuseBinding =
     owner && computeCanonicalSha256([state.runId, state.taskId, state.repositoryId, owner.epoch, owner.policyIdentity, owner.decisionAuthorityGeneration, executor, isolationProfileRef]);
-  const { view } = await manager.admitMeasuredCommandView({ reuseBinding, workspaceId: state.workspaceId, expectedRevisionDigest: state.repositoryRevisionDigest, requiredFiles: [testPath] });
+  const request = { workspaceId: state.workspaceId, expectedRevisionDigest: state.repositoryRevisionDigest, requiredFiles: [testPath] };
+  const measurement = await manager.measureCommandView(request);
   const issued = await manager.admitMeasuredCommandView({
+    ...request,
     reuseBinding,
-    workspaceId: state.workspaceId,
-    expectedRevisionDigest: state.repositoryRevisionDigest,
-    requiredFiles: [testPath],
     trustedIsolationProfileRef: isolationProfileRef,
-    ownerView: {
-      canonicalRevision: view.canonicalRevisionDigest,
-      exclusionsPolicyVersion: view.exclusionsPolicyVersion,
-      scratchIdentity: view.scratchIdentity,
-      admittedFiles: view.admittedFiles,
-      mountedReadOnly: true,
-      isolationProfileRef,
-    },
+    ownerView: { ...measurement, isolationProfileRef },
   });
   return issued.measured ? { executor, isolationProfileRef, view: issued.view, measured: issued.measured } : undefined;
 }

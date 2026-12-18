@@ -13,7 +13,9 @@ test('six checks reconcile nested operations, waits and gaps without recording i
   try {
     for (const phase of ['baseline', 'verify'] as const)
       for (const check of [1, 2, 3]) {
-        await inDockerCheck(phase, check, () => timeDocker('snapshot', () => timeDocker('helper', async () => ({ timedOut: check === 2, exitCode: 0, stdout: '/private/secret' }))));
+        await inDockerCheck(phase, check, () =>
+          timeDocker('snapshot', () => timeDocker('helper', async () => ({ timedOut: check === 2, truncated: check !== 1, exitCode: 0, stdout: '/private/secret' }))),
+        );
       }
     await assert.rejects(
       inDockerCheck('verify', 3, () =>
@@ -26,6 +28,7 @@ test('six checks reconcile nested operations, waits and gaps without recording i
     stream.unsubscribe(sink);
   }
   assert.equal(events.length, 13);
+  assert.equal(events.filter(e => e && typeof e === 'object' && 'outcome' in e && e.outcome === 'failure').length, 5);
   assert.doesNotMatch(JSON.stringify(events), /private|secret/);
   assert.equal(events.filter(e => e && typeof e === 'object' && 'outcome' in e && e.outcome === 'timeout').length, 4);
   assert.match(JSON.stringify(events.at(-1)), /failure/);

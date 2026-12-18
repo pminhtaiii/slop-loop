@@ -1,4 +1,5 @@
 import { inDockerCheck } from '../foundation/docker-operation-timing.ts';
+import { beginCheck } from '../runtime/repair-progress.ts';
 import { traceAgentCall } from '../runtime/langsmith-tracing.ts';
 import { computeCanonicalSha256, validateTaskState } from '../contracts/foundation/uc03.ts';
 import { validateRepositoryAdmissionV02 as validateRepositoryAdmissionRecordV02 } from '../contracts/foundation/uc03/v02/admission/repository.ts';
@@ -121,8 +122,11 @@ export async function runBaselineChecks(input: {
 
   // Run every explicitly required check once, even when one result fails or throws.
   const checkResults: CheckResult[] = [];
+  const checks: ReturnType<typeof beginCheck>[] = [];
   for (const [index, check] of requiredChecks.entries()) {
     const timed = <T>(run: () => T | Promise<T>) => inDockerCheck('baseline', index + 1, run);
+    const finishCheck = beginCheck('baseline');
+    checks.push(finishCheck);
     try {
       let rawResult: unknown;
       if (isV02) {
@@ -264,6 +268,8 @@ export async function runBaselineChecks(input: {
         outcome: 'error',
         outputExcerpt: `Required check execution threw: ${err instanceof Error ? err.message : String(err)}`,
       });
+    } finally {
+      if (isV02) finishCheck?.('validating');
     }
   }
 
@@ -271,12 +277,14 @@ export async function runBaselineChecks(input: {
     try {
       const currentState = await (rawStatePort as StatePortV02).loadTask(expectedTaskId);
       if (!currentState || !initialGuardStateDigest || computeGuardedTaskStateDigest(currentState) !== initialGuardStateDigest) {
+        checks.forEach(finish => finish?.('error'));
         return {
           status: 'error',
           reason: 'REVISION_DRIFT: Authoritative task state changed during investigation',
         };
       }
     } catch {
+      checks.forEach(finish => finish?.('error'));
       return {
         status: 'error',
         reason: 'STATE_UNAVAILABLE: Authoritative task state unavailable after investigation',
@@ -284,5 +292,6 @@ export async function runBaselineChecks(input: {
     }
   }
 
+  checkResults.forEach((result, index) => checks[index]?.(result.outcome));
   return { status: 'checks', checkResults };
 }

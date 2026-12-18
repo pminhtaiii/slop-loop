@@ -46,7 +46,7 @@ export async function timeDocker<T>(operation: Operation, run: () => T | Promise
     if (result === null) outcome = 'failure';
     else if (typeof result === 'object') {
       if ('timedOut' in result && result.timedOut === true) outcome = 'timeout';
-      else if (('exitCode' in result && result.exitCode !== 0) || ('cancelled' in result && result.cancelled === true)) outcome = 'failure';
+      else if (('truncated' in result && result.truncated === true) || ('exitCode' in result && result.exitCode !== 0) || ('cancelled' in result && result.cancelled === true)) outcome = 'failure';
     }
     return result;
   } catch (error) {

@@ -1,6 +1,3 @@
-import { CommandViews } from '../../../src/foundation/docker-command-views.ts';
-import { inDockerCheck, collectDockerTiming, timeDocker } from '../../../src/foundation/docker-operation-timing.ts';
-import { runArguments } from '../../../src/foundation/docker-controller-argv.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -4538,9 +4535,14 @@ test('PR438 focused: cleanup failure retains the command cancellation in its err
   }
   const controller = new FailingController();
   const manager = new DockerWorkspaceManager({ controller });
-  const { profile, view } = await setupWorkspaceWithAdmittedView(manager, controller);
+  const { profile, ws } = await setupWorkspaceWithAdmittedView(manager, controller);
+  const { view } = await manager.admitMeasuredCommandView({ workspaceId: ws.workspaceId, reuseBinding: 'owner' });
+  manager.invalidateViews = () => {
+    throw Error('WORKSPACE_LIFECYCLE_HELD');
+  };
   const executor = manager.createCommandExecutor(profile);
   await assert.rejects(executor.execute({ workspaceId: view.workspaceId, executable: 'pytest', argv: ['-q'], limits: createValidLimits(), view }), error => {
+    assert.equal(manager.getActiveCommandView(ws.workspaceId), null);
     assert.ok(error instanceof AggregateError);
     assert.equal(error.message.startsWith('COMMAND_CLEANUP_UNRESOLVED:'), true);
     assert.equal(error.cause, commandError);
@@ -4548,6 +4550,10 @@ test('PR438 focused: cleanup failure retains the command cancellation in its err
     return true;
   });
 });
+
+import { CommandViews } from '../../../src/foundation/docker-command-views.ts';
+import { inDockerCheck, collectDockerTiming, timeDocker } from '../../../src/foundation/docker-operation-timing.ts';
+import { runArguments } from '../../../src/foundation/docker-controller-argv.ts';
 
 test('required checks retain both measurements and reuse only compatible immutable bytes', async t => {
   const controller = new FakeDockerLifecycleController();
@@ -4575,7 +4581,7 @@ test('required checks retain both measurements and reuse only compatible immutab
         setSnapshot(rev);
         for (let i = 0; i < 3; i++) {
           await inDockerCheck(rev === revision ? 'baseline' : 'verify', i + 1, async () => {
-            const { view } = await admit();
+            const view = await manager.measureCommandView({ workspaceId, expectedRevisionDigest: rev, exclusionsPolicyVersion: '1' });
             const issued = await manager.admitMeasuredCommandView({
               workspaceId,
               reuseBinding: 'run-a',
@@ -4591,7 +4597,7 @@ test('required checks retain both measurements and reuse only compatible immutab
               },
             });
             assert.ok(issued.measured);
-            assert.notEqual(issued.view, view);
+            assert.deepEqual(issued.view.admittedFiles, view.admittedFiles);
             await timeDocker('execution', () => executor.execute({ workspaceId, view: issued.view, executable: 'pytest', argv: ['-q', 'calculator.py'], limits: createValidLimits() }));
           });
         }
@@ -4669,4 +4675,17 @@ test('a same-name volume containing foreign bytes cannot satisfy a reuse hit', a
   };
   await assert.rejects(registry.canReuse(view, 'owner', volume, undefined, 1), /STALE_COMMAND_VIEW/);
   assert.equal(registry.current(ws.workspaceId, view.canonicalRevisionDigest), null);
+});
+
+test('case-folded aliases require a fresh write before a strict volume read', async () => {
+  const controller = new FakeDockerLifecycleController();
+  const manager = new DockerWorkspaceManager({ controller });
+  const { view } = await setupWorkspaceWithAdmittedView(manager, controller);
+  const first = view.admittedFiles[0];
+  assert.ok(first);
+  const aliases = { ...view, admittedFiles: [first, { ...first, path: first.path.toUpperCase() }] };
+  const registry = new CommandViews();
+  registry.publish(aliases, 'owner');
+  assert.equal(await registry.canReuse(aliases, 'owner', null, undefined, 1), false);
+  await assert.rejects(registry.canReuse(aliases, 'owner', null, undefined, 2), /COMMAND_VIEW_IN_USE/);
 });

@@ -12,7 +12,7 @@ import type { TrustedHostExpectedContext } from '../uc03/investigation-types.ts'
 import type { RealTierAssembly } from './real-tier-assembly.ts';
 import { executionProfileOf } from './real-tier-execution-profile.ts';
 import { realTierApprovalProfile } from './real-tier-owners.ts';
-import { DEFAULT_CHECK_WORKING_DIRECTORY, verifyCheckAdmission } from './real-tier-verify-admission.ts';
+import { admitCommandView, DEFAULT_CHECK_WORKING_DIRECTORY, executorIdentityOf, verifyCheckAdmission } from './real-tier-verify-admission.ts';
 import { approvedPlanCoderAdmission } from './real-tier-coder-admission.ts';
 
 interface Admissions {
@@ -56,35 +56,9 @@ export function createRealTierAdmissions(assembly: RealTierAssembly, boundTask: 
         return undefined;
       const owner = await currentAuthority(port, state);
       if (!owner) return undefined;
-      const manager = assembly.workspaceManager;
-      const executorIdentity = () => ({
-        adapterIdentity: assembly.executor.getAdapterIdentity(),
-        processIncarnation: assembly.executor.getProcessIncarnation(),
-        fencingGeneration: assembly.executor.getFencingGeneration(),
-      });
-      const executor = executorIdentity();
-      if (!executor.adapterIdentity || !executor.processIncarnation) return undefined;
-      const fencingGeneration = await manager.within(state.workspaceId, 'admission-metadata', undefined, async () => manager.getFencingGeneration(state.workspaceId));
-      if (executor.fencingGeneration !== fencingGeneration) return undefined;
-      const isolationProfileRef = assembly.profile.image.label;
-      const reuseBinding = computeCanonicalSha256([state.runId, state.taskId, state.repositoryId, owner.epoch, owner.policyIdentity, owner.decisionAuthorityGeneration, executor, isolationProfileRef]);
-      const { view } = await manager.admitMeasuredCommandView({ reuseBinding, workspaceId: state.workspaceId, expectedRevisionDigest: state.repositoryRevisionDigest, requiredFiles: [testPath] });
-      const issued = await manager.admitMeasuredCommandView({
-        reuseBinding,
-        workspaceId: state.workspaceId,
-        expectedRevisionDigest: state.repositoryRevisionDigest,
-        requiredFiles: [testPath],
-        trustedIsolationProfileRef: isolationProfileRef,
-        ownerView: {
-          canonicalRevision: view.canonicalRevisionDigest,
-          exclusionsPolicyVersion: view.exclusionsPolicyVersion,
-          scratchIdentity: view.scratchIdentity,
-          admittedFiles: view.admittedFiles,
-          mountedReadOnly: true,
-          isolationProfileRef,
-        },
-      });
-      if (!issued.measured) return undefined;
+      const issued = await admitCommandView(assembly, state, testPath, owner);
+      if (!issued) return undefined;
+      const { executor, isolationProfileRef } = issued;
       const facts: PolicyFactsV02 = {
         ...policyFacts(task, state, owner, check.purpose),
         registeredActionDigest: computeActionDigest(action),
@@ -108,7 +82,7 @@ export function createRealTierAdmissions(assembly: RealTierAssembly, boundTask: 
         !result.ok ||
         result.receipt.result !== 'ALLOWED' ||
         computeCanonicalSha256((await currentAuthority(port, state)) ?? null) !== computeCanonicalSha256(owner) ||
-        computeCanonicalSha256(executorIdentity()) !== computeCanonicalSha256(executor)
+        computeCanonicalSha256(executorIdentityOf(assembly)) !== computeCanonicalSha256(executor)
       )
         return undefined;
       const profile = executionProfileOf(task, isolationProfileRef, state);

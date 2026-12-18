@@ -243,7 +243,8 @@ export class StructuredCommandExecutor {
       throw new Error(`IMAGE_DIGEST_MISMATCH: Profile image digest '${trustedProfile.imageDigest}' does not match canonical workspace image digest '${workspace.containerImageDigest}'`);
     }
 
-    const { action, limits, plan } = createDockerCommandPlan(params, trustedProfile, activeView, this.allowedEnvKeys, this.manager.usesIsolatedScratch(activeView));
+    const isolated = this.manager.usesIsolatedScratch?.(activeView) ?? false;
+    const { action, limits, plan } = createDockerCommandPlan(params, trustedProfile, activeView, this.allowedEnvKeys, isolated);
 
     // The injected `executePlan` fallback is for controlled mocks only.
     const execFn = this.#real ? this.controller.executeContainer : (this.controller.executeContainer ?? this.controller.executePlan);
@@ -349,7 +350,7 @@ export class StructuredCommandExecutor {
       const rawOutput = execOpts ? await execFn.call(this.controller, plan, execOpts) : await execFn.call(this.controller, plan);
       output = normalizeDockerExecutionOutput(rawOutput, limits, plan);
     } catch (error) {
-      if (this.manager.usesIsolatedScratch(activeView)) this.manager.invalidateViews(params.workspaceId, operation);
+      if (isolated) this.manager.revokeReuse(activeView);
       commandFailure = { error };
       throw error;
     } finally {
@@ -361,7 +362,7 @@ export class StructuredCommandExecutor {
           await timeDocker('cleanup', () => (operation === undefined ? this.controller.cleanup?.() : this.controller.cleanup?.(operation)));
         }
       } catch (cleanupError) {
-        if (this.manager.usesIsolatedScratch(activeView)) this.manager.invalidateViews(params.workspaceId, operation);
+        if (isolated) this.manager.revokeReuse(activeView);
         if (commandFailure) throw new AggregateError([commandFailure.error, cleanupError], 'COMMAND_CLEANUP_UNRESOLVED: command and cleanup failed', { cause: commandFailure.error });
         throw cleanupError;
       } finally {
@@ -382,11 +383,11 @@ export class StructuredCommandExecutor {
       !wsAfter ||
       wsAfter.containerImageDigest !== workspace.containerImageDigest
     ) {
-      this.manager.invalidateViews(params.workspaceId, operation);
+      this.manager.revokeReuse(activeView);
       throw new Error(`CANONICAL_REVISION_CHANGED: Canonical repository or workspace changed during command execution from '${activeView.canonicalRevisionDigest}' to '${revAfter}'`);
     }
 
-    if (this.manager.usesIsolatedScratch(activeView) && output.outcome !== 'success') this.manager.invalidateViews(params.workspaceId, operation);
+    if (isolated && output.outcome !== 'success') this.manager.revokeReuse(activeView);
     return output;
   }
 }

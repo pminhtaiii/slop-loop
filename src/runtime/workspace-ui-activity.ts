@@ -97,6 +97,7 @@ export interface WorkspaceActivityRegistry {
   bindIntake(activityId: string, workflow: 'repair' | 'questions'): boolean;
   emit(activityId: string, event: ActivityEventInput): ActivityEventPayload | null;
   stream(req: IncomingMessage, res: ServerResponse, activityId: string, callerScope: string): void;
+  liveRepair?(scope: string, experimentId: string, resumedOnly: boolean): string | undefined;
   closeAll(): void;
 }
 
@@ -297,6 +298,17 @@ export function createWorkspaceActivityRegistry(options: WorkspaceActivityRegist
         finishedAtMs: null,
       });
       return { ok: true, activityId };
+    },
+
+    liveRepair(scope, id, resumedOnly) {
+      const matches = [...ops.values()].filter(
+        entry =>
+          entry.workflow === 'repair' &&
+          entry.ownerScope === scope &&
+          entry.finishedAtMs === null &&
+          entry.events.some(event => event.details?.['experimentId'] === id && (event.stage === 'resumed' || (!resumedOnly && event.stage === 'experiment_started'))),
+      );
+      return matches.length === 1 ? matches[0]?.activityId : undefined;
     },
 
     bindIntake(activityId, workflow) {

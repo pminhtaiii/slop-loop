@@ -1,3 +1,4 @@
+import { observeOperations } from '../../../src/runtime/repair-progress.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
@@ -3747,7 +3748,12 @@ test('v0.2 baseline admission: missing or stale command views, stale state, and 
 
 test('v0.2 baseline admission: authoritative task mutation after guarded execution invalidates the baseline', async () => {
   const fixture = createGuardedBaselineFixture({ mutateAfterExecution: true });
-  const result = await investigateBaseline(fixture.task, fixture.repo, fixture.hostAuthority, fixture.expectedContext);
+  const stages: string[] = [];
+  const result = await observeOperations(
+    stage => stages.push(stage),
+    () => investigateBaseline(fixture.task, fixture.repo, fixture.hostAuthority, fixture.expectedContext),
+  );
+  assert.deepEqual(stages, ['baseline_1_preparing', 'baseline_1_validating', 'baseline_1_error']);
 
   assert.equal(fixture.repo.commands.length, 1, 'The authorized command executes through the receiver once');
   assert.equal(fixture.repo.tests.length, 0, 'The v0.2 caller must not use runTests');

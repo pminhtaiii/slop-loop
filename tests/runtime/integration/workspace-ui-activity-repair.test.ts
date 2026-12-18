@@ -1,3 +1,4 @@
+import { withRepairProgress, patchSettled, beginCheck, observeRepair } from '../../../src/runtime/repair-progress.ts';
 /** Controlled HTTP/SSE integration tests for conversational UC-03/UC-05 repair & approval routes. */
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -225,7 +226,17 @@ test('POST /api/conversations/repairs streams incremental SSE before held upstre
     };
     upstreamCalls.push(call);
     if (req.method === 'POST' && req.url === '/api/experiments') {
-      res.writeEarlyHints({ link: '</api/experiments/exp-held-1>; rel="status"', 'x-experiment-id': 'exp-held-1' });
+      await withRepairProgress(req, res, async admitted => {
+        admitted('exp-held-1');
+        observeRepair('workspace_setup');
+        await new Promise(resolve => setTimeout(resolve, 10));
+        observeRepair('workspace_ready');
+        beginCheck('baseline')?.('fail');
+      });
+      for (const operation of ['baseline_1_preparing', 'baseline_1_pass', 'baseline_1_validating', 'workspace_failed', 'pytest /tmp/' + SECRET]) {
+        res.writeEarlyHints({ link: '</api/experiments/exp-held-1>; rel="status"', 'x-experiment-id': 'exp-held-1', 'x-repair-operation': operation });
+      }
+      res.writeEarlyHints({ link: '</api/experiments/foreign>; rel="status"', 'x-experiment-id': 'foreign', 'x-repair-operation': 'baseline_2_pass' });
       await postHeld;
       sendJson(res, 200, {
         ok: true,
@@ -253,6 +264,7 @@ test('POST /api/conversations/repairs streams incremental SSE before held upstre
           control: { taskVersion: 1, controlVersion: 1 },
           milestones: [
             { kind: 'investigation_completed', node: 'investigate', outcome: 'success', timestamp: '2026-12-15T00:00:00Z', summary: `Found bug with token=${SECRET} at C:\\private\\file.py` },
+            { kind: 'constructor', outcome: 'info' },
             { kind: 'plan_proposed', node: 'plan', outcome: 'info', timestamp: '2026-12-15T00:00:01Z', summary: 'Add zero guard' },
           ],
         },
@@ -318,7 +330,7 @@ test('POST /api/conversations/repairs streams incremental SSE before held upstre
     releasePost();
   }, 3000);
   let early = initialText;
-  while (!early.includes('exp-held-1') && upstreamCalls.length <= 1) {
+  while (!early.includes('baseline_1_fail') && upstreamCalls.length <= 1) {
     const part = await reader.read();
     if (part.done) break;
     early += new TextDecoder().decode(part.value);
@@ -333,6 +345,10 @@ test('POST /api/conversations/repairs streams incremental SSE before held upstre
     if (next.done) break;
     rest += new TextDecoder().decode(next.value);
   }
+  assert.deepEqual(
+    [...rest.matchAll(/"stage":"([^"]+)"/gu)].map(m => m[1]),
+    ['admitted', 'experiment_started', 'workspace_setup', 'workspace_ready', 'baseline_1_preparing', 'baseline_1_fail', 'investigate', 'stage_update', 'proposed_plan', 'approval_pending'],
+  );
   assert.equal(rest.includes(SECRET), false);
   assert.equal(rest.includes('C:\\private'), false);
   assert.match(rest, /"kind":"progress"/u);
@@ -353,6 +369,10 @@ test('decision validates consent, requires explicit continuation after approval 
   const upstreamCalls: UpstreamCall[] = [];
   let mode: 'ok' | 'stale' | 'uncertain' | 'disconnect' = 'ok';
   let continuePoll = 0;
+  let releaseResume!: () => void;
+  const heldResume = new Promise<void>(resolve => {
+    releaseResume = resolve;
+  });
 
   const upstream = createServer(async (req, res) => {
     const body = await readBody(req);
@@ -375,7 +395,7 @@ test('decision validates consent, requires explicit continuation after approval 
     }
     if (req.url === '/api/experiments/exp-1' && req.method === 'GET') {
       continuePoll += 1;
-      if (continuePoll === 1) {
+      if (continuePoll <= 2) {
         sendJson(res, 200, { ok: true, result: { id: 'exp-1', status: 'waiting-approval', version: 3, control: { taskVersion: 2, controlVersion: 4 } } });
         return;
       }
@@ -400,6 +420,18 @@ test('decision validates consent, requires explicit continuation after approval 
       return;
     }
     if (req.url === '/api/experiments/exp-1/continue') {
+      await withRepairProgress(
+        req,
+        res,
+        async () => {
+          observeRepair('resumed');
+          patchSettled();
+          const finish = beginCheck('verification');
+          await heldResume;
+          finish?.('pass');
+        },
+        'exp-1',
+      );
       sendJson(res, 200, { ok: true, result: { experiment: { id: 'exp-1', status: 'running', version: 5 } } });
       return;
     }
@@ -489,10 +521,26 @@ test('decision validates consent, requires explicit continuation after approval 
   });
   const body = (await next.json()) as { result: { activityId: string } };
   assert.notEqual(body.result.activityId, okJson.result.activityId);
+  const timer = setTimeout(releaseResume, 5000);
+  const stream = await fetch(ui.url + '/api/activity/' + body.result.activityId, { headers: hdrs });
+  const reader = stream.body?.getReader();
+  assert.ok(reader);
+  let partial = '';
+  while (!partial.includes('verification_1_preparing')) {
+    const chunk = await reader.read();
+    if (chunk.done) break;
+    partial += new TextDecoder().decode(chunk.value);
+  }
+  await reader.cancel();
+  const reload = await fetch(ui.url + '/api/conversations/repairs/exp-1', { headers: hdrs });
+  const live: unknown = await reload.json();
+  releaseResume();
+  clearTimeout(timer);
+  assert.partialDeepStrictEqual(live, { result: { liveActivityId: body.result.activityId } });
   const events = await readSseEvents(ui.url + '/api/activity/' + body.result.activityId, hdrs);
   assert.deepEqual(
     events.map(e => e.stage),
-    ['admitted', 'direction_recorded', 'patch_applied', 'verify', 'review', 'deliver', 'deliver'],
+    ['admitted', 'direction_recorded', 'resumed', 'patch_applied', 'verification_1_preparing', 'verification_1_pass', 'verify', 'review', 'deliver'],
   );
   assert.equal(events.at(-1)?.kind, 'completed');
   assert.equal(upstreamCalls.filter(c => c.path.endsWith('/directions')).length, 1);

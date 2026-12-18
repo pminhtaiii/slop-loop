@@ -1,3 +1,4 @@
+import { observeRepair } from './repair-progress.ts';
 import { randomUUID } from 'node:crypto';
 import { deepFreeze } from '../contracts/foundation/uc03/v02/admission/snapshot.ts';
 import { sha256Text } from '../uc01/contracts.ts';
@@ -327,6 +328,7 @@ export function createEvaluationService(deps: EvaluationServiceDeps): Evaluation
       const consumedKey = `${experiment.id}\0${directionRef}`;
       if (consumedDirections.has(consumedKey)) return fail('conflict', 'DIRECTION_ALREADY_CONSUMED');
       consumedDirections.add(consumedKey);
+      observeRepair('resumed');
       applyResult(experiment, await execute(experiment, direction));
       const receipt = remember(key, fingerprint, {
         receiptId: `rcpt-continue-${experiment.id}-${experiment.version}`,
