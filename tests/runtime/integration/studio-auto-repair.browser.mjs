@@ -288,6 +288,7 @@ try {
       options.experiment.workflowReport = { diff: { patch: '+ corrected subtraction' }, failureReasons: ['Delivery withheld'] };
       await send(positive);
       await visible(/Cleared by newer patch/);
+      await page.locator('.repair-result .conv-artifact summary').press('Enter');
       await visible(/corrected subtraction/);
       await visible('Final Outcome: failed');
       await open();
