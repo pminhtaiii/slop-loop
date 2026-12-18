@@ -378,7 +378,7 @@ async function calculatorManager(controller: RecordingController) {
 }
 
 for (const scoped of [true, false])
-  test(scoped ? 'six repair checks issue fresh Calculator views over one unchanged volume' : 'three baseline and three verification direct admissions preserve workspace scratch and materialize six fresh views', async t => {
+  test(scoped ? 'six repair checks issue fresh Calculator views over one unchanged volume' : 'three baseline and three verify probes retain workspace scratch', async t => {
     const controller = new RecordingController();
     const workspaceManager = await calculatorManager(controller);
     const assembly = { ...makeAssembly(), workspaceManager };
