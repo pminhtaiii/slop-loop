@@ -358,7 +358,7 @@ export class StructuredCommandExecutor {
       }
       try {
         if (typeof this.controller.cleanup === 'function') {
-          await timeDocker('cleanup', () => (operation === undefined ? this.controller.cleanup?.() : this.controller.cleanup!(operation)));
+          await timeDocker('cleanup', () => (operation === undefined ? this.controller.cleanup?.() : this.controller.cleanup?.(operation)));
         }
       } catch (cleanupError) {
         if (this.manager.usesIsolatedScratch(activeView)) this.manager.invalidateViews(params.workspaceId, operation);

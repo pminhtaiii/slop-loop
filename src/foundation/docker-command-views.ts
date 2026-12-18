@@ -10,13 +10,13 @@ export class CommandViews {
   readonly #pending = new Map<string, Promise<void>>();
   async serialize<T>(id: string, run: () => Promise<T>): Promise<T> {
     const previous = this.#pending.get(id);
-    const { promise, resolve } = Promise.withResolvers<void>();
+    const { promise, resolve } = Promise.withResolvers<undefined>();
     this.#pending.set(id, promise);
     try {
       if (previous) await previous;
       return await run();
     } finally {
-      resolve();
+      resolve(undefined);
       if (this.#pending.get(id) === promise) this.#pending.delete(id);
     }
   }
