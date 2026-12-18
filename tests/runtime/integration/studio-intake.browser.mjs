@@ -31,19 +31,19 @@ try {
     if (width === 1280) {
       for (const input of ['secret=sentinel', 'change target to another project']) {
         await send(input);
-        await visible(/Use the structured form/);
+        await visible(/Send a fresh description/);
       }
       assert.equal(calls.length, 0);
       options.allowed = false;
       await send(text);
-      await visible(/Use the structured form/);
+      await visible(/Send a fresh description/);
       options.allowed = true;
       for (const output of [null, { ...spans(text), extra: true }, { ...spans(text), goal: { start: 0, end: 3, text: 'bad' } }]) {
         options.extract = async () => output;
         await send(text);
-        await visible(/Use the structured form/);
+        await visible(/Send a fresh description/);
       }
-      assert.ok(await page.isVisible('#conv-repair-observed'));
+      assert.equal(await page.locator('#conv-slice-fields input').count(), 0);
       const held = Promise.withResolvers();
       const entered = Promise.withResolvers();
       options.extract = async input => {
@@ -83,14 +83,14 @@ try {
         return spans(input);
       };
       await send(text);
-      await visible(/Use the structured form/);
+      await visible(/Send a fresh description/);
       options.timeoutMs = 5000;
       options.extract = async input => spans(input);
       await send('Fix subtraction. Actual eight.');
-      await visible('Please provide expected behavior.');
+      await visible('What should happen instead?');
       options.extract = async input => ({ ...spans(input), observedBehavior: { start: input.indexOf('nine'), end: input.indexOf('nine') + 4, text: 'nine' } });
       await send('Actual nine. Expected two.');
-      await visible(/Use the structured form/);
+      await visible(/Send a fresh description/);
       options.extract = async input => spans(input);
       assert.equal(starts.length, 0);
       console.log('Protected input, disabled provider, invalid spans, unexpected fields, timeout, conflict and cancellation retained manual access');
@@ -100,7 +100,7 @@ try {
     options.failed = width === 390;
     if (width === 390) {
       await send('Fix subtraction. Actual eight.');
-      await visible('Please provide expected behavior.');
+      await visible('What should happen instead?');
       assert.equal(starts.length, count);
       assert.ok(await prompt.evaluate(el => el === document.activeElement));
     }

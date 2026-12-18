@@ -32,8 +32,8 @@ ${REPAIR_ACTIONS}
 ${CONVERSATION_INTAKE}
   function ensureFields(ctx){
     var prompt=ctx.byId("conv-prompt-input");if(prompt){prompt.placeholder="Describe the bug to repair...";prompt.setAttribute("aria-label","Repair goal");}
-    var box=ctx.byId("conv-slice-fields"),sb=ctx.byId("conv-submit-btn"),r=ctx.state.repair;if(sb)sb.disabled=Boolean(ctx.state.pendingSubmit||ctx.state.streamBroken||r.busy||intakePending(r));if(!box)return;box.classList.remove("hidden");if(ctx.byId("conv-repair-observed"))return;ctx.clearEl(box);box.setAttribute("data-repair-mounted","1");
-    [["repo","Admitted repository","targetRepo","Repository ID"],["checkset","Check set ID","checkSetId","Check set ID"],["observed","Observed behavior","observedText","Observed (required)"],["expected","Expected behavior","expectedText","Expected (required)"],["check","Failing check command","failingCheck","Check command"],["acceptance","Acceptance criteria","acceptanceText","Acceptance (optional)"],["ref","Reference context only","referenceText","Ref URL/path"]].forEach(function(d){if(picker&&["repo","checkset","check"].includes(d[0]))return;var i=mk("input","conv-input");i.id="conv-repair-"+d[0];i.type="text";i.placeholder=d[3];i.setAttribute("aria-label",d[1]);i.value=r[d[2]]||"";i.addEventListener("input",function(){r[d[2]]=i.value;});box.appendChild(i);});
+    var box=ctx.byId("conv-slice-fields"),sb=ctx.byId("conv-submit-btn"),r=ctx.state.repair;if(sb)sb.disabled=Boolean(ctx.state.pendingSubmit||ctx.state.streamBroken||r.busy||intakePending(r));if(!box)return;if(picker){ctx.clearEl(box);box.classList.add("hidden");return;}box.classList.remove("hidden");if(ctx.byId("conv-repair-observed"))return;ctx.clearEl(box);box.setAttribute("data-repair-mounted","1");
+    [["repo","Admitted repository","targetRepo","Repository ID"],["checkset","Check set ID","checkSetId","Check set ID"],["observed","Observed behavior","observedText","Observed (required)"],["expected","Expected behavior","expectedText","Expected (required)"],["check","Failing check command","failingCheck","Check command"],["acceptance","Acceptance criteria","acceptanceText","Acceptance (optional)"],["ref","Reference context only","referenceText","Ref URL/path"]].forEach(function(d){var i=mk("input","conv-input");i.id="conv-repair-"+d[0];i.type="text";i.placeholder=d[3];i.setAttribute("aria-label",d[1]);i.value=r[d[2]]||"";i.addEventListener("input",function(){r[d[2]]=i.value;});box.appendChild(i);});
   }
   function renderApproval(thread,ctx,exp){
     var r=ctx.state.repair,app=r.approval,h=ctx.h,card=h("div","conv-card approval");
@@ -105,14 +105,13 @@ ${CONVERSATION_INTAKE}
       var r=ctx.state.repair,byId=ctx.byId,pEl=byId("conv-prompt-input"),oEl=byId("conv-repair-observed"),eEl=byId("conv-repair-expected");
       var val=function(el,fb){return(el?el.value:fb||"").trim();},goal=val(pEl,""),obs=val(oEl,r.observedText),ex=val(eEl,r.expectedText);
       if(picker){
-        if(!ctx.state.target||repairActive(r)||r.intake&&r.intake.state!=="clarify")return;
-        if(goal&&(r.intake||!obs&&!ex&&!val(byId("conv-repair-acceptance"))&&!val(byId("conv-repair-ref"))))return submitDescription(ctx,null,goal);
+        if(!ctx.state.target?.repair||repairActive(r)||r.intake&&r.intake.state!=="clarify")return;
+        if(!goal){pEl.focus();return;}return submitDescription(ctx,null,goal);
       }
       var bad=[[!goal,pEl,"Describe bug goal."],[!obs,oEl,"Provide observed behavior."],[!ex,eEl,"Provide expected behavior."]].find(function(x){return x[0];});
       if(bad){ctx.state.error=bad[2];if(bad[1]&&bad[1].focus)bad[1].focus();return void ctx.renderAll();}
       var repoEl=byId("conv-repair-repo"),checkEl=byId("conv-repair-checkset");
       var repo=val(repoEl),cs=val(checkEl),catalog=r.catalog;
-      if(!picker){
       if(!catalog){
         ctx.state.error="Repository choices unavailable. Apply an operator token and check the repair host.";
         return void ctx.renderAll();
@@ -127,7 +126,6 @@ ${CONVERSATION_INTAKE}
         checkEl.focus();
         return void ctx.renderAll();
       }
-      }
       var repro=val(byId("conv-repair-check"),r.failingCheck),acc=val(byId("conv-repair-acceptance"),r.acceptanceText),ref=val(byId("conv-repair-ref"),r.referenceText);
       var bug={goal:goal,observedBehavior:obs,expectedBehavior:ex,reproduction:repro,acceptanceCriteria:acc?acc.split(/[;\r\n]+/).map(function(s){return s.trim();}).filter(Boolean):[]};
       if(ref)bug.constraints=["User reference (context only): "+ref];
@@ -135,11 +133,6 @@ ${CONVERSATION_INTAKE}
       var submittedBug={repositoryId:repo,checkSetId:cs,goal:goal,observedBehavior:obs,expectedBehavior:ex,reproduction:repro};
       var payload={source:{kind:"bug",repositoryId:repo,checkSetId:cs,bugInput:bug},idempotencyKey:key("start")};
       if(r.catalog&&r.catalog.profileId)payload.profileId=r.catalog.profileId;
-      if(picker){
-        delete bug.reproduction;
-        submittedBug.repositoryId=ctx.state.target.name;
-        payload={selection:ctx.state.target.selection,bugInput:bug,idempotencyKey:payload.idempotencyKey};
-      }
       var ok=await postAct(ctx,"repairStartAsync",{},payload,"startSubmitting",false,submittedBug);r.startSubmitting=false;
       if(ok&&ctx.state.workflow==="repair"&&pEl&&pEl.value.trim()===goal)pEl.value="";
     }

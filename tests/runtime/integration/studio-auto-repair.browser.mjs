@@ -115,7 +115,7 @@ try {
       await send('Fix subtraction. Five minus three gives eight');
       await visible(/Please provide expected behavior/);
       await send('unclear');
-      await visible(/Use the structured form/);
+      await visible(/Send a fresh description/);
       check(before, [1, 2, 0], 'unresolved');
       await open();
       before = counts();
@@ -136,7 +136,8 @@ try {
       await send(positive);
       await visible(/Choose Fix bug/);
       await page.locator('[data-conv-wf="repair"]').press('Enter');
-      await page.locator('#conv-repair-observed').waitFor();
+      await visible(/Send uses Groq/);
+      assert.equal(await page.locator('#conv-slice-fields input').count(), 0);
       check(before, [1, 1, 0], 'manual recovery');
       await open();
       const entered = Promise.withResolvers(),
