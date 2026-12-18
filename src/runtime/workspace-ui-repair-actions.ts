@@ -17,10 +17,20 @@ export const REPAIR_ACTIONS = String.raw`  async function reloadState(ctx,id){
       if(!tasklessIntake(exp) && (exp.status==="waiting-approval" || exp.status==="waiting-info" || r.decisionRef || ctx.state.streamBroken)){
         var approval=await ctx.apiCall("repairApprovalRead",{id:id});
         if(!current())return;
+        var mode=approval?.control?.mode;
+        if(mode==="approved"||mode==="runnable"){
+          var control=exp.control;
+          if(!Number.isSafeInteger(control?.taskVersion)||control.taskVersion<1||
+            !Number.isSafeInteger(control.controlVersion)||control.controlVersion<0||
+            control.controlVersion!==approval.control.version){
+            throw new Error("Control versions unavailable or changed. Reload owner state.");
+          }
+        }
         r.approval=approval;
       }
       if(exp.status!=="running"){
-        ctx.state.streamBroken=false;
+        if(ctx.state.streamBroken||r.error===ctx.state.error)ctx.state.error=null;
+        r.error=null;ctx.state.streamBroken=false;
         r.busy=false;
         r.decisionSubmitting=false;
         r.answerSubmitting=false;
@@ -110,7 +120,11 @@ export const REPAIR_ACTIONS = String.raw`  async function reloadState(ctx,id){
     thread.appendChild(card);
   }
   function answered(exp,q){
-    return (exp.answers||[]).some(function(a){return a.questionId===q.questionId&&a.questionDigest===q.questionDigest;});
+    var size=q.questions?.length||1;
+    return Array.isArray(exp.answers)&&exp.answers.some(function(a){
+      return a.questionId===q.questionId&&a.questionDigest===q.questionDigest&&
+        Array.isArray(a.answers)&&a.answers.length===size&&a.answers.every(hasT);
+    });
   }
   function clarificationAnswered(exp){
     var list=exp.workflowClarification?[exp.workflowClarification]:exp.submission?.questions;
@@ -123,7 +137,7 @@ export const REPAIR_ACTIONS = String.raw`  async function reloadState(ctx,id){
     var q=exp.workflowClarification||group.questions.find(function(item){return !answered(exp,item);});
     if(!q||answered(exp,q))return;
     var questions=exp.workflowClarification?group.questions:[q];
-    var draftKey=JSON.stringify([exp.id,q.questionDigest]);
+    var draftKey=JSON.stringify([exp.id,q.questionId,q.questionDigest]);
     if(!r.answers||r.draftDigest!==draftKey){r.draftDigest=draftKey;r.answers=[];}
     var card=ctx.h("div","conv-card approval");
     card.appendChild(ctx.h("strong",null,"Clarification Needed"));
@@ -135,9 +149,18 @@ export const REPAIR_ACTIONS = String.raw`  async function reloadState(ctx,id){
       add(card,[ctx.h("p",null,item.text),field]);
       return field;
     });
-    card.appendChild(btn(ctx,"primary",r.answerSubmitting?"Submitting...":"Submit Answer",r.answerSubmitting||ctx.state.streamBroken,function(){
+    var note=ctx.h("p","muted","");
+    note.setAttribute("role","status");
+    card.appendChild(note);
+    var disabled=r.busy||r.answerSubmitting||ctx.state.streamBroken||!Number.isSafeInteger(exp.version)||exp.version<1;
+    card.appendChild(btn(ctx,"primary",r.answerSubmitting?"Submitting...":"Submit Answer",disabled,function(){
       var answers=inputs.map(function(field){return field.value.trim();});
-      if(answers.every(hasT)&&!r.answerSubmitting)void postAct(ctx,"repairAnswerAsync",{id:r.experimentId},{questionId:q.questionId,questionDigest:q.questionDigest,experimentVersion:exp.version||1,answers:answers,idempotencyKey:key("ans")},"answerSubmitting",false);
+      if(!answers.every(hasT)){
+        note.textContent="Answer every question before submitting.";
+        inputs[answers.findIndex(function(value){return !value;})].focus();
+        return;
+      }
+      if(r.experiment===exp&&!r.answerSubmitting)void postAct(ctx,"repairAnswerAsync",{id:r.experimentId},{questionId:q.questionId,questionDigest:q.questionDigest,experimentVersion:exp.version,answers:answers,idempotencyKey:key("ans")},"answerSubmitting",false);
     }));
     thread.appendChild(card);
   }
