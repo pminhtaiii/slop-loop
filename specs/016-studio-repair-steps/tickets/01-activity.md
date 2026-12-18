@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** in-progress
 
 Use the feature spec and contracts/decisions.md with context/studio.md. Verify in controlled Studio browser journeys at 1280px and 390px against HTTP and activity events. Implementation requires separate release.
 

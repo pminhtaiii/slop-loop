@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** in-progress
 
 Use the feature spec and contracts/decisions.md with context/studio.md and the existing Studio intake tests. Verify controlled browser journeys at 1280px and 390px with HTTP, extraction and owner call counts. Implementation requires separate release.
 
