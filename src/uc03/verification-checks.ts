@@ -1,3 +1,4 @@
+import { beginCheck } from '../runtime/repair-progress.ts';
 import { traceAgentCall } from '../runtime/langsmith-tracing.ts';
 import { computeCanonicalSha256, computeCheckSetDigest, validateTaskState, validateVerificationResult } from '../contracts/foundation/uc03.ts';
 import { validateRepositoryAdmissionV02 as validateRepositoryAdmissionRecordV02 } from '../contracts/foundation/uc03/v02/admission/repository.ts';
@@ -144,8 +145,11 @@ export async function executeVerificationChecks(task: BugTask, repository: Repos
   }
 
   const results: VerificationResult[] = [];
+  const checks: ReturnType<typeof beginCheck>[] = [];
 
   for (const check of task.requiredChecks) {
+    const finishCheck = beginCheck('verification');
+    checks.push(finishCheck);
     const phase = check.purpose === 'reproduction' ? 'focused' : check.purpose;
     const prefix = context.actionIdPrefix ?? 'action-verify';
     const actionId = `${prefix}-${check.checkId}`;
@@ -258,10 +262,12 @@ export async function executeVerificationChecks(task: BugTask, repository: Repos
 
     const validRes = validateVerificationResult(verificationResult);
     if (!validRes.ok) {
+      checks.forEach(finish => finish?.('error'));
       throw new Error(`INVALID_VERIFICATION_RESULT: ${validRes.errors.map(e => e.message).join('; ')}`);
     }
 
     results.push(validRes.value);
+    if (isV02) finishCheck?.('validating');
   }
 
   let finalResults = results;
@@ -283,6 +289,7 @@ export async function executeVerificationChecks(task: BugTask, repository: Repos
       }));
     }
   }
+  finalResults.forEach((result, index) => checks[index]?.(result.outcome));
   return Object.freeze(finalResults);
 }
 

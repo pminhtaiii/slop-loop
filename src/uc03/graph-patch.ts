@@ -1,3 +1,4 @@
+import { patchSettled } from '../runtime/repair-progress.ts';
 import { validateRepositoryAdmissionV02, validateRepositoryExecutionReceiptV02, type TaskState } from '../contracts/foundation/uc03.ts';
 import { generate, generationRefusal, generates } from './graph-generation.ts';
 import type { UC03GraphConfig, UC03GraphPorts } from './graph-types.ts';
@@ -106,6 +107,7 @@ export function createPatchNode(ports: UC03GraphPorts, config?: UC03GraphConfig)
     };
     const persisted = await reloadAuthoritativeState(ownerCandidate, ports.statePort, { allowAccountingChange: true });
     if (!persisted.ok) return { state: current, terminalOutcome: 'IMPLEMENTED_UNVERIFIED' as const, reasons: ['Patch effect did not produce the owner state bound to its settled receipt'] };
+    patchSettled();
     return {
       state: persisted.state,
       patchAdmission: admission,

@@ -135,10 +135,9 @@ test('verify binds the exact check and refuses owner drift during measured view 
   assert.equal(await admissions.admissionContextForVerifyCheck({ check: { ...check, checkId: 'swapped-check' }, action, currentState: state }), undefined);
   assert.equal(await admissions.admissionContextForVerifyCheck({ check, action: { ...action, argv: ['tests/unapproved.py'] }, currentState: state }), undefined);
   const admitView = assembly.workspaceManager.admitMeasuredCommandView.bind(assembly.workspaceManager);
-  let views = 0;
   assembly.workspaceManager.admitMeasuredCommandView = async input => {
     const view = await admitView(input);
-    if (++views === 2) await fixture.port.setTaskControl(TASK.taskId, 'paused', 'view-owner-drift');
+    await fixture.port.setTaskControl(TASK.taskId, 'paused', 'view-owner-drift');
     return view;
   };
   assert.equal(await admissions.admissionContextForVerifyCheck({ check, action, currentState: state }), undefined);

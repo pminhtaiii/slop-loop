@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
-import { computeCanonicalSha256 } from '../contracts/foundation/uc03.ts';
-import type { ExecutionLimits, ValidationError, ValidationResult } from '../contracts/foundation/uc03.ts';
-import type { DockerContainerPlan, DockerMountConfig, DockerProfile, DockerResourceLimits, StructuredExecutionResult } from './docker-workspace-types.ts';
+import { computeCanonicalSha256, validateTaskWorkspace } from '../contracts/foundation/uc03.ts';
+import type { TaskWorkspace, ExecutionLimits, ValidationError, ValidationResult } from '../contracts/foundation/uc03.ts';
+import type { CreateWorkspaceParams, DockerContainerPlan, DockerMountConfig, DockerProfile, DockerResourceLimits, StructuredExecutionResult } from './docker-workspace-types.ts';
 
 const PRIVATE_IMMUTABLE_CONTAINER_ENV_KEYS: readonly string[] = Object.freeze(['PYTHONPATH', 'PYTHONDONTWRITEBYTECODE', 'PYTHONUNBUFFERED', 'TMPDIR', 'HOME', 'PATH']);
 
@@ -364,4 +364,32 @@ export function normalizeDockerExecutionOutput(rawOutput: unknown, limits: Execu
     plan,
     truncated,
   };
+}
+
+/** Validate the initial revision, profile and deterministic workspace identities before allocating volumes. */
+export function initialWorkspace(params: CreateWorkspaceParams): TaskWorkspace {
+  if (!params || typeof params !== 'object') {
+    throw new Error('INVALID_WORKSPACE_PARAMS: params must be an object');
+  }
+  const profileRes = validateDockerProfile(params.profile);
+  if (!profileRes.ok) throw new Error(`INVALID_DOCKER_PROFILE: ${profileRes.errors.map(e => e.message).join('; ')}`);
+
+  if (!SHA256_HEX_REGEX.test(params.initialRevisionDigest)) {
+    throw new Error('INVALID_REVISION_DIGEST: initialRevisionDigest must be sha256 hex digest');
+  }
+
+  const { repoVolumeId, scratchVolumeId } = computeWorkspaceVolumeIds(params.taskId, params.workspaceId);
+
+  const workspace: TaskWorkspace = {
+    taskId: params.taskId,
+    workspaceId: params.workspaceId,
+    containerImageDigest: params.profile.imageDigest,
+    repoVolumeId,
+    scratchVolumeId,
+    expectedRepoState: params.initialRevisionDigest,
+  };
+  const validWs = validateTaskWorkspace(workspace);
+  if (!validWs.ok) throw new Error(`INVALID_TASK_WORKSPACE: ${validWs.errors.map(e => e.message).join('; ')}`);
+
+  return workspace;
 }
