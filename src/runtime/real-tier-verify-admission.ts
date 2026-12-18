@@ -1,3 +1,4 @@
+import { isRepairCheck } from '../foundation/docker-operation-timing.ts';
 /**
  * The approved-plan (`Verify`) check admission for the real tier.
  *
@@ -81,7 +82,9 @@ export async function admitCommandView(
   if (executor.fencingGeneration !== fencingGeneration) return undefined;
   const isolationProfileRef = assembly.profile.image.label;
   const reuseBinding =
-    owner && computeCanonicalSha256([state.runId, state.taskId, state.repositoryId, owner.epoch, owner.policyIdentity, owner.decisionAuthorityGeneration, executor, isolationProfileRef]);
+    owner && isRepairCheck()
+      ? computeCanonicalSha256([state.runId, state.taskId, state.repositoryId, owner.epoch, owner.policyIdentity, owner.decisionAuthorityGeneration, executor, isolationProfileRef])
+      : undefined;
   const request = { workspaceId: state.workspaceId, expectedRevisionDigest: state.repositoryRevisionDigest, requiredFiles: [testPath] };
   const measurement = await manager.measureCommandView(request);
   const issued = await manager.admitMeasuredCommandView({

@@ -31,6 +31,11 @@ export async function collectDockerTiming<T>(
   return { result, spans: [...spans], wallMs: end - start, totals: reconcileDockerTime(start, end, spans, approvals, models) };
 }
 
+/** Only the repair loops opt into isolated scratch. Direct workspace probes retain their volume. */
+export function isRepairCheck(): boolean {
+  return checks.getStore() !== undefined;
+}
+
 export async function inDockerCheck<T>(phase: Phase, check: number, run: () => T | Promise<T>): Promise<T> {
   return checks.run({ phase, check }, run);
 }
