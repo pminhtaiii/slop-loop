@@ -40,6 +40,7 @@ export interface DockerResourceLimits {
 }
 
 export interface DockerMountConfig {
+  readonly ephemeralScratch?: true;
   readonly source: string;
   readonly target: string;
   readonly readOnly: boolean;

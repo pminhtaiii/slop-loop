@@ -125,7 +125,7 @@ export function createVolumeSpawn(
             const parts = arg.slice(8).split(',');
             const field = (key: string) => parts.find(part => part.startsWith(key + '='))?.slice(key.length + 1);
             return {
-              Type: 'volume',
+              Type: field('type'),
               Source: field('source'),
               Target: field('target'),
               ReadOnly: parts.includes('readonly'),

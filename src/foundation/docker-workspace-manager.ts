@@ -1,3 +1,4 @@
+import { CommandViews } from './docker-command-views.ts';
 import { releaseMockWorkspaceVolumes, disposeWorkspacePolicy, type WorkspaceDisposition } from './docker-workspace-disposition.ts';
 import { BorrowedLeaseRegistry, createActivityLease, observeManagerActivity, wakeWorkspaceLeaseWaiters, type WorkspaceActivityObservation } from './docker-workspace-activity.ts';
 import { ambientWorkspaceOperation, resolveCommandEnvironmentPolicy } from './docker-workspace-types.ts';
@@ -32,8 +33,10 @@ export class DockerWorkspaceManager {
   private readonly workspaces = new Map<string, TaskWorkspace>();
   private readonly canonicalVolumes = new Map<string, { readonly repoVolumeId: string; readonly scratchVolumeId: string }>();
   private readonly canonicalRevisions = new Map<string, string>();
-  private readonly activeViews = new Map<string, CommandView>();
-  private readonly issuedViewIds = new Map<string, Set<string>>();
+  readonly #views = new CommandViews();
+  usesIsolatedScratch(view: CommandView) {
+    return this.#views.isBound(view);
+  }
   private readonly activeWriterLeases = new Map<string, WorkspaceLease>();
   private readonly activeReaderLeases = new Map<string, Set<WorkspaceLease>>();
   private readonly leaseWaiters = new Map<string, (() => void)[]>();
@@ -107,6 +110,7 @@ export class DockerWorkspaceManager {
     if (generation < (this.fencingGenerations.get(workspaceId) ?? 1)) {
       throw new Error('STALE_FENCING_GENERATION: Workspace fencing generation cannot move backwards');
     }
+    if (generation !== this.getFencingGeneration(workspaceId)) this.#views.fence(workspaceId);
     this.fencingGenerations.set(workspaceId, generation);
   }
 
@@ -278,7 +282,7 @@ export class DockerWorkspaceManager {
     this.canonicalVolumes.delete(workspaceId);
     this.canonicalRevisions.delete(workspaceId);
     if (this.#real) return;
-    await releaseMockWorkspaceVolumes(this.controller, taskId, workspaceId, this.issuedViewIds);
+    await releaseMockWorkspaceVolumes(this.controller, taskId, workspaceId, this.#views.issued);
   }
 
   invalidateViews(workspaceId: string, operation?: WorkspaceEffectScope): void {
@@ -287,7 +291,7 @@ export class DockerWorkspaceManager {
   }
 
   #invalidate(workspaceId: string): void {
-    this.activeViews.delete(workspaceId);
+    this.#views.active.delete(workspaceId);
   }
 
   async #awaitLease(
@@ -331,14 +335,7 @@ export class DockerWorkspaceManager {
 
   getActiveCommandView(workspaceId: string): CommandView | null {
     this.#requireScope(workspaceId, undefined);
-    const view = this.activeViews.get(workspaceId);
-    if (!view) return null;
-    const currentRev = this.canonicalRevisions.get(workspaceId);
-    if (currentRev && view.canonicalRevisionDigest !== currentRev) {
-      this.activeViews.delete(workspaceId);
-      return null;
-    }
-    return view;
+    return this.#views.current(workspaceId, this.canonicalRevisions.get(workspaceId));
   }
 
   async admitCommandView(params: AdmitCommandViewParams, operation?: WorkspaceEffectScope): Promise<CommandView> {
@@ -352,7 +349,7 @@ export class DockerWorkspaceManager {
       published = await this.#admit(params, scope);
       return published;
     }).catch(error => {
-      if (published && this.activeViews.get(params.workspaceId)?.viewId === published.view.viewId) this.activeViews.delete(params.workspaceId);
+      if (params?.reuseBinding || (published && this.#views.active.get(params.workspaceId) === published.view)) this.#views.active.delete(params.workspaceId);
       throw error;
     });
   }
@@ -365,15 +362,10 @@ export class DockerWorkspaceManager {
       getCanonicalRevision: workspaceId => this.getCanonicalRevision(workspaceId),
       acquireReadLease: (workspaceId, expectedRevision) => this.acquireReadLease(workspaceId, expectedRevision, operation),
       invalidateViews: workspaceId => this.invalidateViews(workspaceId, operation),
+      canReuse: view => this.#views.canReuse(view, params.reuseBinding, real, operation, this.activeReaderLeases.get(view.workspaceId)?.size ?? 0),
       publishView: (workspaceId, view) => {
         this.#requireScope(workspaceId, operation);
-        let views = this.issuedViewIds.get(workspaceId);
-        if (!views) {
-          views = new Set();
-          this.issuedViewIds.set(workspaceId, views);
-        }
-        views.add(view.viewId);
-        this.activeViews.set(workspaceId, view);
+        this.#views.publish(view, params.reuseBinding);
       },
     });
   }

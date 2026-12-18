@@ -67,8 +67,10 @@ export function createRealTierAdmissions(assembly: RealTierAssembly, boundTask: 
       const fencingGeneration = await manager.within(state.workspaceId, 'admission-metadata', undefined, async () => manager.getFencingGeneration(state.workspaceId));
       if (executor.fencingGeneration !== fencingGeneration) return undefined;
       const isolationProfileRef = assembly.profile.image.label;
-      const { view } = await manager.admitMeasuredCommandView({ workspaceId: state.workspaceId, expectedRevisionDigest: state.repositoryRevisionDigest, requiredFiles: [testPath] });
+      const reuseBinding = computeCanonicalSha256([state.runId, state.taskId, state.repositoryId, owner.epoch, owner.policyIdentity, owner.decisionAuthorityGeneration, executor, isolationProfileRef]);
+      const { view } = await manager.admitMeasuredCommandView({ reuseBinding, workspaceId: state.workspaceId, expectedRevisionDigest: state.repositoryRevisionDigest, requiredFiles: [testPath] });
       const issued = await manager.admitMeasuredCommandView({
+        reuseBinding,
         workspaceId: state.workspaceId,
         expectedRevisionDigest: state.repositoryRevisionDigest,
         requiredFiles: [testPath],

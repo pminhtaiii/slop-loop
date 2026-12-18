@@ -20,6 +20,7 @@ export function createDockerCommandPlan(
   trustedProfile: DockerProfile,
   activeView: CommandView,
   allowedEnvKeys: ReadonlySet<string>,
+  isolatedScratch = false,
 ): { readonly action: RunCommandAction; readonly limits: ExecutionLimits; readonly plan: DockerContainerPlan } {
   // Resolve action
   let action: RunCommandAction;
@@ -135,6 +136,7 @@ export function createDockerCommandPlan(
     },
     {
       source: activeView.scratchIdentity,
+      ...(isolatedScratch ? { ephemeralScratch: true as const } : {}),
       target: '/workspace/scratch',
       readOnly: false,
     },

@@ -68,15 +68,23 @@ export function approvedPlanFacts(
   };
 }
 
-export async function admitCommandView(assembly: RealTierAssembly, state: TaskState, testPath: string): Promise<AdmittedCommandView | undefined> {
+export async function admitCommandView(
+  assembly: RealTierAssembly,
+  state: TaskState,
+  testPath: string,
+  owner?: NonNullable<Awaited<ReturnType<typeof currentAuthority>>>,
+): Promise<AdmittedCommandView | undefined> {
   const manager = assembly.workspaceManager;
   const executor = executorIdentityOf(assembly);
   if (!executor.adapterIdentity || !executor.processIncarnation) return undefined;
   const fencingGeneration = await manager.within(state.workspaceId, 'admission-metadata', undefined, async () => manager.getFencingGeneration(state.workspaceId));
   if (executor.fencingGeneration !== fencingGeneration) return undefined;
   const isolationProfileRef = assembly.profile.image.label;
-  const { view } = await manager.admitMeasuredCommandView({ workspaceId: state.workspaceId, expectedRevisionDigest: state.repositoryRevisionDigest, requiredFiles: [testPath] });
+  const reuseBinding =
+    owner && computeCanonicalSha256([state.runId, state.taskId, state.repositoryId, owner.epoch, owner.policyIdentity, owner.decisionAuthorityGeneration, executor, isolationProfileRef]);
+  const { view } = await manager.admitMeasuredCommandView({ reuseBinding, workspaceId: state.workspaceId, expectedRevisionDigest: state.repositoryRevisionDigest, requiredFiles: [testPath] });
   const issued = await manager.admitMeasuredCommandView({
+    reuseBinding,
     workspaceId: state.workspaceId,
     expectedRevisionDigest: state.repositoryRevisionDigest,
     requiredFiles: [testPath],
@@ -204,7 +212,7 @@ export async function verifyCheckAdmission(
   )
     return undefined;
   const executor = executorIdentityOf(assembly);
-  const view = await admitCommandView(assembly, state, testPath);
+  const view = await admitCommandView(assembly, state, testPath, owner);
   if (!view) return undefined;
   const facts = approvedPlanFacts(task, state, plan, decisionRef, owner, planBindingDigest, action);
   const result = evaluatePolicyV02(policyFor(facts), action, facts, {

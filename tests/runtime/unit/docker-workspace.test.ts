@@ -1,3 +1,6 @@
+import { channel } from 'node:diagnostics_channel';
+import { inDockerCheck, reconcileDockerTime } from '../../../src/foundation/docker-operation-timing.ts';
+import { runArguments } from '../../../src/foundation/docker-controller-argv.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -4544,4 +4547,101 @@ test('PR438 focused: cleanup failure retains the command cancellation in its err
     assert.deepEqual(error.errors, [commandError, cleanupError]);
     return true;
   });
+});
+
+test('required checks retain both measurements and reuse only compatible immutable bytes', async t => {
+  const spans: { startMs: number; durationMs: number; operation: string }[] = [];
+  const stream = channel('slop-loop.docker.operation');
+  const collect = (event: unknown) => {
+    if (
+      event &&
+      typeof event === 'object' &&
+      'startMs' in event &&
+      typeof event.startMs === 'number' &&
+      'durationMs' in event &&
+      typeof event.durationMs === 'number' &&
+      'operation' in event &&
+      typeof event.operation === 'string'
+    )
+      spans.push({ startMs: event.startMs, durationMs: event.durationMs, operation: event.operation });
+  };
+  stream.subscribe(collect);
+  t.after(() => {
+    stream.unsubscribe(collect);
+  });
+  const controller = new FakeDockerLifecycleController();
+  const manager = new DockerWorkspaceManager({ controller });
+  const workspaceId = 'ws-perf';
+  const revision = 'sha256:' + '1'.repeat(64);
+  await manager.createWorkspace({ workspaceId, taskId: 'task-perf', initialRevisionDigest: revision, profile: createValidProfile() });
+  const setSnapshot = (rev: string, content = 'a') => {
+    controller.snapshotToReturn = { canonicalRevisionDigest: rev, entries: [createSnapshotEntry('calculator.py', content)] };
+  };
+  setSnapshot(revision);
+  const admit = (reuseBinding = 'run-a', exclusionsPolicyVersion = '1') => manager.admitMeasuredCommandView({ workspaceId, reuseBinding, exclusionsPolicyVersion });
+  const start = performance.now();
+  for (const rev of [revision, 'sha256:' + '2'.repeat(64)]) {
+    manager.setCanonicalRevision(workspaceId, rev);
+    setSnapshot(rev);
+    for (let i = 0; i < 3; i++) {
+      await inDockerCheck(rev === revision ? 'baseline' : 'verify', i + 1, async () => {
+        const { view } = await admit();
+        const issued = await manager.admitMeasuredCommandView({
+          workspaceId,
+          reuseBinding: 'run-a',
+          exclusionsPolicyVersion: '1',
+          trustedIsolationProfileRef: 'profile',
+          ownerView: {
+            canonicalRevision: rev,
+            exclusionsPolicyVersion: '1',
+            scratchIdentity: view.scratchIdentity,
+            admittedFiles: view.admittedFiles,
+            mountedReadOnly: true,
+            isolationProfileRef: 'profile',
+          },
+        });
+        assert.ok(issued.measured);
+        assert.notEqual(issued.view, view);
+      });
+    }
+  }
+  const end = performance.now();
+  t.diagnostic(JSON.stringify({ wallMs: end - start, writes: controller.materializedViews.length, ...reconcileDockerTime(start, end, spans, [], []) }));
+  assert.equal(spans.filter(span => span.operation === 'snapshot').length, 12);
+  assert.equal(spans.filter(span => span.operation === 'validation').length, 12);
+  assert.equal(spans.filter(span => span.operation === 'materialize').length, 2);
+  assert.equal(controller.materializedViews.length, 2);
+  await Promise.all([admit(), admit()]);
+  assert.equal(controller.materializedViews.length, 2);
+  await admit('run-b');
+  await admit('run-b', '2');
+  setSnapshot('sha256:' + '2'.repeat(64), 'b');
+  await admit('run-b', '2');
+  assert.equal(controller.materializedViews.length, 5);
+  manager.invalidateViews(workspaceId);
+  controller.onMaterialize = () => {
+    throw Error('write failure');
+  };
+  await assert.rejects(admit(), /write failure/);
+  controller.onMaterialize = () => {};
+  await admit();
+  assert.equal(controller.materializedViews.length, 6);
+});
+
+test('required checks mount private tmpfs and discard reuse after failed execution', async () => {
+  const controller = new FakeDockerLifecycleController();
+  const manager = new DockerWorkspaceManager({ controller });
+  const { ws, profile } = await setupWorkspaceWithAdmittedView(manager, controller);
+  const workspaceId = ws.workspaceId;
+  const admit = () => manager.admitMeasuredCommandView({ workspaceId, reuseBinding: 'owner' });
+  await admit();
+  const executor = new StructuredCommandExecutor({ manager, controller, profile });
+  controller.outputToReturn = { exitCode: 1 };
+  const { plan } = await executor.execute({ workspaceId, executable: 'pytest', argv: ['-q', 'tests/test_solution.py'], limits: createValidLimits() });
+  const args = runArguments({ user: plan.user, name: 'test', memoryBytes: 1024, cpus: 1, pids: 2, mounts: plan.mounts, tail: ['pytest'] }, 'linux/amd64', plan.image, plan.imageDigest);
+  assert.ok(args.includes('--mount=type=tmpfs,target=/workspace/scratch,tmpfs-mode=1777'));
+  assert.ok(!args.some(arg => arg.includes(ws.scratchVolumeId)));
+  assert.equal(manager.getActiveCommandView(workspaceId), null);
+  await admit();
+  assert.equal(controller.materializedViews.length, 3);
 });

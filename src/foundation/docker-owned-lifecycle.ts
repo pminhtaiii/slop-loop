@@ -1,3 +1,4 @@
+import { timeDocker } from './docker-operation-timing.ts';
 import { createOwnedLifecycleContainer, applyLifecycleVolumeEffect } from './docker-lifecycle-records.ts';
 import { type DockerLifecycleJournal, LifecycleJournalWriteError } from './docker-lifecycle-journal.ts';
 import { prepareDockerLifecycle, verifyDockerLifecycleAnchor } from './docker-workspace-recovery.ts';
@@ -160,7 +161,6 @@ export class DockerOwnedLifecycle {
     return this.#activity.run(() => this.#operate(kind, fn));
   }
 
-  /** Metadata grants no scope. */
   observeActivity<T>(read: () => T): Promise<T | null> {
     const observe = (): T => {
       const operation = this.#active ? scopes.get(this.#active)?.operation : undefined;
@@ -237,7 +237,7 @@ export class DockerOwnedLifecycle {
 
   /** Journalled create → inspect → persist ID → start/wait → exact-ID removal. */
   run(scope: WorkspaceEffectScope, kind: 'helper' | 'execution', spec: LifecycleRunSpec, options: StructuredSpawnOptions, onName?: (name: string) => void): Promise<StructuredSpawnResult> {
-    return this.#admit(scope, () => this.#run(scope, kind, spec, options, onName));
+    return timeDocker(kind, () => this.#admit(scope, () => this.#run(scope, kind, spec, options, onName)));
   }
 
   async #run(scope: WorkspaceEffectScope, kind: 'helper' | 'execution', spec: LifecycleRunSpec, options: StructuredSpawnOptions, onName?: (name: string) => void): Promise<StructuredSpawnResult> {
@@ -257,12 +257,12 @@ export class DockerOwnedLifecycle {
     }
     await this.#mutate(j => this.#set(j, name, { state: 'start-intent' }));
     const result = await startAndWaitPinned(this.#host, id, spec.stdin === true, options, scope);
-    await this.#remove(name, id, result.exitCode);
+    await timeDocker('cleanup', () => this.#remove(name, id, result.exitCode));
     if (result.exitCode === null || result.timedOut || result.cancelled === true) this.hold('launch-outcome-unknown');
     return result;
   }
 
-  /** Retains original volumes read-only/no-copy in a never-started anchor. */
+  /** Anchor original volumes without starting a container. */
   createAnchor(scope: WorkspaceEffectScope): Promise<void> {
     return this.#admit(scope, () => this.#createAnchor(scope));
   }
@@ -284,7 +284,7 @@ export class DockerOwnedLifecycle {
 
   /** Refuses unexplained existing volumes. */
   createVolume(scope: WorkspaceEffectScope, volumeId: string): Promise<void> {
-    return this.#admit(scope, () => this.#createVolume(scope, volumeId));
+    return timeDocker('volume', () => this.#admit(scope, () => this.#createVolume(scope, volumeId)));
   }
 
   async #createVolume(scope: WorkspaceEffectScope, volumeId: string): Promise<void> {

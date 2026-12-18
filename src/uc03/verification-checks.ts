@@ -1,3 +1,4 @@
+import { inDockerCheck } from '../foundation/docker-operation-timing.ts';
 import { traceAgentCall } from '../runtime/langsmith-tracing.ts';
 import { computeCanonicalSha256, computeCheckSetDigest, validateTaskState, validateVerificationResult } from '../contracts/foundation/uc03.ts';
 import { validateRepositoryAdmissionV02 as validateRepositoryAdmissionRecordV02 } from '../contracts/foundation/uc03/v02/admission/repository.ts';
@@ -145,7 +146,8 @@ export async function executeVerificationChecks(task: BugTask, repository: Repos
 
   const results: VerificationResult[] = [];
 
-  for (const check of task.requiredChecks) {
+  for (const [index, check] of task.requiredChecks.entries()) {
+    const timed = <T>(run: () => T | Promise<T>) => inDockerCheck('verify', index + 1, run);
     const phase = check.purpose === 'reproduction' ? 'focused' : check.purpose;
     const prefix = context.actionIdPrefix ?? 'action-verify';
     const actionId = `${prefix}-${check.checkId}`;
@@ -175,7 +177,7 @@ export async function executeVerificationChecks(task: BugTask, repository: Repos
             outcome = 'error';
             diagnosticRefs = ['authoritative-state-unavailable'];
           } else {
-            const suppliedAdmission = admissionContextForCheck ? await admissionContextForCheck({ check, action: expectedAction, currentState }) : admission;
+            const suppliedAdmission = admissionContextForCheck ? await timed(() => admissionContextForCheck({ check, action: expectedAction, currentState })) : admission;
             if (!suppliedAdmission || typeof suppliedAdmission !== 'object') {
               outcome = 'error';
               diagnosticRefs = ['missing-admission-context'];
@@ -204,7 +206,8 @@ export async function executeVerificationChecks(task: BugTask, repository: Repos
                   outcome = 'error';
                   diagnosticRefs = ['admission-context-mismatch'];
                 } else {
-                  const guardResult = await context.executionGuard.validateAndExecute(checkCtx.action, currentState, checkCtx);
+                  const guard = context.executionGuard;
+                  const guardResult = await timed(() => guard.validateAndExecute(checkCtx.action, currentState, checkCtx));
                   diagnosticRefs = [`execution-guard:${guardResult.outcome}`];
                   if (guardResult.outcome === 'success' && guardResult.result && typeof guardResult.result === 'object') {
                     const commandResult = guardResult.result as Record<string, unknown>;

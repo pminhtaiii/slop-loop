@@ -1,3 +1,4 @@
+import { inDockerCheck } from '../foundation/docker-operation-timing.ts';
 import { traceAgentCall } from '../runtime/langsmith-tracing.ts';
 import { computeCanonicalSha256, validateTaskState } from '../contracts/foundation/uc03.ts';
 import { validateRepositoryAdmissionV02 as validateRepositoryAdmissionRecordV02 } from '../contracts/foundation/uc03/v02/admission/repository.ts';
@@ -120,7 +121,8 @@ export async function runBaselineChecks(input: {
 
   // Run every explicitly required check once, even when one result fails or throws.
   const checkResults: CheckResult[] = [];
-  for (const check of requiredChecks) {
+  for (const [index, check] of requiredChecks.entries()) {
+    const timed = <T>(run: () => T | Promise<T>) => inDockerCheck('baseline', index + 1, run);
     try {
       let rawResult: unknown;
       if (isV02) {
@@ -148,7 +150,7 @@ export async function runBaselineChecks(input: {
               outputExcerpt: 'STATE_UNAVAILABLE: Authoritative task state unavailable or invalid',
             };
           } else {
-            const suppliedAdmission = admissionContextForCheck ? await admissionContextForCheck({ check, action: expectedAction, currentState }) : admission;
+            const suppliedAdmission = admissionContextForCheck ? await timed(() => admissionContextForCheck({ check, action: expectedAction, currentState })) : admission;
             if (!suppliedAdmission || typeof suppliedAdmission !== 'object') {
               rawResult = {
                 checkId: check.checkId,
@@ -185,7 +187,8 @@ export async function runBaselineChecks(input: {
                     outputExcerpt: 'ADMISSION_DENIED: Baseline pre-plan diagnostic admission mismatch',
                   };
                 } else {
-                  const guardResult = await executionGuard.validateAndExecute(checkCtx.action, currentState, checkCtx);
+                  const guard = executionGuard;
+                  const guardResult = await timed(() => guard.validateAndExecute(checkCtx.action, currentState, checkCtx));
                   if (guardResult.outcome !== 'success') {
                     rawResult = {
                       checkId: check.checkId,

@@ -1,3 +1,4 @@
+import { timeDocker } from './docker-operation-timing.ts';
 export { createControlledDockerHost, pinnedHostOf } from './docker-workspace-host.ts';
 export type { TrustedDockerHost, PinnedDockerHost, WorkspaceLifecycleRefusal } from './docker-workspace-host.ts';
 import { spawn } from 'node:child_process';
@@ -130,7 +131,9 @@ export const spawnSucceeded = (r: StructuredSpawnResult | null): r is Structured
 export async function callPinnedHost(host: PinnedDockerHost, args: readonly string[], options: StructuredSpawnOptions, scope?: unknown): Promise<StructuredSpawnResult | null> {
   try {
     const { invokePinnedHost } = await import('./docker-workspace-host.ts');
-    return await invokePinnedHost(host, args, options, scope);
+    const verb = args[1];
+    const invoke = () => invokePinnedHost(host, args, options, scope);
+    return await (verb === 'create' || verb === 'start' || verb === 'wait' || verb === 'inspect' || verb === 'rm' ? timeDocker(verb, invoke) : invoke());
   } catch {
     // Recover: the caller treats null as an unresolved outcome, never as absence.
     return null;

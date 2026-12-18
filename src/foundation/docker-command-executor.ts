@@ -1,3 +1,4 @@
+import { timeDocker } from './docker-operation-timing.ts';
 import { computeActionDigest } from '../contracts/foundation/uc03.ts';
 import { validateConsequentialInvocation } from './consequential-command-registry.ts';
 import { createDockerCommandPlan } from './docker-command-plan.ts';
@@ -180,7 +181,6 @@ export class StructuredCommandExecutor {
   }
 
   async #execute(params: ExecuteCommandParams, operation: WorkspaceEffectScope | undefined): Promise<StructuredExecutionResult> {
-    // Check command view freshness BEFORE dispatch
     const activeView = this.manager.getActiveCommandView(params.workspaceId);
     if (!activeView) {
       throw new Error(`COMMAND_VIEW_REQUIRED: No active admitted command view for workspace '${params.workspaceId}'`);
@@ -239,12 +239,11 @@ export class StructuredCommandExecutor {
       }
     }
 
-    // Enforce workspace canonical image identity authority
     if (trustedProfile.imageDigest !== workspace.containerImageDigest) {
       throw new Error(`IMAGE_DIGEST_MISMATCH: Profile image digest '${trustedProfile.imageDigest}' does not match canonical workspace image digest '${workspace.containerImageDigest}'`);
     }
 
-    const { action, limits, plan } = createDockerCommandPlan(params, trustedProfile, activeView, this.allowedEnvKeys);
+    const { action, limits, plan } = createDockerCommandPlan(params, trustedProfile, activeView, this.allowedEnvKeys, this.manager.usesIsolatedScratch(activeView));
 
     // The injected `executePlan` fallback is for controlled mocks only.
     const execFn = this.#real ? this.controller.executeContainer : (this.controller.executeContainer ?? this.controller.executePlan);
@@ -349,6 +348,7 @@ export class StructuredCommandExecutor {
         params.signal !== undefined || params.onExecutionStarted !== undefined || operation !== undefined ? { signal: params.signal, onStarted: params.onExecutionStarted, operation } : undefined;
       rawOutput = execOpts ? await execFn.call(this.controller, plan, execOpts) : await execFn.call(this.controller, plan);
     } catch (error) {
+      if (this.manager.usesIsolatedScratch(activeView)) this.manager.invalidateViews(params.workspaceId, operation);
       commandFailure = { error };
       throw error;
     } finally {
@@ -357,9 +357,10 @@ export class StructuredCommandExecutor {
       }
       try {
         if (typeof this.controller.cleanup === 'function') {
-          await (operation === undefined ? this.controller.cleanup() : this.controller.cleanup(operation));
+          await timeDocker('cleanup', () => (operation === undefined ? this.controller.cleanup!() : this.controller.cleanup!(operation)));
         }
       } catch (cleanupError) {
+        if (this.manager.usesIsolatedScratch(activeView)) this.manager.invalidateViews(params.workspaceId, operation);
         if (commandFailure) throw new AggregateError([commandFailure.error, cleanupError], 'COMMAND_CLEANUP_UNRESOLVED: command and cleanup failed', { cause: commandFailure.error });
         throw cleanupError;
       } finally {
@@ -384,7 +385,9 @@ export class StructuredCommandExecutor {
       throw new Error(`CANONICAL_REVISION_CHANGED: Canonical repository or workspace changed during command execution from '${activeView.canonicalRevisionDigest}' to '${revAfter}'`);
     }
 
-    return normalizeDockerExecutionOutput(rawOutput, limits, plan);
+    const output = normalizeDockerExecutionOutput(rawOutput, limits, plan);
+    if (this.manager.usesIsolatedScratch(activeView) && output.outcome !== 'success') this.manager.invalidateViews(params.workspaceId, operation);
+    return output;
   }
 }
 
