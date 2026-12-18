@@ -18,13 +18,16 @@ export const CONVERSATION_INTAKE = String.raw`
   function intakeControls(ctx,thread){
     var r=ctx.state.repair, d=r.intake, card=mk("div","conv-card");
     if(!picker||r.inspectOnly)return;
+    if(!d&&r.receipt&&r.receipt.activityId===r.pendingActivityId&&!r.experimentId&&ctx.state.streamBroken){
+      d=r.intake={id:r.receipt.id,state:"unknown"};
+      ctx.state.error=null;
+    }
     if(r.autoTarget)thread.appendChild(mk("strong",null,"Auto selected Fix bug for "+r.autoTarget));
     if(d||repairActive(r)){
       ctx.byId("conv-submit-btn").disabled=Boolean(!d||d.state!=="clarify");
     }
-    ctx.byId("conv-slice-fields").classList.toggle("hidden",Boolean(d));
     if(!d){
-      card.appendChild(mk("p","muted","Describe the goal, actual result and expected result. Send uses Groq for extraction and may start a repair immediately. Fill the structured fields below to skip extraction."));
+      card.appendChild(mk("p","muted","Describe the goal, actual result and expected result. Send uses Groq for extraction and may start a repair immediately."));
     }else{
       var waiting=d.state==="clarify";
       if(waiting){
@@ -32,6 +35,7 @@ export const CONVERSATION_INTAKE = String.raw`
         card.appendChild(mk("strong",null,"Draft for "+d.target));
         Object.keys(fields).forEach(function(k){if(d.facts[k])card.appendChild(mk("p",null,fields[k]+": "+d.facts[k]));});
         if(d.confirmText)card.appendChild(mk("p",null,d.version===1?"Edit your description or Send unchanged to start.":"Send unchanged to start, or cancel to make further edits."));
+        else if(d.mode==="repair"&&d.facts.goal&&d.facts.observedBehavior&&!d.facts.expectedBehavior)card.appendChild(mk("p",null,"What should happen instead?"));
         else card.appendChild(mk("p",null,"Please provide "+Object.keys(fields).filter(function(k){return !d.facts[k];}).map(function(k){return fields[k];}).join(", ")+"."));
       }else card.appendChild(mk("p",null,d.state==="unknown"?"Outcome unknown. Check status or ask the operator to reconcile.":"Checking description…"));
       if(d.state==="unknown")card.appendChild(btn(ctx,null,"Check status",false,function(){void submitDescription(ctx,"status");}));
@@ -45,6 +49,7 @@ export const CONVERSATION_INTAKE = String.raw`
     var id=r.intake?.id||crypto.randomUUID(), d={id:id,state:"extracting",confirmText:original};
     var mode=r.intake?.mode||"repair";
     var payload=action?{idempotencyKey:id,action:action}:{idempotencyKey:id,mode:mode,selection:ctx.state.target.selection,text:text,version:(r.intake?.version||0)+1};
+    if(!action)r.selectionAtSend=payload.selection;
     r.intake=d;
     markIntake(id);
     ctx.state.error=null;
@@ -87,19 +92,29 @@ export const CONVERSATION_INTAKE = String.raw`
       var bug=Object.assign({repositoryId:result.target},result.facts);
       if(ctx.state.workflow==="repair"&&input.value===original)input.value="";
       if(result.experimentId&&action&&ctx.state.workflow==="repair"){
+        ctx.state.streamBroken=false;
         bindStart(r,bug);
         r.busy=false;
         r.experimentId=result.experimentId;
         void reloadState(ctx,r.experimentId);
         return;
       }
+      r.receipt={id:id,activityId:result.activityId};
       attachRepair(ctx,result.activityId,bug);
     }else if(result?.state==="manual"||result?.state==="cancelled"){
       r.intake=null;
+      if(r.receipt?.id===id){
+        r.receipt=null;
+        r.busy=false;
+        ctx.state.streamBroken=false;
+      }
       r.autoTarget=null;
       markIntake("");
-      if(result.state==="manual")ctx.state.error="No repair started. Use the structured form with observed and expected behavior.";
-      else if(ctx.state.workflow==="repair"&&input.value===original)input.value="";
+      if(result.state==="manual"&&result.reselect&&ctx.state.target?.selection===r.selectionAtSend){
+        ctx.state.error="Project selection unavailable. Choose a project again, review your description and Send.";
+        void loadTargets();
+      }else if(result.state==="manual")ctx.state.error="No repair started. Send a fresh description with the goal, actual and expected behavior. Remove sensitive details or ask the operator to check extraction.";
+      else if(ctx.state.workflow==="repair"){ctx.state.error="Draft cancelled. Send a fresh description to try again.";if(input.value===original)input.value="";}
     }else r.intake={id:id,state:"unknown"};
     ctx.renderAll();
   }

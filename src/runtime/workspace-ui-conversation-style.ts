@@ -11,6 +11,10 @@ body {
   min-height: 100dvh; display: grid; grid-template-columns: 244px minmax(0, 1fr);
 }
 button, input, textarea, select { font: inherit; color: inherit; }
+.repair-steps { border-left: 2px solid var(--line); padding-left: 14px; overflow-wrap: anywhere; }
+.repair-wait { font-weight: 600; margin-bottom: 6px; }
+.repair-step summary { padding: 6px 0; }
+.repair-step p { margin: 0 0 8px; padding: 10px; border-radius: 8px; background: var(--soft); white-space: pre-wrap; }
 button, summary { cursor: pointer; }
 button {
   border: 1px solid var(--line); background: var(--bg); border-radius: 9px;

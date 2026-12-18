@@ -1,3 +1,4 @@
+import { facts, text } from './studio-intake-fixture.ts';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
@@ -34,6 +35,15 @@ const ui = await startWorkspaceUiServer({
   token,
   targetUrl: 'http://127.0.0.1:1',
   studio: {
+    intake: {
+      allowed: true,
+      maxCalls: 4,
+      maxTokens: 20000,
+      timeoutMs: 5000,
+      maxConcurrent: 1,
+      permitsText: input => input === text,
+      complete: async () => ({ choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: JSON.stringify(facts) } }] }),
+    },
     targets: {
       current: () => [
         { name: 'Billing', root, language: 'python', revision: 'v1', questionId: 'repo' },
@@ -70,9 +80,7 @@ try {
     }
     assert.equal(await page.inputValue('#conv-prompt-input'), '');
     assert.equal(await page.locator('#conv-repair-checkset,#conv-repair-repo,#conv-repair-check').count(), 0);
-    await page.fill('#conv-prompt-input', 'Fix subtraction');
-    await page.fill('#conv-repair-observed', 'eight');
-    await page.fill('#conv-repair-expected', 'two');
+    await page.fill('#conv-prompt-input', text);
     await page.click('#conv-submit-btn');
     const link = page.getByRole('link', { name: /Reopen experiment/ });
     await link.waitFor();

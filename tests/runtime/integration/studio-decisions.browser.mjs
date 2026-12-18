@@ -1,0 +1,216 @@
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { createServer } from 'node:http';
+import { startWorkspaceUiServer } from '../../../src/cli/workspace-ui.ts';
+
+const { chromium } = createRequire(import.meta.url)('playwright');
+const browser = await chromium.launch({ channel: 'chrome' });
+const token = 'controlled-decisions-token';
+const digest = 'sha256:' + 'a'.repeat(64);
+const group = { questionId: 'clarify', questionDigest: digest, questions: [{ text: 'Which behavior?' }, { text: 'Which module?' }] };
+try {
+  for (const width of [1280, 390]) {
+    let status = 'waiting-info',
+      version = 1,
+      mode = 'runnable',
+      pages = ['first page', 'second page'],
+      requestVersion = 1,
+      answers = [],
+      taskVersion = 1;
+    let intake = false;
+    const writes = [];
+    const state = () => ({
+      id: 'exp',
+      status,
+      version,
+      taskId: intake ? null : 'task',
+      control: { controlVersion: 3, taskVersion },
+      answers,
+      ...(intake ? { submission: { questions: [{ questionId: 'q-intent', questionDigest: digest, text: 'Goal?' }] } } : status === 'waiting-info' ? { workflowClarification: group } : {}),
+      workflowReport: { diff: { patch: '+ preview' } },
+    });
+    const host = createServer(async (req, res) => {
+      const send = result => res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: true, result }));
+      const path = req.url;
+      if (path === '/api/catalog') return send({ repositoryIds: ['repo'], checkSetIds: ['unit'] });
+      if (path === '/api/experiments/exp') return send(state());
+      if (path.endsWith('/approval'))
+        return send({
+          control: { mode, version: 3 },
+          presentation: {
+            presentationDigest: digest,
+            requestVersion,
+            page: { pageCount: 2 },
+            elements: { action: 'Edit code', necessity: 'Fix calculation', targets: ['a.py'], consequences: 'Change', verificationStatus: 'Pending' },
+          },
+          inspection: { presentationDigest: digest, pages },
+        });
+      if (req.method === 'POST') {
+        let raw = '';
+        for await (const chunk of req) raw += chunk;
+        const body = JSON.parse(raw);
+        writes.push({ path, body });
+        if (path.endsWith('/answers')) {
+          answers = [body];
+          version++;
+          return send({ experiment: state() });
+        }
+        if (path.endsWith('/decision')) {
+          mode = body.decision === 'approve' ? 'approved' : 'rejected';
+          return send({ outcome: mode === 'approved' ? 'ok' : 'paused', eventRef: mode });
+        }
+        if (path.endsWith('/directions') && body.kind === 'end') {
+          status = 'incomplete';
+          version++;
+        }
+        if (path.endsWith('/directions')) return send({ experiment: state(), receipt: { receiptRef: 'receipt' } });
+        if (path.endsWith('/continue')) {
+          status = 'completed';
+          version++;
+          return send({ experiment: state() });
+        }
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise(resolve => host.listen(0, '127.0.0.1', resolve));
+    const ui = await startWorkspaceUiServer({ port: 0, targetUrl: 'http://127.0.0.1:' + host.address().port, token });
+    const page = await browser.newPage({ viewport: { width, height: 850 } });
+    page.setDefaultTimeout(12000);
+    const button = name => page.getByRole('button', { name, exact: true });
+    const open = async () => {
+      await page.goto(ui.url + '/conversation/repair?experimentId=exp');
+      await page.fill('#conv-token-input', token);
+      await page.click('#conv-btn-token');
+    };
+    const inspect = async () => {
+      const summary = page.locator('summary').filter({ hasText: 'Inspect exact action' });
+      await summary.press('Enter');
+      await page.getByText('second page', { exact: true }).waitFor();
+    };
+    const twice = async locator =>
+      locator.evaluate(el => {
+        el.click();
+        el.click();
+      });
+    const resume = button('Resume task'),
+      approve = button('Approve Action'),
+      reject = button('Reject'),
+      submit = button('Submit Answer');
+    try {
+      await open();
+      const first = page.getByLabel('Clarification answer 1');
+      await first.fill('Round up');
+      await submit.click();
+      await page.getByText('Answer every question before submitting.').waitFor();
+      assert.equal(writes.length, 0);
+      await button('Reload owner state').click();
+      await page.getByText(/Control: runnable/).waitFor();
+      assert.equal(await first.inputValue(), 'Round up');
+      assert.equal(await resume.count(), 0);
+      await page.getByLabel('Clarification answer 2').fill('Calendar');
+      await twice(submit);
+      await resume.waitFor();
+      assert.equal(writes.length, 1);
+      assert.deepEqual(writes[0].body.answers, ['Round up', 'Calendar']);
+      console.log(width, 'grouped answers, one submission');
+      answers = [{ ...writes[0].body, answers: ['Round up'] }];
+      version++;
+      await open();
+      await page.getByText(/Control: runnable/).waitFor();
+      assert.equal(await resume.count(), 0);
+      status = 'waiting-approval';
+      version++;
+      mode = 'expired';
+      await open();
+      await page.getByText(/Control: expired/).waitFor();
+      assert.ok((await approve.isDisabled()) && (await reject.isDisabled()));
+      mode = 'waiting';
+      pages = ['first page'];
+      await open();
+      await page.getByText(/Inspection missing or mismatched/).waitFor();
+      assert.ok((await approve.isDisabled()) && (await reject.isDisabled()));
+      pages.push('second page');
+      requestVersion = 0;
+      await open();
+      await page.getByText(/Invalid request version/).waitFor();
+      assert.ok(await approve.isDisabled());
+      requestVersion = 1;
+      await open();
+      await inspect();
+      await page.getByText('Fix calculation', { exact: true }).waitFor();
+      pages[1] = 'changed page';
+      await approve.click();
+      await page.getByText(/Approval changed/).waitFor();
+      assert.equal(writes.length, 1);
+      assert.ok(await approve.isDisabled());
+      pages[1] = 'second page';
+      await open();
+      await inspect();
+      await twice(reject);
+      await button('Revise task').waitFor();
+      assert.equal(await resume.count(), 0);
+      assert.equal(writes.length, 2);
+      assert.equal(writes[1].body.decision, 'reject');
+      mode = 'waiting';
+      version++;
+      requestVersion = 2;
+      await open();
+      await inspect();
+      await page.route(
+        '**/api/conversations/repairs/exp/decision',
+        async route => {
+          await route.fetch();
+          await route.abort();
+        },
+        { times: 1 },
+      );
+      await twice(approve);
+      await page
+        .getByText(/Outcome unknown/)
+        .first()
+        .waitFor();
+      assert.ok(await approve.isDisabled());
+      assert.equal(writes.length, 3);
+      assert.equal(writes[2].body.decision, 'approve');
+      for (const i of [1, 2]) {
+        assert.equal(writes[i].body.presentationDigest, digest);
+        assert.equal(writes[i].body.expectedVersion, i);
+      }
+      await button('Reload owner state').click();
+      await resume.waitFor();
+      taskVersion = 0;
+      await open();
+      await page.getByText(/Control versions unavailable/).waitFor();
+      assert.equal(await resume.count(), 0);
+      taskVersion = 1;
+      await open();
+      await resume.waitFor();
+      assert.equal(writes.length, 3);
+      await twice(resume);
+      await page.getByText(/Final Outcome: completed/).waitFor();
+      assert.deepEqual(
+        writes.slice(3).map(w => w.path),
+        ['/api/experiments/exp/directions', '/api/experiments/exp/continue'],
+      );
+      console.log(width, 'inspection, rejection, lost approval, replay, explicit continuation');
+      intake = true;
+      status = 'waiting-info';
+      version++;
+      answers = [];
+      await open();
+      await button('End intake and edit').click();
+      await page.getByText(/Final Outcome: incomplete/).waitFor();
+      assert.deepEqual(
+        writes.slice(5).map(w => w.body.kind),
+        ['end'],
+      );
+      console.log(width, 'end intake without continuing');
+    } finally {
+      await page.close();
+      await ui.close();
+      host.close();
+    }
+  }
+} finally {
+  await browser.close();
+}

@@ -34,6 +34,8 @@ export const CONVERSATION_STREAM = String.raw`
     if (ev.sequence <= rec.lastSeq) return "duplicate";
     if (ev.sequence !== rec.lastSeq + 1) return "gap";
     rec.events.push(ev);
+    rec.observedAt = Date.now();
+    rec.reconnecting = false;
     rec.lastSeq = ev.sequence;
     if (ev.kind === "completed" || ev.kind === "failed" || ev.kind === "waiting") {
       rec.terminal = true;
@@ -70,6 +72,8 @@ export const CONVERSATION_STREAM = String.raw`
       if (myGen !== streamGeneration) return;
       clearSilence();
       state.streamBroken = true;
+      var rec = state.activities[activityId];
+      if (rec) { rec.interrupted = true; rec.reconnecting = false; }
       state.pendingSubmit = false;
       state.error = msg;
       if (state.activities[activityId] && unavailable) state.activities[activityId].unavailable = true;
@@ -88,6 +92,7 @@ export const CONVERSATION_STREAM = String.raw`
         return;
       }
       var delay = RETRY_DELAYS_MS[retries++];
+      if (rec) rec.reconnecting = true;
       setStatus("Reconnecting...");
       renderAll();
       retryTimer = setTimeout(function () {

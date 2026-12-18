@@ -17,6 +17,7 @@ import { startIntakeQuestion } from './workspace-ui-activity-questions.ts';
 interface Draft {
   readonly mode: 'auto' | 'repair';
   confirm?: boolean;
+  reselect?: boolean;
   spans?: unknown;
   readonly selection: string;
   readonly activityId: string;
@@ -60,7 +61,7 @@ export function createIntake(
   }
   async function handle(req: IncomingMessage, res: ServerResponse) {
     const targets = requestTargets(req);
-    const refuse = (status = 400) => sendJson(res, status, { ok: false, error: { code: 'INTAKE_REFUSED', message: 'Cannot start. Check your project or use the structured form.' } });
+    const refuse = (status = 400) => sendJson(res, status, { ok: false, error: { code: 'INTAKE_REFUSED', message: 'Cannot start. Check your project and bug description.' } });
     if (req.method !== 'POST' || !targets) return refuse();
     const b = await readBody(req);
     if (Array.isArray(b)) return refuse(b[0]);
@@ -85,6 +86,7 @@ export function createIntake(
           experimentId: d.experimentId,
           sessionId: d.sessionId,
           suggestion: d.suggestion,
+          reselect: d.reselect,
         },
       });
     if (only(b, ['idempotencyKey', 'action']) && (b['action'] === 'status' || b['action'] === 'cancel')) {
@@ -177,6 +179,7 @@ export function createIntake(
       activity.emit(d.activityId, { kind: 'started', stage: 'intake', summary: 'Fix bug for ' + d.target });
     }
     const repairEligible = () => eligible() && provider?.allowed === true;
+    if (!initial?.target.repair && mode === 'repair') d.reselect = true;
     if (!initial?.target.repair || !url || !repairEligible()) return manual();
     if (mode === 'auto' && version > 1 && !explicitRepair(input)) return manual();
     // A low-confidence draft completed on the second extraction can only be confirmed unchanged.
@@ -198,6 +201,7 @@ export function createIntake(
       return reply(d);
     }
     const selected = await targets.resolve(req, selection).catch(() => undefined);
+    if (!selected?.target.repair && mode === 'repair') d.reselect = true;
     if (!selected?.target.repair || !repairEligible()) return manual();
     const { profileId, repositoryId, checkSetId, reproduction } = selected.target.repair;
     const body = parseStart({
