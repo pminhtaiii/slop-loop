@@ -4,9 +4,9 @@
 
 **Blocked by:** 01
 
-**Status:** in-progress
+**Status:** done
 
-- [ ] Triage submits once, accepts a clarification and shows recommendation evidence in the shared thread. Invalid input preserves the draft without dispatch.
-- [ ] Select an existing recovery task, show only permitted actions and refresh owner state after an action. A stale action cannot mutate another task.
-- [ ] Inspect findings and evidence for the selected verified version. Refused inspection shows the reason without inventing findings or authority.
-- [ ] Switch and reopen each supported target in the same sidebar. Unsupported free text stays unavailable. Delayed replies and operator changes never expose another selection's private data.
+- [x] Triage submits once, accepts a clarification and shows recommendation evidence in the shared thread. Invalid input preserves the draft without dispatch.
+- [x] Select an existing recovery task, show only permitted actions and refresh owner state after an action. A stale action cannot mutate another task.
+- [x] Inspect findings and evidence for the selected verified version. Refused inspection shows the reason without inventing findings or authority.
+- [x] Switch and reopen each supported target in the same sidebar. Unsupported free text stays unavailable. Delayed replies and operator changes never expose another selection's private data.

@@ -4,7 +4,7 @@
 
 **Blocked by:** 02
 
-**Status:** pending-dependencies
+**Status:** in-progress
 
 - [ ] At 1280px traverse all six selectors by keyboard, expand evidence and return to the original cited answer. Verify common navigation, message layout, accessible composer or action controls and no horizontal overflow.
 - [ ] Switch during an outstanding operation, replay an event and change operator. Verify no duplicate mutation, stale content, leaked history or accidental approval across workflows.
