@@ -19,6 +19,7 @@ try {
         submit = page.locator('#conv-submit-btn'),
         auto = page.locator('#auto-mode');
       const authorize = async () => {
+        if (!(await page.locator('#conv-token-input').isVisible())) await page.locator('#conv-operator summary').click();
         await page.fill('#conv-token-input', token);
         await page.press('#conv-btn-token', 'Enter');
       };

@@ -41,6 +41,7 @@ try {
       const noForm = async () => assert.equal(await page.locator('#conv-slice-fields input').count(), 0);
       const open = async () => {
         await page.goto(ui.url + '/conversation/repair');
+        if (!(await page.locator('#conv-token-input').isVisible())) await page.locator('#conv-operator summary').click();
         await page.fill('#conv-token-input', token);
         await page.press('#conv-btn-token', 'Enter');
         await page.selectOption('#python-target', { label: 'Calculator' });
@@ -129,6 +130,7 @@ try {
       await submit.press('Enter');
       await started(3);
       await input.fill('private draft');
+      if (!(await page.locator('#conv-token-input').isVisible())) await page.locator('#conv-operator summary').click();
       await page.fill('#conv-token-input', 'another-operator');
       await page.press('#conv-btn-token', 'Enter');
       assert.equal(await input.inputValue(), '');

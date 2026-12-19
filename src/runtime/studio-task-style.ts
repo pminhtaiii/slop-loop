@@ -10,14 +10,13 @@ body:where(:has(#task-form:not(.hidden))) {
   #task-form .conv-fields {grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:12px}
   #task-form:has(#version:required) .conv-fields {grid-template-columns:1fr 1fr auto}
   #task-form label {font-size:13px;color:var(--muted)}
-  #task-form input {display:block;width:100%;margin-top:4px;background:white;color:var(--fg);font-size:15px}
+  #task-form input {display:block;width:100%;margin-top:4px;background:var(--surface);color:var(--fg);font-size:15px}
   #task-form button {border-radius:24px}
   #task-form :is(#actions,#task-status):empty {display:none}
   #task-status {font-size:14px;overflow-wrap:anywhere}
   .task-intro {margin:auto;text-align:center}
   .task-intro h2 {font-size:24px;margin:0;letter-spacing:-.5px}
   .task-intro p {font-size:15px;color:var(--muted);margin:8px auto;max-width:480px}
-  .task-intro:before {content:"∞" / "";display:block;font:bold 44px/1 Arial;color:var(--accent);margin-bottom:12px}
   .conv-thread article:not(.task-intro) {display:flex;flex-direction:column;gap:12px;padding-left:42px}
   .conv-bubble {margin:0 0 6px}
   .task-author {flex-wrap:wrap}
@@ -27,10 +26,10 @@ body:where(:has(#task-form:not(.hidden))) {
   .task-result.unavailable {background:#fceae5;color:#923721}
   .task-activity {order:2;align-self:flex-end;color:var(--muted);font-size:13px}
   .task-activity p {margin:4px 0}
-  .task-details summary {width:fit-content;font-size:14px;color:#565751}
+  .task-details summary {width:fit-content;font-size:14px;color:var(--muted)}
   .task-details table {width:100%;table-layout:fixed;border:1px solid var(--line);border-spacing:0;border-radius:10px;overflow:hidden;text-align:left;margin-top:9px;font-size:14px}
   .task-details :is(th,td) {padding:9px 14px;vertical-align:top}
-  .task-details th {width:26%;background:var(--soft);color:#565751;font-weight:600}
+  .task-details th {width:26%;background:var(--soft);color:var(--muted);font-weight:600}
   .task-details tr+tr > * {border-top:1px solid var(--line)}
   @media(max-width:840px){
     .conv-main {height:auto;min-height:480px;flex:1 0 480px}

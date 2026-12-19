@@ -327,6 +327,20 @@ ${CONVERSATION_REPAIR_SCRIPT}
     };
     var tokenBtn = byId("conv-btn-token");
     var tokenInput = byId("conv-token-input");
+    var theme = byId("conv-theme");
+    if (theme) {
+      var themeKey = "slop_workspace_theme";
+      function applyTheme(value) {
+        var choice = ["paper", "slate", "obsidian"].includes(value) ? value : "paper";
+        document.body.setAttribute("data-studio-theme", choice);
+        theme.value = choice;
+      }
+      try { applyTheme(localStorage.getItem(themeKey)); } catch { applyTheme("paper"); }
+      theme.addEventListener("change", function () {
+        applyTheme(theme.value);
+        try { localStorage.setItem(themeKey, theme.value); } catch { /* Storage can be unavailable. */ }
+      });
+    }
     if (tokenBtn && tokenInput) {
       tokenBtn.addEventListener("click", function () {
         var token = (tokenInput.value || "").trim();

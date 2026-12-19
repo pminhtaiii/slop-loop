@@ -59,6 +59,7 @@ try {
     const page = await browser.newPage({ viewport: { width, height: 850 } });
     page.setDefaultTimeout(5000);
     await page.goto(ui.url);
+    if (!(await page.locator('#conv-token-input').isVisible())) await page.locator('#conv-operator summary').click();
     await page.fill('#conv-token-input', token);
     await page.click('#conv-btn-token');
     const picker = page.getByRole('combobox', { name: 'Python target' });
@@ -95,6 +96,7 @@ try {
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     console.log(width, 'keyboard selection, six workflows, isolated custom repair', await link.innerText());
     await page.goto(ui.url);
+    if (!(await page.locator('#conv-token-input').isVisible())) await page.locator('#conv-operator summary').click();
     await page.fill('#conv-token-input', token);
     await page.click('#conv-btn-token');
     await picker.selectOption({ label: 'Billing' });

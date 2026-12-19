@@ -9,8 +9,25 @@ body {
   --bg: #fffefa; --fg: #222421; --muted: #686c66; --line: #dedfd9;
   --soft: #f3f3ee; --accent: #bf481d; --ok: #147652; --bad: #b54534;
   --add: #e4f5eb; --del: #fceae5; --active: #ffe8d9;
+  --surface: #fff; --bubble: #f8e9df;
   min-height: 100dvh; display: grid; grid-template-columns: 244px minmax(0, 1fr);
 }
+body[data-studio-theme="slate"], body[data-studio-theme="obsidian"] {
+  color-scheme: dark;
+  --bg:#202937; --fg:#f1f4fa; --muted:#bac6d8; --line:#475469;
+  --soft:#293547; --surface:#243041; --active:#624032; --accent:#ffab85;
+  --bubble:#38465b; --ok:#88e0b9; --bad:#ffad9e; --add:#183d36; --del:#502d32;
+}
+body[data-studio-theme="obsidian"] {
+  --bg:#141415; --fg:#f3f0ed; --muted:#bbb5b0; --line:#474343;
+  --soft:#222123; --surface:#1c1b1d; --bubble:#352b28; --active:#50352c;
+}
+#conv-operator {margin-top:auto;min-width:0}
+#conv-operator summary,#conv-theme {border:1px solid var(--line);border-radius:9px;background:var(--bg);padding:6px 10px;font-size:13px}
+.conv-operator-fields {display:grid;gap:6px;padding-top:8px}
+#conv-operator input {width:100%}
+#conv-theme {max-width:100%}
+@media(max-width:840px){#conv-operator {grid-column:1/-1;justify-self:start;width:min(100%,244px)}}
 button, input, textarea, select { font: inherit; color: inherit; }
 .repair-steps { border-left: 2px solid var(--line); padding-left: 14px; overflow-wrap: anywhere; }
 .repair-wait { font-weight: 600; margin-bottom: 6px; }
@@ -29,6 +46,8 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, summary:focus
 }
 .primary { background: var(--accent); color: #ffffff; border-color: transparent; font-weight: 600; }
 .primary:hover:not(:disabled) { background: #a73d17; }
+body:is([data-studio-theme="slate"],[data-studio-theme="obsidian"]) .primary {background:#a73d17}
+body:is([data-studio-theme="slate"],[data-studio-theme="obsidian"]) .primary:hover:not(:disabled) {background:#913415}
 .danger { border-color: var(--bad); color: var(--bad); }
 .hidden { display: none !important; }
 .conv-sidebar {

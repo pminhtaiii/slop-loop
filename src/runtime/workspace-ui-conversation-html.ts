@@ -34,7 +34,7 @@ ${TASK_STYLE}</style>
     <div class="conv-brand">slop-loop</div>
     <button id="rag-new" class="rag-only" type="button">＋ Đoạn chat mới</button>
     ${repositoryName ? '<div class="muted">Triage repository: ' + repositoryName.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;') + '</div>' : ''}
-    <button type="button" id="task-new" class="task-only" lang="vi">＋ Tác vụ khác</button>
+    <button type="button" id="task-new" class="task-only" lang="vi">＋ Đoạn chat mới</button>
     <div class="conv-label">Workflows</div>
     <nav class="conv-nav" id="conv-wf-nav" aria-label="Workflow navigation">
       <button type="button" data-conv-wf="questions">Ask codebase</button>
@@ -46,10 +46,14 @@ ${TASK_STYLE}</style>
     </nav>
     <div id="rag-history" class="rag-only"></div>
     <div id="task-history" class="task-only" lang="vi"></div>
-    <div class="conv-label">Operator Access</div>
-    <label class="muted" for="conv-token-input">Operator token (memory only)</label>
-    <input class="conv-input" id="conv-token-input" type="password" placeholder="Operator token" autocomplete="off" />
-    <button type="button" id="conv-btn-token">Apply token</button>
+    <details id="conv-operator">
+      <summary>Operator access</summary>
+      <div class="conv-operator-fields">
+        <label class="muted" for="conv-token-input">Operator token (memory only)</label>
+        <input class="conv-input" id="conv-token-input" type="password" placeholder="Operator token" autocomplete="off" />
+        <button type="button" id="conv-btn-token">Apply token</button>
+      </div>
+    </details>
   </aside>
   <aside hidden id="rag-panel" aria-label="Nguồn tham chiếu"></aside>
   <main class="conv-main">
@@ -61,6 +65,11 @@ ${TASK_STYLE}</style>
       <div class="task-only task-heading" lang="vi"><strong id="task-title"></strong><span id="task-scope"></span></div>
       <span class="grow"></span>
       <a class="conv-badge" href="/workspace">Previous workspace</a>
+      <select id="conv-theme" aria-label="Giao diện" lang="vi">
+        <option value="paper">Giao diện · Sáng</option>
+        <option value="slate">Giao diện · Slate</option>
+        <option value="obsidian">Giao diện · Tối</option>
+      </select>
     </header>
     <section class="conv-thread" id="conv-thread" aria-live="polite"></section>
     <div class="conv-inspector">

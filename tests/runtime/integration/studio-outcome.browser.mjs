@@ -37,6 +37,7 @@ try {
     };
     options.experiment = exp;
     async function authenticate() {
+      if (!(await page.locator('#conv-token-input').isVisible())) await page.locator('#conv-operator summary').click();
       await page.fill('#conv-token-input', token);
       await page.click('#conv-btn-token');
     }

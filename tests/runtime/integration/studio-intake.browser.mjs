@@ -20,6 +20,7 @@ try {
     };
     const open = async () => {
       await page.goto(ui.url + '/conversation/repair');
+      if (!(await page.locator('#conv-token-input').isVisible())) await page.locator('#conv-operator summary').click();
       await page.fill('#conv-token-input', token);
       await page.click('#conv-btn-token');
       await page.selectOption('#python-target', { label: 'Calculator' });
@@ -71,6 +72,7 @@ try {
       await send(text);
       await reloading.promise;
       await page.reload();
+      if (!(await page.locator('#conv-token-input').isVisible())) await page.locator('#conv-operator summary').click();
       await page.fill('#conv-token-input', token);
       await page.click('#conv-btn-token');
       await visible(/Send uses Groq/);
@@ -172,6 +174,7 @@ try {
     assert.match(confirmed, /return a-b/);
     const link = page.getByRole('link', { name: /Reopen experiment/ });
     await link.click();
+    if (!(await page.locator('#conv-token-input').isVisible())) await page.locator('#conv-operator summary').click();
     await page.fill('#conv-token-input', token);
     await page.click('#conv-btn-token');
     await visible('Final Outcome: ' + final);
@@ -213,6 +216,7 @@ try {
       await visible(/Outcome unknown/);
       const before = starts.length;
       await page.reload();
+      if (!(await page.locator('#conv-token-input').isVisible())) await page.locator('#conv-operator summary').click();
       await page.fill('#conv-token-input', token);
       await page.click('#conv-btn-token');
       await button('Check status').waitFor();

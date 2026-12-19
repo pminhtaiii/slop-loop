@@ -79,6 +79,7 @@ try {
     const button = name => page.getByRole('button', { name, exact: true });
     const open = async () => {
       await page.goto(ui.url + '/conversation/repair?experimentId=exp');
+      if (!(await page.locator('#conv-token-input').isVisible())) await page.locator('#conv-operator summary').click();
       await page.fill('#conv-token-input', token);
       await page.click('#conv-btn-token');
     };
