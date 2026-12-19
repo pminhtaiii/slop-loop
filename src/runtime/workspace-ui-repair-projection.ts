@@ -255,7 +255,9 @@ export function emitRepairOutcomeNotice(activity: WorkspaceActivityRegistry, aid
   if (bound) emitCommentaryActivity(activity, aid, eid, bound);
 }
 
-export function repairEmitter(activity: WorkspaceActivityRegistry) {
-  return (id: string, kind: ActivityKind, stage: string, summary: string, eid?: string, code?: string, extra?: Obj) =>
+type RepairEmitter = (id: string, kind: ActivityKind, stage: string, summary: string, eid?: string, code?: string, extra?: Obj) => ReturnType<WorkspaceActivityRegistry['emit']>;
+
+export function repairEmitter(activity: WorkspaceActivityRegistry): RepairEmitter {
+  return (id, kind, stage, summary, eid, code, extra) =>
     activity.emit(id, { kind, stage, summary, ...(code ? { outcomeCode: codeOf(code) } : {}), ...(eid || extra ? { optionalFields: { ...(eid ? { experimentId: eid } : {}), ...extra } } : {}) });
 }
