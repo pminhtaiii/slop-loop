@@ -1,3 +1,4 @@
+import { readCheckStart } from './studio-repair-stream.ts';
 import { createServer } from 'node:http';
 import { startWorkspaceUiServer } from '../../../src/cli/workspace-ui.ts';
 import assert from 'node:assert/strict';
@@ -136,18 +137,7 @@ async function controlledCheck(width, disconnect) {
     } = await response.json();
     const stream = ui.url + '/api/activity/' + activityId;
     const reader = (await fetch(stream, { headers })).body.getReader();
-    let raw = '';
-    while (!raw.includes('run-check')) {
-      const next = await reader.read();
-      assert.equal(next.done, false);
-      raw += new TextDecoder().decode(next.value);
-    }
-    await reader.cancel();
-    const check = raw
-      .split('\n')
-      .filter(l => l.startsWith('data:'))
-      .map(l => JSON.parse(l.slice(5)))
-      .find(e => e.stage === 'tool');
+    const check = await readCheckStart(reader).finally(() => reader.cancel());
     assert.ok(Number.isSafeInteger(check.observedAt));
     assert.equal((await fetch(stream, { headers: { ...headers, 'x-studio-caller': 'foreign', 'Last-Event-ID': '1' } })).status, 403);
     await reopen('exp1');

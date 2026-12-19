@@ -1,3 +1,5 @@
+import { ReadableStream } from 'node:stream/web';
+import { readCheckStart } from './studio-repair-stream.ts';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import test from 'node:test';
@@ -308,12 +310,7 @@ test('a detached Studio reader leaves controlled proposal, check, owner result a
       const stream = ui.url + '/api/activity/' + activityId;
       const reader = (await fetch(stream, { headers })).body?.getReader();
       assert.ok(reader);
-      let frames = '';
-      while (!frames.includes('run-check')) {
-        const next = await reader.read();
-        assert.equal(next.done, false);
-        frames += new TextDecoder().decode(next.value);
-      }
+      await readCheckStart(reader);
       if (detach) await reader.cancel();
       check.resolve(undefined);
       const replay = await (await fetch(stream, { headers })).text();
@@ -338,4 +335,34 @@ test('a detached Studio reader leaves controlled proposal, check, owner result a
   const connected = await execute(false);
   assert.deepEqual(connected, { modelCalls: 1, tokens: 120, checks: 1, terminal: 'completed' });
   assert.deepEqual(await execute(true), connected);
+});
+
+test('repair SSE waits for a complete check start across chunks and ignores a partial successor', async () => {
+  const prefix = 'data: {"stage":"tool","details":{"operation":"run-check';
+  const bytes = new TextEncoder().encode('","phase":"start"},"summary":"✓"}\r\n\r\n');
+  const split = bytes.indexOf(0xe2) + 1;
+  const reader = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(prefix));
+      controller.enqueue(bytes.slice(0, split));
+      controller.enqueue(bytes.slice(split, -1));
+      controller.enqueue(new TextEncoder().encode('\ndata: {"stage":'));
+      controller.close();
+    },
+  }).getReader();
+  assert.equal((await readCheckStart(reader)).summary, '✓');
+});
+
+test('repair SSE rejects EOF before the check start frame terminator', async () => {
+  const reader = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(
+        new TextEncoder().encode(
+          ': heartbeat\n\ndata: {"stage":"tool","details":{"operation":"run-check","phase":"end"}}\n\ndata: {"stage":"tool","details":{"operation":"run-check","phase":"start"}}\n',
+        ),
+      );
+      controller.close();
+    },
+  }).getReader();
+  await assert.rejects(readCheckStart(reader), /before.*check start/);
 });
