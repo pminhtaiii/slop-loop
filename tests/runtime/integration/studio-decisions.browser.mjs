@@ -137,6 +137,36 @@ try {
       assert.ok(await approve.isDisabled());
       requestVersion = 1;
       await open();
+      if (width === 1280) {
+        await page.click('[data-conv-wf=approval]');
+        await page.fill('#experiment', 'exp');
+        const read = page.waitForRequest('**/api/conversations/repairs/exp');
+        const release = Promise.withResolvers();
+        await page.route(
+          '**/api/conversations/repairs/exp',
+          async route => {
+            const response = await route.fetch();
+            await release.promise;
+            await route.fulfill({ response });
+          },
+          { times: 1 },
+        );
+        try {
+          await page.getByRole('button', { name: 'Open approval' }).click();
+          await read;
+          await page.click('[data-conv-wf=questions]');
+          await page.fill('#conv-prompt-input', 'Unrelated draft');
+          const received = page.waitForResponse('**/api/conversations/repairs/exp');
+          release.resolve();
+          await received;
+          assert.equal(await page.inputValue('#conv-prompt-input'), 'Unrelated draft');
+          assert.equal(await approve.count(), 0);
+          assert.equal(writes.length, 1);
+        } finally {
+          release.resolve();
+        }
+        await page.click('[data-conv-wf=repair]');
+      }
       await inspect();
       await page.getByText('Fix calculation', { exact: true }).waitFor();
       pages[1] = 'changed page';

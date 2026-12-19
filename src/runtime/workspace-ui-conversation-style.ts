@@ -118,4 +118,9 @@ body:is([data-studio-theme="slate"],[data-studio-theme="obsidian"]) .primary:hov
   .conv-topbar { position: static; }
 }
 ${RAG_STYLE}
+.rag-chat:not(:has([data-conv-wf="questions"].chosen)) :is(.question-only,#rag-project) { display:none }
+.repair-chat .conv-thread > * { overflow-wrap:anywhere; min-width:0 }
+.repair-chat #approval-form { display:flex; align-items:end; flex-wrap:wrap; gap:12px }
+.repair-chat #approval-form label { flex:1; min-width:0 }
+.repair-chat .conv-thread button, .repair-chat summary { scroll-margin-block:90px 340px }
 `;

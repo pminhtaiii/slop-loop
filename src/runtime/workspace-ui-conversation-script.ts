@@ -164,6 +164,31 @@ ${TASK_CONVERSATION_SCRIPT}
   var tasks = taskForm && bindTasks(taskForm);
   function isTask(name) { return name === "review" || name === "recovery"; }
 
+  function selectRepair(id) {
+    var previous=state.repair;
+    ++previous.generation;
+    detachStream();
+    state.repair=initialState("repair").repair;
+    if(previous.catalog){
+      state.repair.catalog=previous.catalog;
+      state.repair.catalogLoaded=true;
+      state.repair.targetRepo=previous.targetRepo;
+      state.repair.checkSetId=previous.checkSetId;
+    }
+    state.pendingSubmit=state.streamBroken=false;
+    state.error=null;
+    clearEl(byId("conv-slice-fields"));
+    byId("conv-prompt-input").value="";
+    setStatus("Ready");
+    if(id){
+      state.repair.experimentId=id;
+      void sliceHandlers.repair.inspect(ctx,id);
+    }else{
+      renderAll();
+      byId("conv-prompt-input").focus();
+    }
+  }
+
   function switchWorkflow(wf, inspectOnly) {
     if (wf === state.workflow && !state.repair.inspectOnly) return;
     if(state.workflow==="repair")sliceHandlers.repair.cancelDescription(ctx);
@@ -180,6 +205,21 @@ ${TASK_CONVERSATION_SCRIPT}
       prev.blocked = state.streamBroken || state.pendingSubmit || Boolean(prev.busy);
       ++prev.generation;
     }
+    if(prev.inspectOnly){
+      // Late inspection receipts must never attach to the regular repair.
+      ctx.state={workflow:null,repair:prev};
+      ctx=state.savedContext;
+      state.savedContext=null;
+      state.repair=state.savedRepair;
+      state.savedRepair=null;
+      next=state[wf];
+    }
+    if(inspectOnly){
+      state.savedContext=ctx;
+      ctx=makeContext();
+      state.savedRepair=state.repair;
+      next=state.repair=initialState("repair").repair;
+    }
     if(prompt){
       prompt.oninput = null;
       prompt.required = prompt.disabled = false;
@@ -191,13 +231,15 @@ ${TASK_CONVERSATION_SCRIPT}
     state.workflow = wf;
     state.repair.inspectOnly = Boolean(inspectOnly);
     setStatus(inspectOnly ? "Inspecting approval" : next.statusLabel || "Ready");
-    state.repair.approval = null;
+    if(prev===state.repair||prev.inspectOnly)prev.approval=null;
     state.questions.pendingActivityId = null;
     state.error = inspectOnly ? null : next.error || null;
     state.streamBroken = Boolean(next.blocked);
     state.pendingSubmit = Boolean(next.admitting);
     if (tasks && isTask(wf)) tasks.select(wf);
     if (next.attach) next.attach();
+    else if(wf==="repair"&&!inspectOnly&&next.experimentId&&!next.admitting&&!next.busy&&!next.blocked)
+      void sliceHandlers.repair.inspect(ctx,next.experimentId);
     renderAll();
   }
 
@@ -215,7 +257,6 @@ ${TASK_CONVERSATION_SCRIPT}
   function renderAll() {
     stopStepClock();
     renderNav();
-    document.body?.classList?.toggle("studio-chat", state.workflow === "questions" || isTask(state.workflow));
     syncRagShell();
     var thread = byId("conv-thread");
     if (!thread) return;
@@ -318,7 +359,7 @@ ${CONVERSATION_REPAIR_SCRIPT}
         setStatus("Apply a token and enter a valid experiment ID.");
         return;
       }
-      if (r.busy || r.admitting || (r.experimentId && r.experimentId !== id)) {
+      if (r.busy || r.admitting || r.blocked || r.intake) {
         setStatus("A repair is open. Inspect another experiment in a separate tab.");
         return;
       }
@@ -346,7 +387,8 @@ ${CONVERSATION_REPAIR_SCRIPT}
         var token = (tokenInput.value || "").trim();
         tokenInput.value = "";
         if (token === memToken) return;
-        if (memToken) {
+        var replacing=Boolean(memToken);
+        if (replacing) {
           sliceHandlers.repair.cancelDescription(ctx);
           cancelAuto();
           detachStream();
@@ -367,7 +409,7 @@ ${CONVERSATION_REPAIR_SCRIPT}
         void loadTargets();
         state.error = null;
         state.repair.catalogLoaded = false;
-        if (memToken && state.workflow === "repair") sliceHandlers.repair.initFromQuery(ctx);
+        if (!replacing && memToken && state.workflow === "repair") sliceHandlers.repair.initFromQuery(ctx);
         setStatus(memToken ? "Token Set" : "No Token");
         renderAll();
       });
