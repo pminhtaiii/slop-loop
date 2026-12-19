@@ -1,3 +1,4 @@
+import type { StudioExcerpts } from './studio-question-excerpts.ts';
 /** Conversational UC-02 HTTP & SSE adapter: admission, capacity before dispatch, completion reads, and sanitization. */
 
 import { type Tracked, type AutoQuestionReservation, sessionExpired, trackerFor, questionEvictions, pendingQuestion, questionDigest } from './studio-question-sessions.ts';
@@ -11,6 +12,7 @@ import { matchWorkspaceRoute } from './workspace-ui-routes.ts';
 
 export interface ConversationQuestionsContext {
   readonly activity: WorkspaceActivityRegistry;
+  readonly excerpts?: StudioExcerpts | undefined;
   readonly getUc02TargetUrl: () => string | undefined;
   readonly operatorToken: string;
   readonly fetch?: typeof globalThis.fetch | undefined;
@@ -243,7 +245,17 @@ async function handleGetSession(res: ServerResponse, rawId: string, scope: strin
   if (!expired && t.unknown) return err(res, 409, 'OUTCOME_UNKNOWN');
   const ver = rec(s) ? posInt(s['sessionVersion'], t.ver) : t.ver;
   const turnId = rec(s) && 'turnId' in s ? (str(s['turnId']) ?? null) : (str(op['turnId']) ?? t.turnId);
-  const snap = buildSnap(t.studioId ?? sid, ver, expired, taskId, turnId, expired ? 'expired' : (str(op['status']) ?? 'running'), rec(op['result']) ? op['result'] : null, r.ctx.operatorToken);
+  const snap = buildSnap(
+    t.studioId ?? sid,
+    ver,
+    expired,
+    taskId,
+    turnId,
+    expired ? 'expired' : (str(op['status']) ?? 'running'),
+    rec(op['result']) ? op['result'] : null,
+    r.ctx.operatorToken,
+    t.selectedFetch ? undefined : r.ctx.excerpts,
+  );
   Object.assign(t, { ver, turnId, expired, clarId: snap.clarification?.clarificationId ?? null });
   json(res, 200, { ok: true, result: { ...snap, activityId: t.activityId, submissionId: t.submissionId } });
   return true;

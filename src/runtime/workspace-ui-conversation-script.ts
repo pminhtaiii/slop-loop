@@ -137,11 +137,17 @@ ${CONVERSATION_STEPS}
     var details = document.createElement("details");
     details.className = "conv-activity";
     details.setAttribute("data-activity", activityId);
-    if (rec.expanded ?? (openByDefault || !rec.terminal)) details.setAttribute("open", "");
+    var answered = state.workflow === "questions" && rec.terminal && !openByDefault;
+    if (answered) details.classList.add("rag-progress");
+    if ((answered ? rec.showReport : rec.expanded) ?? (openByDefault || !rec.terminal)) details.setAttribute("open", "");
     details.addEventListener("toggle", function () {
-      if (details.isConnected) rec.expanded = details.open;
+      if (details.isConnected) {
+        if (answered) rec.showReport = details.open;
+        else rec.expanded = details.open;
+      }
     });
     var sum = h("summary", null, rec.terminal ? (rec.events.length + " steps · " + rec.events[rec.events.length - 1].kind) : "Working… (" + rec.events.length + " steps)");
+    if (answered) sum.textContent="Chi tiết · "+rec.events.length+" bước";
     details.appendChild(sum);
     rec.events.forEach(function (ev) {
       var row = h("div", "conv-log");
@@ -200,6 +206,7 @@ ${TASK_CONVERSATION_SCRIPT}
     var navBtns = document.querySelectorAll("[data-conv-wf]");
     for (var i = 0; i < navBtns.length; i++) {
       var target = navBtns[i].getAttribute("data-conv-wf");
+      navBtns[i].setAttribute("aria-label",navBtns[i].textContent);
       navBtns[i].classList.toggle("chosen", target === selected);
       navBtns[i].setAttribute("aria-pressed", target === selected ? "true" : "false");
     }
@@ -208,6 +215,7 @@ ${TASK_CONVERSATION_SCRIPT}
   function renderAll() {
     stopStepClock();
     renderNav();
+    syncRagShell();
     var thread = byId("conv-thread");
     if (!thread) return;
     if (tasks) {
@@ -291,6 +299,7 @@ ${CONVERSATION_QUESTIONS_SCRIPT}
 ${CONVERSATION_REPAIR_SCRIPT}
 
   function bindUi() {
+    bindRagKeys();
     var navBtns = document.querySelectorAll("[data-conv-wf]");
     for (var i = 0; i < navBtns.length; i++) {
       (function (btn) {
