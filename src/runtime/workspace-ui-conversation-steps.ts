@@ -1,5 +1,7 @@
+import { CONVERSATION_COMMENTARY } from './workspace-ui-conversation-commentary.ts';
 /** Browser-side display of admitted repair activity. Timing is local to this view. */
 export const CONVERSATION_STEPS = String.raw`
+${CONVERSATION_COMMENTARY}
   function waitText(since, now) {
     return "Waiting for an update · " + Math.max(0, Math.floor((now-since)/1000)) + "s since last update";
   }
@@ -57,13 +59,15 @@ export const CONVERSATION_STEPS = String.raw`
     }
     // Reuse disclosures across stream renders so opening a step never loses its state.
     if (!rec.steps) rec.steps = [];
+    renderCommentaryFeed(group, rec.events);
     rec.events.forEach(function(event,i) {
+      if (isCommentaryEvent(event)) return;
       if (!rec.steps[i]) {
         var row = h("details","repair-step");
         var failed = event.kind === "failed" || event.details?.outcome === "failure";
         row.appendChild(h("summary",failed ? "bad-text" : null,stepLabel(event)));
         row.appendChild(h("p",null,event.summary));
-        rec.steps.push(row);
+        rec.steps[i] = row;
       }
       group.appendChild(rec.steps[i]);
     });
