@@ -55,7 +55,9 @@ export function failureSummary(node: TaskState['node'], reasons: readonly string
   let detail = 'No specific failure reason was recorded.';
   switch (refusal?.reasonCode) {
     case 'coder-proposal-invalid':
-      detail = reasons.includes(CODER_REFUSAL_PREFIX + 'PROPOSAL_INVALID:DIFF_NOT_UNIFIED') ? 'The proposed patch was not a valid unified diff.' : 'The model returned an invalid proposal.';
+      detail = 'The model returned an invalid proposal.';
+      if (reasons.includes(CODER_REFUSAL_PREFIX + 'PROPOSAL_INVALID:DIFF_NOT_UNIFIED')) detail = 'The unified diff needs a numeric hunk header such as @@ -1,2 +1,3 @@.';
+      if (reasons.includes(CODER_REFUSAL_PREFIX + 'PROPOSAL_INVALID:DIFF_INVALID_BODY')) detail = 'Check the unified diff file headers, line prefixes and hunk counts.';
       break;
     case 'coder-dispatch-failed':
       detail = 'The model request failed or its outcome is uncertain.';
