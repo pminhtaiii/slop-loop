@@ -160,18 +160,21 @@ export const RAG_CHAT = String.raw`
   }
 
   function repairHistory(history,fresh){
-    var r=state.repair, inspecting=state.workflow==="approval"||r.inspectOnly;
+    var r=state.repair, workflow=state.workflow, inspecting=workflow==="approval"||r.inspectOnly;
     var title=inspecting?"Inspect approval":"Fix bug";
     var list=inspecting?(state.inspections ||= []):(state.repairs ||= []);
     var current=state.workflow==="repair"?r.experimentId:null;
     var target=inspecting?null:picker?r.selectionAtSend||state.target?.selection:r.submittedBug?.repositoryId||r.targetRepo;
-    var locked=r.admitting||r.busy||r.intake||r.blocked&&!r.experimentId||state.streamBroken;
+    function locked(){
+      return r.admitting||r.busy||r.intake||r.blocked&&!r.experimentId||state.streamBroken;
+    }
     byId("rag-title").textContent=title;
     if(current&&r.experiment?.id===current&&!list.some(item=>item.id===current)){
       list.unshift({id:current,target:target,label:r.submittedBug?.goal||title+" - "+current});
       if(list.length>20)list.pop();
     }
-    function select(id){
+    function select(id,button){
+      if(state.repair!==r||state.workflow!==workflow||!button.isConnected||button.disabled||locked())return;
       if(inspecting){
         if(r.inspectOnly)switchWorkflow("approval");
         byId("experiment").value=id||"";
@@ -179,13 +182,13 @@ export const RAG_CHAT = String.raw`
         else byId("experiment").focus();
       }else selectRepair(id);
     }
-    fresh.disabled=Boolean(locked);
-    fresh.onclick=function(){select(null);};
+    fresh.disabled=Boolean(locked());
+    fresh.onclick=function(){select(null,fresh);};
     if(!inspecting)list=list.filter(item=>item.id===current||item.target===(picker?state.target?.selection:r.targetRepo));
     if(list.length)history.appendChild(h("div","conv-label",title));
     list.forEach(function(item){
-      var button=ragButton(item.label,item.label,function(){select(item.id);},"rag-recent");
-      button.disabled=Boolean(locked||current===item.id);
+      var button=ragButton(item.label,item.label,function(){select(item.id,button);},"rag-recent");
+      button.disabled=Boolean(locked()||current===item.id);
       button.setAttribute("aria-current",String(current===item.id));
       history.appendChild(button);
     });

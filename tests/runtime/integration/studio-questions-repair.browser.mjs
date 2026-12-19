@@ -403,6 +403,8 @@ try {
         assert.equal(continued, 1);
         assert.equal(decisions, 2);
         if (width === 1280) {
+          await page.click('#rag-new');
+          const oldRepair = await page.locator('.rag-recent').elementHandle();
           await page.fill('#conv-prompt-input', 'Private draft');
           await page.click('[data-conv-wf=approval]');
           await page.fill('#experiment', 'exp');
@@ -411,6 +413,7 @@ try {
           assert.equal(await page.isVisible('#conv-prompt-input'), false);
           await page.click('#rag-new');
           assert.equal(await page.inputValue('#experiment'), '');
+          const oldApproval = await page.locator('.rag-recent').elementHandle();
           await page.locator('.rag-recent').press('Enter');
           await page.getByText('Final Outcome: completed').waitFor();
           await page.click('[data-conv-wf=repair]');
@@ -419,8 +422,12 @@ try {
           await page.click('#conv-btn-token');
           assert.equal(await page.inputValue('#conv-prompt-input'), '');
           assert.equal(await page.locator('.rag-recent, .repair-result').count(), 0);
+          await page.fill('#conv-prompt-input', 'New operator draft');
+          await oldRepair.evaluate(button => button.click());
+          assert.equal(await page.inputValue('#conv-prompt-input'), 'New operator draft');
           await page.click('[data-conv-wf=approval]');
           assert.equal(await page.locator('.rag-recent').count(), 0);
+          await oldApproval.evaluate(button => button.click());
           assert.equal(await page.inputValue('#experiment'), '');
           assert.deepEqual([starts, decisions, continued], [2, 2, 1]);
         }
