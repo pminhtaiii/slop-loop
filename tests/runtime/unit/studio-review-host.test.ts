@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, mkdir, readFile, readdir, rm, writeFile, symlink } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, readdir, rename, rm, writeFile, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { computeCanonicalSha256 as hash, computeCheckSetDigest, validateTaskState } from '../../../src/contracts/foundation/uc03.ts';
@@ -115,11 +115,15 @@ test('held authority, changed generation and unverified owner states withhold re
   }
 });
 
-test('a tampered receipt never becomes accepted evidence', async t => {
+test('a receipt with a wrong record identity or digest never becomes accepted evidence', async t => {
   const f = await fixture(t);
   const [name] = await readdir(join(f.root, 'review-evidence', 'records'));
   assert.ok(name);
   const path = join(f.root, 'review-evidence', 'records', name);
+  const wrongPath = join(f.root, 'review-evidence', 'records', hash('other').replace(':', '_') + '.json');
+  await rename(path, wrongPath);
+  assert.equal(await f.host.current(f.state.taskId), null);
+  await rename(wrongPath, path);
   const record = JSON.parse(await readFile(path, 'utf8'));
   record.ack.observationDigest = hash('tampered');
   await writeFile(path, JSON.stringify(record));

@@ -80,7 +80,7 @@ body:is([data-studio-theme="slate"],[data-studio-theme="obsidian"]) .primary:hov
 .conv-log { display: flex; align-items: baseline; gap: 8px; padding: 3px 0; font-size: 13px; color: var(--muted); }
 .conv-log .ok { color: var(--ok); font-weight: 700; }
 .conv-log .bad { color: var(--bad); font-weight: 700; }
-.conv-artifact { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: #fbfaf6; min-width: 0; }
+.conv-artifact { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--surface); min-width: 0; }
 .conv-artifact-head { padding: 8px 12px; background: var(--soft); border-bottom: 1px solid var(--line); font-size: 12.5px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .conv-artifact pre {
   margin: 0; padding: 10px 12px; overflow-x: auto; max-width: 100%;

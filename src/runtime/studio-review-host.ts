@@ -5,9 +5,9 @@ import { dirname, join, resolve } from 'node:path';
 import { computeCanonicalSha256 as hash, computeCheckSetDigest, validateBugTask } from '../contracts/foundation/uc03.ts';
 import { DurableStore, isSafeStorageId } from '../persistence/store.ts';
 import { DurableStatePortV02 } from '../persistence/adapters/state-port-v02.ts';
-import { createDurableReviewEvidenceStore } from '../persistence/adapters/review-evidence-store.ts';
 import { currentReviewAuthority } from '../uc03/verification-review-authority.ts';
-import { validateLoadReviewObservationResult, validateReviewObservation } from '../uc06/validation.ts';
+import { validateReviewEvidenceAck, validateReviewObservation } from '../uc06/validation.ts';
+import type { ReviewEvidenceFoundV1 } from '../contracts/review.ts';
 import type { ReviewHost } from './studio-review.ts';
 
 async function ordinaryPath(root: string, path: string): Promise<boolean> {
@@ -26,12 +26,13 @@ async function ordinaryFile(root: string, path: string): Promise<boolean> {
   return (await ordinaryPath(root, path)) && (await lstat(path)).isFile();
 }
 
-// Discovery is bounded and conveys no authority. The owner and exact store load authorize the result.
-async function findObservation(root: string, taskId: string, reviewId: string) {
+// Read the observation and its receipt together from the bounded, content-addressed record.
+async function findObservation(root: string, taskId: string, reviewId: string): Promise<ReviewEvidenceFoundV1 | null> {
   const records = join(root, 'review-evidence', 'records');
   if (!(await ordinaryPath(root, records))) return null;
-  let found: ReturnType<typeof validateReviewObservation> | undefined;
+  let found: ReviewEvidenceFoundV1 | null = null;
   let count = 0;
+  let remainingBytes = 128 * 1024 * 1024;
   for await (const entry of await opendir(records)) {
     if (++count > 1024) return null;
     if (!entry.isFile() || !/^sha256_[a-f0-9]{64}\.json$/u.test(entry.name)) continue;
@@ -41,7 +42,8 @@ async function findObservation(root: string, taskId: string, reviewId: string) {
     let text: string;
     try {
       const stat = await file.stat();
-      if (!stat.isFile() || stat.size > 64 * 1024 * 1024) return null;
+      if (!stat.isFile() || stat.size > Math.min(64 * 1024 * 1024, remainingBytes)) return null;
+      remainingBytes -= stat.size;
       const buffer = Buffer.alloc(stat.size + 1);
       const { bytesRead } = await file.read(buffer, 0, buffer.length, 0);
       if (bytesRead > stat.size) return null;
@@ -49,18 +51,19 @@ async function findObservation(root: string, taskId: string, reviewId: string) {
     } finally {
       await file.close();
     }
-    let record: { observation?: unknown };
+    let record: { observation?: unknown; ack?: unknown; recordVersion?: unknown };
     try {
-      record = JSON.parse(text) as { observation?: unknown };
+      record = JSON.parse(text) as typeof record;
     } catch {
       continue;
     }
     const candidate = validateReviewObservation(record?.observation);
     if (!candidate.ok || candidate.value.binding.taskId !== taskId || candidate.value.reviewId !== reviewId) continue;
-    if (found) return null;
-    found = candidate;
+    const ack = validateReviewEvidenceAck(record.ack, candidate.value);
+    if (!ack.ok || record.recordVersion !== ack.value.storeRecordVersion || entry.name !== ack.value.observationDigest.replace(':', '_') + '.json' || found) return null;
+    found = { outcome: 'found', observation: candidate.value, ack: ack.value };
   }
-  return found?.ok ? found.value : null;
+  return found;
 }
 
 /** Missing context refuses inspection. This adapter never runs a reviewer or creates task evidence.
@@ -83,8 +86,9 @@ export function createReviewHost(ctx: { readonly storeRoot: string }): ReviewHos
       if (!task.ok || task.value.taskId !== taskId || task.value.repositoryId !== state.repositoryId || hash(task.value.acceptanceCriteria) !== hash(state.acceptanceCriteria)) return null;
       const authority = await currentReviewAuthority(owner, task.value, state);
       if (!authority) return null;
-      const observation = await findObservation(root, taskId, state.latestReviewRef);
-      if (!observation) return null;
+      const record = await findObservation(root, taskId, state.latestReviewRef);
+      if (!record) return null;
+      const { observation, ack } = record;
       const b = observation.binding;
       if (
         observation.status !== 'accepted' ||
@@ -102,26 +106,12 @@ export function createReviewHost(ctx: { readonly storeRoot: string }): ReviewHos
       )
         return null;
       if (observation.authority.taskStateVersion !== state.stateVersion - 1) return null;
-      for (const directory of ['records', 'discovery', 'idempotency-keys']) {
-        if (!(await ordinaryPath(root, join(root, 'review-evidence', directory)))) return null;
-      }
-      const evidence = createDurableReviewEvidenceStore(root);
-      const request = {
-        taskId,
-        runId: state.runId,
-        providerRequestId: observation.providerRequestId,
-        contextDigest: observation.contextDigest,
-        observationDigest: hash(observation),
-        expectedAuthority: observation.authority,
-      };
-      const loaded = validateLoadReviewObservationResult(await evidence.loadObservation(request), request);
-      if (!loaded.ok || loaded.value.outcome !== 'found' || hash(loaded.value.observation) !== hash(observation)) return null;
       if (!(await ordinaryFile(root, taskPath)) || !(await ordinaryFile(root, controlPath))) return null;
       const after = await owner.loadTask(taskId);
       const afterAuthority = after && (await currentReviewAuthority(owner, task.value, after));
       if (hash(after) !== hash(state) || hash(afterAuthority ?? null) !== hash(authority)) return null;
-      const alias = `evidence-${loaded.value.ack.storeRecordVersion}`;
-      const version = hash({ state, authority, observation: request.observationDigest });
+      const alias = `evidence-${ack.storeRecordVersion}`;
+      const version = hash({ state, authority, observation: ack.observationDigest });
       return { taskId, version, verified: state.outcome === 'COMPLETED', authorizedRefs: [alias], review: { taskId, version, status: 'accepted', evidenceRefs: [alias], findings: [] } };
     },
   };
