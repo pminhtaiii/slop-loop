@@ -4,7 +4,7 @@
 
 **Blocked by:** 01
 
-**Status:** ready-for-agent
+**Status:** in-progress
 
 - [ ] Triage submits once, accepts a clarification and shows recommendation evidence in the shared thread. Invalid input preserves the draft without dispatch.
 - [ ] Select an existing recovery task, show only permitted actions and refresh owner state after an action. A stale action cannot mutate another task.
