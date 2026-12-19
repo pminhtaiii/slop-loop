@@ -4,7 +4,7 @@
 
 **Blocked by:** 02, 03
 
-**Status:** pending-dependencies
+**Status:** in-progress
 
 - [ ] Disconnect Chrome during a controlled check. Observe continued host execution with identical owner calls and terminal outcome to a connected run. Reattach within the same authorized scope without resubmitting the repair, approval, resume or model turn.
 - [ ] Replay a review rejection, fallback, handoff and interleaved tool events twice and out of order. Render each announcement and call once in source order. No stale event changes the final disposition, resets a newer clock or restarts a completed tool.
