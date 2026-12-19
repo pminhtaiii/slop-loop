@@ -22,15 +22,34 @@ assert(chromePath, 'Installed Chrome required for browser acceptance');
 const profile = mkdtempSync(join(tmpdir(), 'triage-chrome-'));
 const chrome = spawn(chromePath, ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', '--remote-debugging-port=0', '--user-data-dir=' + profile, 'about:blank'], {
   windowsHide: true,
-  stdio: 'ignore',
+  stdio: ['ignore', 'ignore', 'pipe'],
+});
+let startupLog = '';
+chrome.stderr.setEncoding('utf8').on('data', chunk => {
+  startupLog = (startupLog + chunk).slice(-2000);
+});
+let launchError;
+chrome.once('error', error => {
+  launchError = error;
 });
 let ws;
 const pending = new Map();
 let nextId = 0;
 const assertions = [];
 try {
-  for (let i = 0; i < 100 && !existsSync(join(profile, 'DevToolsActivePort')); i++) await delay(100);
-  const port = readFileSync(join(profile, 'DevToolsActivePort'), 'utf8').split('\n')[0];
+  const portFile = join(profile, 'DevToolsActivePort');
+  const deadline = performance.now() + 25000;
+  let port;
+  for (;;) {
+    if (launchError) throw launchError;
+    if (chrome.exitCode !== null || chrome.signalCode !== null) throw new Error(`Chrome exited before DevTools was ready (${chrome.signalCode ?? chrome.exitCode}): ${startupLog}`);
+    if (existsSync(portFile)) {
+      port = readFileSync(portFile, 'utf8').match(/^(\d+)\r?\n/)?.[1];
+      if (port) break;
+    }
+    if (performance.now() >= deadline) throw new Error(`Chrome did not publish DevToolsActivePort within 25s: ${startupLog}`);
+    await delay(100);
+  }
   const pages = await (await fetch('http://127.0.0.1:' + port + '/json/list')).json();
   ws = new WebSocket(pages.find(p => p.type === 'page').webSocketDebuggerUrl);
   await new Promise((resolve, reject) => {
@@ -293,7 +312,7 @@ try {
   writeFileSync(reportPath, JSON.stringify({ tier: 'real-browser-controlled-owner', width, loss, assertions, failure: String(error) }, null, 2));
   throw error;
 } finally {
-  if (chrome.exitCode === null && chrome.signalCode === null) {
+  if (chrome.pid && chrome.exitCode === null && chrome.signalCode === null) {
     const exited = new Promise(resolve => chrome.once('exit', resolve));
     if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ id: ++nextId, method: 'Browser.close' }));
     else chrome.kill();
