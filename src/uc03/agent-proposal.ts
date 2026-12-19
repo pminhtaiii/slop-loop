@@ -208,13 +208,40 @@ function parsePlan(record: Record<string, unknown>, proposalId: string, errors: 
   return { kind: 'propose-plan', proposalId, diagnosis, strategy, suspectedLocations, scopedPaths, evidenceRefs };
 }
 
+// Only recount a single in-place hunk. Never infer paths, positions or missing source lines.
+function recountHunk(diff: string): string {
+  const lines = diff.split('\n');
+  const header = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/u.exec(lines[2] ?? '');
+  const path = lines[0]?.slice(6);
+  if (!header || !path || !lines[0]?.startsWith('--- a/') || lines[1] !== '+++ b/' + path || header[1] !== header[3] || Number(header[1]) < 1) return diff;
+  const body = lines.slice(3);
+  if (body.at(-1) === '') body.pop();
+  let removed = 0;
+  let added = 0;
+  let context = 0;
+  for (const line of body) {
+    if (line.startsWith('--- ') || line.startsWith('+++ ')) return diff;
+    if (line.startsWith(' ')) context++;
+    else if (line.startsWith('-')) removed++;
+    else if (line.startsWith('+')) added++;
+    else return diff;
+  }
+  if (!context || !(added + removed)) return diff;
+  if (Number(header[2] ?? 1) === context + removed && Number(header[4] ?? 1) === context + added) return diff;
+  lines[2] = `@@ -${header[1]},${context + removed} +${header[3]},${context + added} @@${header[5]}`;
+  const corrected = lines.join('\n');
+  return utf8Bytes(corrected) <= DIFF_LIMIT_BYTES ? corrected : diff;
+}
+
 function parsePatch(record: Record<string, unknown>, proposalId: string, errors: ValidationError[]): CoderProposal | null {
-  const diff = checkDiff(record['diff'], 'diff', errors);
+  let diff = checkDiff(record['diff'], 'diff', errors);
   const targetPaths = pathList(record['targetPaths'], 'targetPaths', errors);
   const approvedPlanRef = checkRef(record['approvedPlanRef'], 'approvedPlanRef', errors);
   if (diff === undefined || targetPaths === undefined || approvedPlanRef === undefined) return null;
+  diff = recountHunk(diff);
   if (parseUnifiedDiff(diff) === null) {
-    errors.push(fieldError('diff', 'must be a unified diff', 'DIFF_NOT_UNIFIED'));
+    const code = /^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/mu.test(diff) ? 'DIFF_INVALID_BODY' : 'DIFF_NOT_UNIFIED';
+    errors.push(fieldError('diff', 'must be a unified diff', code));
     return null;
   }
   return { kind: 'propose-patch', proposalId, diff, targetPaths, approvedPlanRef };
