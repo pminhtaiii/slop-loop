@@ -56,7 +56,7 @@ export function createRealTierAdmissions(assembly: RealTierAssembly, boundTask: 
         return undefined;
       const owner = await currentAuthority(port, state);
       if (!owner) return undefined;
-      const issued = await admitCommandView(assembly, state, testPath);
+      const issued = await admitCommandView(assembly, state, testPath, owner);
       if (!issued) return undefined;
       const { executor, isolationProfileRef } = issued;
       const facts: PolicyFactsV02 = {

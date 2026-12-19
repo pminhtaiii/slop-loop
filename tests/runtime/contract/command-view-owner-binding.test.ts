@@ -7,6 +7,7 @@
  * record is issued only by an accepted measurement and refuses when replayed onto another view.
  * They are not G-ISOLATION evidence and involve no container.
  */
+import { inDockerCheck } from '../../../src/foundation/docker-operation-timing.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { DockerWorkspaceManager } from '../../../src/foundation/docker-workspace-manager.ts';
@@ -376,30 +377,37 @@ async function calculatorManager(controller: RecordingController) {
   return manager;
 }
 
-test('three baseline and three verification admissions materialize six fresh Calculator views', async t => {
-  const controller = new RecordingController();
-  const workspaceManager = await calculatorManager(controller);
-  const assembly = { ...makeAssembly(), workspaceManager };
-  const check = TASK.requiredChecks[0];
-  assert.ok(check);
-  const baseline = seedTaskState(TASK, { taskId: TASK.taskId, runId: RUN_ID, workspaceId: HOST_WORKSPACE });
-  let elapsed = 0;
-  for (const state of [{ ...baseline, node: 'Investigate' as const }, makeTaskState('Verify', tokenLedgersWith(1500))]) {
-    const { port } = await createFixture(state);
-    const admissions = createRealTierAdmissions(assembly, TASK, port);
-    const admit = state.node === 'Investigate' ? admissions.admissionContextForCheck : admissions.admissionContextForVerifyCheck;
-    for (let i = 0; i < 3; i++) {
-      const action = { actionId: state.node + '-' + i, kind: 'run_command' as const, executable: check.executable, argv: check.argv, workingDirectory: 'tests', purpose: check.purpose };
-      const start = performance.now();
-      const result = await admit({ check, action, currentState: state });
-      elapsed += performance.now() - start;
-      assert.equal(result?.policyEvaluationReceipt.result, 'ALLOWED');
+for (const scoped of [true, false])
+  test(scoped ? 'six repair checks issue fresh Calculator views over one unchanged volume' : 'three baseline and three verify probes retain workspace scratch', async t => {
+    const controller = new RecordingController();
+    const workspaceManager = await calculatorManager(controller);
+    const assembly = { ...makeAssembly(), workspaceManager };
+    const check = TASK.requiredChecks[0];
+    assert.ok(check);
+    const baseline = seedTaskState(TASK, { taskId: TASK.taskId, runId: RUN_ID, workspaceId: HOST_WORKSPACE });
+    const issued = new Set();
+    let elapsed = 0;
+    for (const state of [{ ...baseline, node: 'Investigate' as const }, makeTaskState('Verify', tokenLedgersWith(1500))]) {
+      const { port } = await createFixture(state);
+      const admissions = createRealTierAdmissions(assembly, TASK, port);
+      const admit = state.node === 'Investigate' ? admissions.admissionContextForCheck : admissions.admissionContextForVerifyCheck;
+      for (let i = 0; i < 3; i++) {
+        const action = { actionId: state.node + '-' + i, kind: 'run_command' as const, executable: check.executable, argv: check.argv, workingDirectory: 'tests', purpose: check.purpose };
+        const start = performance.now();
+        const run = (): ReturnType<typeof admit> => admit({ check, action, currentState: state });
+        const result = await (scoped ? inDockerCheck(state.node === 'Investigate' ? 'baseline' : 'verify', i + 1, run) : run());
+        elapsed += performance.now() - start;
+        const view = workspaceManager.getActiveCommandView(HOST_WORKSPACE);
+        assert.ok(view);
+        assert.equal(workspaceManager.usesIsolatedScratch(view), scoped);
+        issued.add(view);
+        assert.equal(result?.policyEvaluationReceipt.result, 'ALLOWED');
+      }
     }
-  }
-  t.diagnostic('Six controlled admissions in ' + elapsed.toFixed(2) + ' ms');
-  assert.equal(controller.materialized.length, 6);
-  assert.equal(new Set(controller.materialized).size, 6);
-});
+    t.diagnostic('Six controlled admissions in ' + elapsed.toFixed(2) + ' ms');
+    assert.equal(issued.size, 6);
+    assert.equal(controller.materialized.length, scoped ? 1 : 6);
+  });
 
 test('preview never publishes and refuses stale revisions, protected files and changed owner inventory', async () => {
   const controller = new RecordingController();
