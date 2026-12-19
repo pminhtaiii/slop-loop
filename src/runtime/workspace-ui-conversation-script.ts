@@ -257,6 +257,7 @@ ${TASK_CONVERSATION_SCRIPT}
   function renderAll() {
     stopStepClock();
     renderNav();
+    document.body?.classList?.toggle("studio-chat", state.workflow === "questions" || isTask(state.workflow));
     syncRagShell();
     var thread = byId("conv-thread");
     if (!thread) return;

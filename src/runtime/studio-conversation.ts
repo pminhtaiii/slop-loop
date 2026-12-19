@@ -3,14 +3,44 @@ export const TASK_CONVERSATION_SCRIPT = String.raw`
 function bindTasks(form) {
  const thread=byId('conv-thread'),task=byId('task'),version=byId('version');
  const submit=byId('task-submit'),statusLine=byId('task-status'),actions=byId('actions');
+ const history=byId('task-history'),fresh=byId('task-new');
  let workflow,active;
+ function recent(){
+  const list=state[state.workflow].recent || [];
+  history.replaceChildren();
+  if(list.length)add(history,'div','Trong thẻ này').className='conv-label';
+  for(const item of list){
+   const button=add(history,'button',item.id+(item.version?' · '+item.version:''));
+   button.type='button';button.title=button.textContent;
+   button.disabled=Boolean(active);
+   if(task.value.trim()===item.id && version.value.trim()===item.version)button.setAttribute('aria-current','true');
+   button.onclick=()=>{
+    if(active)return;
+    reset();task.value=item.id;version.value=item.version;task.focus();
+    run(workflow==='UC-06'?'review':'inspect',item.version||undefined);
+   };
+  }
+ }
+ function remember(id,verifiedVersion){
+  const slice=state[state.workflow];
+  const others=(slice.recent||[]).filter(item=>item.id!==id||item.version!==verifiedVersion);
+  slice.recent=[{id,version:verifiedVersion},...others].slice(0,5);
+ }
+ function welcome(){
+  const intro=add(thread,'article','');intro.className='task-intro';intro.lang='vi';
+  const review=workflow==='UC-06';
+  add(intro,'h2',review?'Xem kết quả đánh giá':'Tiếp tục tác vụ của bạn');
+  add(intro,'p',review?'Nhập mã tác vụ và phiên bản đã xác minh để xem nhận xét và bằng chứng.':'Nhập mã tác vụ để xem trạng thái và các thao tác có thể thực hiện.');
+ }
+ fresh.onclick=()=>{if(!active){select(state.workflow);task.focus()}};
+
 function add(parent,tag,text){
  const node=document.createElement(tag);node.textContent=text;parent.append(node);return node;
 }
 function reset(){
- active?.abort();active=null;actions.replaceChildren();thread.replaceChildren();statusLine.textContent='';submit.disabled=false;
+ active?.abort();active=null;fresh.disabled=false;history.replaceChildren();actions.replaceChildren();thread.replaceChildren();statusLine.textContent='';submit.disabled=false;
 }
-task.oninput=version.oninput=reset;
+task.oninput=version.oninput=()=>{reset();recent();if(!task.value.trim())welcome()};
 function select(name){
  reset();
  task.value=version.value='';
@@ -19,7 +49,9 @@ function select(name){
  version.parentElement.hidden=!review;
  version.required=review;
  submit.textContent=review?'Inspect review':'Inspect task';
- add(thread,'article',review?'Select a verified version to read its current review.':'Inspect an existing task to see its current state and permitted actions.');
+ byId('task-title').textContent=review?'Đánh giá phiên bản':'Khôi phục tác vụ';
+ byId('task-scope').textContent=review?'Chỉ đọc':'Kho tác vụ cục bộ';
+ welcome();recent();
 }
 const invalid='Invalid activity. Inspect current state again.';
 async function readActivity(url,id,flow,headers,signal,report){
@@ -69,10 +101,16 @@ async function run(action,revision){
  const controller=new AbortController(),signal=controller.signal;
  if(document.activeElement===submit||actions.contains(document.activeElement))task.focus();
  active=controller;submit.disabled=true;actions.replaceChildren();
+ fresh.disabled=true;recent();
  if(flow==='UC-06')thread.replaceChildren();
+ thread.querySelector('.task-intro')?.remove();
+ for(const prior of thread.querySelectorAll('details[open]'))prior.open=false;
  const article=add(thread,'article','');
- add(article,'p',action[0].toUpperCase()+action.slice(1)+' · '+taskId+(flow==='UC-06'?' · '+revision:'')).className='conv-bubble';
- const activity=add(article,'details','');add(activity,'summary','Activity');
+ const labels={review:'Xem đánh giá',inspect:'Kiểm tra',pause:'Tạm dừng',resume:'Tiếp tục',compact:'Rút gọn ngữ cảnh'};
+ const prompt=add(article,'p',labels[action]+' · '+taskId+(flow==='UC-06'?' · '+revision:''));
+ prompt.className='conv-bubble';prompt.lang='vi';
+ const author=add(article,'div','slop-loop');author.className='task-author';
+ const activity=add(article,'details','');activity.className='task-activity';const steps=add(activity,'summary','Chi tiết');
  const headers={'x-operator-token':memToken,'content-type':'application/json'};
  const timeout=()=>AbortSignal.any([signal,AbortSignal.timeout(45000)]);
  statusLine.textContent='Submitting…';
@@ -84,15 +122,28 @@ async function run(action,revision){
   const url='/api/activity/'+activityId;
   await readActivity(url,activityId,flow,headers,signal,kind=>{
    const label={started:'Request admitted',progress:flow==='UC-06'?'Checking verified review…':'Checking task state…',completed:'Owner responded',failed:'Operation failed'}[kind];
-   add(activity,'p',label);statusLine.textContent=label;thread.scrollTop=thread.scrollHeight;
+   add(activity,'p',label);steps.textContent='Chi tiết · '+(activity.childElementCount-1)+' bước';statusLine.textContent=label;thread.scrollTop=thread.scrollHeight;
   });
   const result=await fetch(url+'/result',{headers,signal:timeout()});
   if(!result.ok)throw 'Result unavailable. Inspect current state.';
   const view=await result.json();signal.throwIfAborted();
-  add(article,'strong',view.summary);statusLine.textContent=view.summary;
+  if(!view.failed)remember(taskId,flow==='UC-06'?revision:'');
+  const badge=add(author,'strong',view.summary);
+  badge.className='task-result';
+  if(view.failed)badge.classList.add('unavailable');
+  else if(['Running','Task is running.','Review accepted','Task is completed.'].includes(view.summary))badge.classList.add('positive');
+  else if(['Paused','Task is paused.','Changes requested'].includes(view.summary))badge.classList.add('attention');
+  statusLine.textContent='';
   if(view.details.length){
-   const details=add(article,'details','');add(details,'summary',flow==='UC-04'?'Task and run':'Findings and evidence');
-   details.open=true;for(const line of view.details)add(details,'p',line);
+   const details=add(article,'details','');details.className='task-details';add(details,'summary',flow==='UC-04'?'Trạng thái tác vụ':'Phát hiện và bằng chứng');
+   details.open=true;
+   const table=add(details,'table','');table.setAttribute('aria-label',flow==='UC-04'?'Thông tin tác vụ':'Chi tiết đánh giá');
+   for(const line of view.details){
+    const row=add(table,'tr','');
+    const heading=flow==='UC-06'?(line.startsWith('Evidence: ')?'Bằng chứng':view.failed?'Lý do':'Nhận xét')
+     :line.startsWith('Task ')?'Tác vụ':line.includes(' used ')?'Ngân sách':'Chi tiết';
+    add(row,'th',heading).scope='row';add(row,'td',line);
+   }
   }
   if(!view.failed&&flow==='UC-04')for(const name of view.actions){
    if(!['pause','resume','compact'].includes(name))continue;
@@ -103,7 +154,7 @@ async function run(action,revision){
  }catch(error){
   if(!signal.aborted)statusLine.textContent=typeof error==='string'?error:'Outcome unknown. Inspect current state before trying again.';
  }finally{
-  if(!signal.aborted){active=null;submit.disabled=false;thread.scrollTop=thread.scrollHeight}
+  if(!signal.aborted){active=null;fresh.disabled=false;recent();submit.disabled=false;thread.scrollTop=thread.scrollHeight}
  }
 }
 form.onsubmit=e=>{e.preventDefault();run(workflow==='UC-04'?'inspect':'review',workflow==='UC-06'?version.value.trim():undefined)};
