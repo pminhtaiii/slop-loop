@@ -125,7 +125,17 @@ try {
       assert.ok(await page.getByLabel('Operator token').evaluate(el => el.clientHeight < 64));
       await page.getByLabel('Operator token').fill(token);
       await button('Apply token').click();
+      const shellLayout = () =>
+        page.evaluate(() =>
+          ['.conv-brand', '.conv-nav', '#conv-token-input', '.conv-thread', '.conv-composer:not(.hidden)'].map(selector => {
+            const element = document.querySelector(selector);
+            const { x, y, width } = element.getBoundingClientRect();
+            return [x, width, selector.includes('conv-') && !element.closest('aside') ? getComputedStyle(element).borderRadius : y + window.scrollY];
+          }),
+        );
+      const questionLayout = await shellLayout();
       await button('Task recovery').click();
+      assert.deepEqual(await shellLayout(), questionLayout);
       await visible('Khôi phục tác vụ');
       await visible('Nhập mã tác vụ để xem trạng thái và các thao tác có thể thực hiện.');
       await assertFits();
@@ -162,6 +172,7 @@ try {
       await visible('Checking task state…');
       await button('Verified review').click();
       await visible('Đánh giá phiên bản');
+      assert.deepEqual(await shellLayout(), questionLayout);
       await visible('Chỉ đọc');
       late.resolve();
       await page.getByLabel('Task ID').fill('a');

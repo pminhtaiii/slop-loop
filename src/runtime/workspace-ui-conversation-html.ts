@@ -45,8 +45,8 @@ ${TASK_STYLE}</style>
       <button type="button" data-conv-wf="review">Verified review</button>
     </nav>
     <div id="rag-history" class="rag-only"></div>
-    <div class="conv-label">Operator Access</div>
     <div id="task-history" class="task-only" lang="vi"></div>
+    <div class="conv-label">Operator Access</div>
     <label class="muted" for="conv-token-input">Operator token (memory only)</label>
     <input class="conv-input" id="conv-token-input" type="password" placeholder="Operator token" autocomplete="off" />
     <button type="button" id="conv-btn-token">Apply token</button>

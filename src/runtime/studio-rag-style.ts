@@ -1,32 +1,32 @@
-/** Scoped to Ask Codebase. Workflow navigation and recovery remain available. */
+/** Shared Studio chat shell and Ask codebase content. Only the question view enables rag-only controls. */
 export const RAG_STYLE = `
-.rag-only, #rag-panel[hidden], .rag-chat .other-title { display:none }
+.rag-only, #rag-panel[hidden], .studio-chat .other-title { display:none }
 .rag-chat .rag-only { display:block }
-body.rag-chat { --bg:#fffefc; --soft:#f5f4ef; --line:#e5e4dd; --active:#fbe5d8; --accent:#ac4119; font-size:16px }
-.rag-chat .conv-sidebar { position:sticky; top:0; align-self:start; height:100dvh; overflow:auto; padding:20px 16px }
-.rag-chat .conv-brand {font-size:21px; margin-bottom:12px}
-.rag-chat .conv-brand:before,.rag-name:before {content:"∞";color:var(--accent);font: bold 29px/1 Arial}
-#rag-new {padding:11px; text-align:left;box-shadow:0 2px 3px #27231808}
-.rag-chat .conv-nav button:before {font:18px/1 "Segoe UI Symbol";width:20px;content:"◇";text-align:center}
-.rag-chat [data-conv-wf=questions]:before {content:"☵" !important}
-.rag-chat [data-conv-wf=triage]:before {content:"◎" !important}
-.rag-chat [data-conv-wf=repair]:before {content:"⚒" !important}
-.rag-chat [data-conv-wf=recovery]:before {content:"↺" !important}
-.rag-chat [data-conv-wf=review]:before {content:"✓" !important}
-.rag-chat .conv-sidebar > .conv-brand + button + .muted {display:none}
+body.studio-chat { --bg:#fffefc; --soft:#f5f4ef; --line:#e5e4dd; --active:#fbe5d8; --accent:#ac4119; font-size:16px }
+.studio-chat .conv-sidebar { position:sticky; top:0; align-self:start; height:100dvh; overflow:auto; padding:20px 16px }
+.studio-chat .conv-brand {font-size:21px; margin-bottom:12px}
+.studio-chat .conv-brand:before,.rag-name:before,.task-author:before {content:"∞" / "";color:var(--accent);font: bold 29px/1 Arial}
+#rag-new,#task-new {padding:11px; text-align:left;box-shadow:0 2px 3px #27231808}
+.studio-chat .conv-nav button:before {font:18px/1 "Segoe UI Symbol";width:20px;content:"◇";text-align:center}
+.studio-chat [data-conv-wf=questions]:before {content:"☵" !important}
+.studio-chat [data-conv-wf=triage]:before {content:"◎" !important}
+.studio-chat [data-conv-wf=repair]:before {content:"⚒" !important}
+.studio-chat [data-conv-wf=recovery]:before {content:"↺" !important}
+.studio-chat [data-conv-wf=review]:before {content:"✓" !important}
+.studio-chat .conv-sidebar > .conv-brand + button + .muted {display:none}
 .rag-chat .rag-welcome {margin:auto;border:0;text-align:center;font-size:24px}
 .rag-chat .rag-welcome p {font-size:15px}
-#rag-history {margin-bottom:auto; flex-shrink:0}
-.rag-recent {display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:left;width:100%;padding:10px;background:none;border:0;font-size:13px}
-.rag-recent[aria-current=true] {background:#e8e7df;opacity:1;font-weight:600}
-.rag-chat .conv-topbar {padding:12px 26px;min-height:64px;font-size:15px}
+#rag-history,#task-history {margin-bottom:auto; flex-shrink:0}
+.rag-recent,#task-history button {display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:left;width:100%;padding:10px;background:none;border:0;font-size:13px}
+.rag-recent[aria-current=true],#task-history [aria-current=true] {background:#e8e7df;opacity:1;font-weight:600}
+.studio-chat .conv-topbar {padding:12px 26px;min-height:64px;font-size:15px}
 #rag-project,#rag-title,#rag-repo {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:32%}
 #rag-title {font-weight:500;color:#646660}
-.rag-chat .conv-thread {width:min(854px,100%);padding:26px 22px;gap:18px}
-.rag-chat .conv-bubble {background:#f8e9df;padding:13px 20px;max-width:88%;border:0;border-radius:21px 21px 4px 21px;font-weight:500;white-space:pre-wrap}
+.studio-chat .conv-thread {width:min(854px,100%);padding:26px 22px;gap:18px}
+.studio-chat .conv-bubble {background:#f8e9df;padding:13px 20px;max-width:88%;border:0;border-radius:21px 21px 4px 21px;font-weight:500;white-space:pre-wrap}
 .rag-answer {border:0;padding:0 0 9px 42px;gap:10px;line-height:1.65;scroll-margin:92px 0 188px}
-.rag-name {display:flex;align-items:center;gap:10px;font-weight:650;margin-left:-42px}
-.rag-name:before {background:#bd4c24;color:white;text-align:center;line-height:31px;width:31px;border-radius:10px}
+.rag-name,.task-author {display:flex;align-items:center;gap:10px;font-weight:650;margin-left:-42px}
+.rag-name:before,.task-author:before {background:#bd4c24;color:white;text-align:center;line-height:31px;width:31px;border-radius:10px}
 .rag-answer .conv-activity {order:5}
 .rag-answer .conv-activity summary {width:fit-content;font-size:12px;font-weight:400}
 .rag-files summary,.rag-original summary {font-size:13px;color:#626561}
@@ -48,10 +48,10 @@ body.rag-chat { --bg:#fffefc; --soft:#f5f4ef; --line:#e5e4dd; --active:#fbe5d8; 
 .rag-tools [aria-pressed=true],.rag-tabs [aria-pressed=true] {background:var(--active);color:var(--accent)}
 .rag-location {border:0;background:none}
 .rag-location summary {padding:0;background:none;color:#61665f;border:0;text-decoration:underline;text-underline-offset:3px}
-.rag-chat .conv-inspector {width:min(846px,100%);margin-bottom:0}
-.rag-chat .conv-inspector details {border:0;background:none;font-size:13px;color:var(--muted);padding:0}
-.rag-chat .conv-composer-wrap {border:0;padding-bottom:20px}
-.rag-chat .conv-composer {width:min(830px,100%);border-radius:22px;padding:14px 18px;box-shadow:0 4px 20px #35321f0c,0 1px 4px #35321f09;background:white}
+.studio-chat .conv-inspector {width:min(846px,100%);margin-bottom:0}
+.studio-chat .conv-inspector details {border:0;background:none;font-size:13px;color:var(--muted);padding:0}
+.studio-chat .conv-composer-wrap {border:0;padding-bottom:20px}
+.studio-chat .conv-composer {width:min(830px,100%);border-radius:22px;padding:14px 18px;box-shadow:0 4px 20px #35321f0c,0 1px 4px #35321f09;background:white}
 .rag-chat textarea {border:0;background:white;min-width:0;padding:3px;resize:vertical}
 .rag-chat .rag-meta {font-size:13px;color:var(--muted);justify-content:space-between;overflow-wrap:anywhere}
 .rag-chat #conv-submit-btn {border-radius:24px}
@@ -66,17 +66,28 @@ body.rag-chat { --bg:#fffefc; --soft:#f5f4ef; --line:#e5e4dd; --active:#fbe5d8; 
 #rag-panel p {font-size:14px;color:#535955}
 @media(min-width:1200px){.rag-reading .conv-main {margin-right:430px}}
 @media(max-width:840px){
-.rag-chat .conv-sidebar {position:static;height:auto;max-height:none;padding:12px;gap:6px}
-.rag-chat .conv-brand {margin:0}
-.rag-chat .conv-thread {padding:18px 14px}
+body.studio-chat {display:flex;flex-direction:column}
+.studio-chat .conv-sidebar {display:grid;grid-template-columns:minmax(0,1fr) 150px;align-self:stretch;height:auto;position:static;padding:10px 12px;gap:7px}
+.studio-chat .conv-sidebar > .conv-label,.studio-chat .conv-sidebar > .muted {display:none}
+.studio-chat .conv-nav,.studio-chat :is(#rag-history,#task-history) {grid-column:1/-1}
+.studio-chat .conv-nav {gap:3px}
+.studio-chat .conv-nav button {padding:5px 7px}
+.studio-chat :is(#rag-new,#task-new) {padding:6px 10px}
+.studio-chat :is(#rag-history,#task-history):empty {display:none}
+.rag-chat #rag-history:not(:empty),.studio-chat:has(#task-form:not(.hidden)) #task-history:not(:empty) {display:flex;gap:6px;overflow:auto}
+.studio-chat :is(#rag-history,#task-history) .conv-label {display:none}
+.studio-chat :is(#rag-history,#task-history) button {width:auto;flex:none;max-width:80%;padding:6px 10px}
+.studio-chat #conv-token-input {width:100%;font-size:14px}
+.studio-chat .conv-brand {margin:0}
+.studio-chat .conv-thread {padding:18px 14px}
 .rag-answer {padding-left:0}
 .rag-answer .rag-progress {margin:0}
 .rag-answer td,.rag-answer th {padding:6px}
-.rag-name {margin-left:0}
-.rag-chat .conv-composer-wrap {padding:8px}
-.rag-chat .conv-composer-row {flex-wrap:nowrap}
-.rag-chat .conv-topbar {padding:10px 14px}
-.rag-chat .conv-bubble {max-width:96%}
-.rag-chat .conv-composer {padding:10px 12px}
+.rag-name,.task-author {margin-left:0}
+.studio-chat .conv-composer-wrap {padding:8px}
+.studio-chat .conv-composer-row {flex-wrap:nowrap}
+.studio-chat .conv-topbar {padding:10px 14px}
+.studio-chat .conv-bubble {max-width:96%}
+.studio-chat .conv-composer {padding:10px 12px}
 }
 `;
