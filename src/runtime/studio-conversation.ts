@@ -15,7 +15,7 @@ function bindTasks(form) {
    button.disabled=Boolean(active);
    if(task.value.trim()===item.id && version.value.trim()===item.version)button.setAttribute('aria-current','true');
    button.onclick=()=>{
-    if(active)return;
+    if(active||!button.isConnected)return;
     reset();task.value=item.id;version.value=item.version;task.focus();
     run(workflow==='UC-06'?'review':'inspect',item.version||undefined);
    };
@@ -149,7 +149,9 @@ async function run(action,revision){
    if(!['pause','resume','compact'].includes(name))continue;
    const button=add(actions,'button',name[0].toUpperCase()+name.slice(1));
    button.type='button';
-   button.onclick=()=>run(name,view.version);
+   button.onclick=()=>{
+    if(actions.contains(button)&&state.workflow==='recovery'&&task.value.trim()===taskId)run(name,view.version);
+   };
   }
  }catch(error){
   if(!signal.aborted)statusLine.textContent=typeof error==='string'?error:'Outcome unknown. Inspect current state before trying again.';

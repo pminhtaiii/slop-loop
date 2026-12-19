@@ -26,8 +26,8 @@ export const CONVERSATION_REPAIR_SCRIPT = String.raw`(function(){
   }
   async function loadCatalog(ctx){
     var r=ctx.state.repair;if(picker||!memToken||r.catalogLoaded)return;r.catalogLoaded=true;
-    try{var cat=await ctx.apiCall("catalog",{});if(ctx.state.workflow!=="repair"){r.catalogLoaded=false;return;}r.catalog=cat;r.hostMissing=false;[["targetRepo","repositoryIds","conv-repair-repo"],["checkSetId","checkSetIds","conv-repair-checkset"]].forEach(function(cfg){var a=cat&&cat[cfg[1]];if(!r[cfg[0]]&&Array.isArray(a)&&a.length){r[cfg[0]]=a[0];var el=ctx.byId(cfg[2]);if(el&&!el.value)el.value=a[0];}});ctx.renderAll();}
-    catch(e){if(ctx.state.workflow!=="repair"){r.catalogLoaded=false;return;}if(e&&(e.status===503||e.code==="UPSTREAM_UNCONFIGURED"||e.code==="REAL_REPAIR_HOST_REQUIRED")){r.hostMissing=true;ctx.renderAll();}}
+    try{var cat=await ctx.apiCall("catalog",{});if(ctx.state.workflow!=="repair"||ctx.state.repair!==r){r.catalogLoaded=false;return;}r.catalog=cat;r.hostMissing=false;[["targetRepo","repositoryIds","conv-repair-repo"],["checkSetId","checkSetIds","conv-repair-checkset"]].forEach(function(cfg){var a=cat&&cat[cfg[1]];if(!r[cfg[0]]&&Array.isArray(a)&&a.length){r[cfg[0]]=a[0];var el=ctx.byId(cfg[2]);if(el&&!el.value)el.value=a[0];}});ctx.renderAll();}
+    catch(e){if(ctx.state.workflow!=="repair"||ctx.state.repair!==r){r.catalogLoaded=false;return;}if(e&&(e.status===503||e.code==="UPSTREAM_UNCONFIGURED"||e.code==="REAL_REPAIR_HOST_REQUIRED")){r.hostMissing=true;ctx.renderAll();}}
   }
 ${REPAIR_ACTIONS}
 ${REPAIR_OUTCOME}
@@ -75,14 +75,20 @@ ${CONVERSATION_INTAKE}
       var r=ctx.state.repair,exp=r.experiment,h=ctx.h;
       intakeControls(ctx,thread);
       if(r.hostMissing){var hc=h("div","conv-card error");hc.setAttribute("role","alert");thread.appendChild(add(hc,[h("strong",null,"REAL_REPAIR_HOST_REQUIRED"),h("p",null,"Start Studio with --host or --target.")]));}
-      if(r.submittedBug||r.experimentId){var b=r.submittedBug;thread.appendChild(b?add(h("div","conv-bubble"),[h("strong",null,"Target: "+b.repositoryId+(b.checkSetId?" ("+b.checkSetId+")":"")),h("p",null,b.goal),h("p","muted","Observed: "+b.observedBehavior+" | Expected: "+b.expectedBehavior),b.reproduction?h("p","mono","Check: "+b.reproduction):null]):add(h("div","conv-bubble"),[h("strong",null,"Experiment "+r.experimentId),h("p","muted","Direct UC-05 owner inspection")]));}
-      else if(!r.hostMissing)thread.appendChild(add(h("div","conv-card"),[h("strong",null,"Fix bug & UC-05 Approval"),h("p","muted","Submit bug details to follow milestones and consent.")]));
+      if(r.submittedBug||r.experimentId){var b=r.submittedBug;thread.appendChild(b?add(h("div","conv-bubble"),[h("strong",null,"Target: "+b.repositoryId+(b.checkSetId?" ("+b.checkSetId+")":"")),h("p",null,b.goal),h("p","muted","Observed: "+b.observedBehavior+" | Expected: "+b.expectedBehavior),b.reproduction?h("p","mono","Check: "+b.reproduction):null]):add(h("div","conv-bubble"),[h("strong",null,"Experiment "+r.experimentId),h("p","muted","Repair experiment")]));}
+      else if(!r.hostMissing)thread.appendChild(add(h("div","conv-card rag-welcome"),[h("strong",null,"Fix bug"),h("p","muted","Submit bug details to follow milestones and consent.")]));
       if(r.experimentId&&r.submittedBug){var link=h("a","muted","Reopen experiment "+r.experimentId);link.href="/conversation/repair?experimentId="+encodeURIComponent(r.experimentId);thread.appendChild(link);}
       r.activityIds.forEach(function(aid){ctx.renderActivityDetails(thread,aid,aid===r.pendingActivityId);});
       if(r.readUncertain)thread.appendChild(h("p","bad-text","Status uncertain. Reload owner state before starting another repair."));
       if(exp){
         var st=stageState(exp);
-        renderResult(thread,ctx,exp,st);
+        var answer=h("div","conv-card rag-answer");
+        answer.appendChild(h("div","rag-name","slop-loop"));
+        renderResult(answer,ctx,exp,st);
+        var tools=h("div","rag-tools");
+        tools.appendChild(ragCopy("Copy experiment ID",exp.id));
+        answer.appendChild(tools);
+        thread.appendChild(answer);
         if(st.ms.length){var md=mk("details","conv-activity");md.appendChild(h("summary",null,"Recorded milestones ("+st.ms.length+")"));st.ms.forEach(function(m){if(m)md.appendChild(h("div","conv-event",(m.kind||"event")+": "+(m.summary||m.outcome||"")));});thread.appendChild(md);}
         if(exp.status==="waiting-info")renderClarification(thread,ctx,exp);
       }

@@ -42,7 +42,10 @@ try {
             },
           }
         : { workflowClarification: { questionId: 'clarify', questionDigest: digest, questions: [{ text: 'Which behavior?' }, { text: 'Which module?' }] } }),
-      milestones: continued ? ['patch_applied', 'verification_completed', 'review_completed', 'task_completed'].map(kind => ({ kind, outcome: 'success' })) : [],
+      diff: { changedFiles: ['calc.py'], patch: '+return rounded' },
+      milestones: continued
+        ? ['patch_applied', 'verification_completed', 'review_completed', 'task_completed'].map(kind => ({ kind, outcome: 'success' }))
+        : [{ kind: 'plan_proposed', outcome: 'info', summary: 'Round the total' }],
     });
     const host = createServer(async (req, res) => {
       const path = req.url;
@@ -240,7 +243,7 @@ try {
         assert.equal(reports, 2);
         await page.click('[data-conv-wf=questions]');
         assert.equal(await page.inputValue('#conv-prompt-input'), '');
-        await open('/conversation/questions');
+        await open(width === 1280 ? '/' : '/conversation/questions');
         for (let i = 1; i <= 2; i++) {
           await page.fill('#conv-prompt-input', 'Question ' + i);
           if (i === 1) {
@@ -263,6 +266,29 @@ try {
         assert.equal(await page.locator('#rag-panel .rag-line i').innerText(), '2');
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
         await page.keyboard.press('Escape');
+        if (width === 1280) {
+          const layout = async () =>
+            page.evaluate(() =>
+              ['.conv-sidebar', '#conv-thread', '.conv-composer:not(.hidden)'].map(selector => {
+                const { x, width } = document.querySelector(selector).getBoundingClientRect();
+                return [x, width];
+              }),
+            );
+          const ask = await layout();
+          for (const workflow of ['repair', 'approval', 'triage', 'recovery', 'review', 'questions']) {
+            await page.locator('[data-conv-wf=' + workflow + ']').press('Enter');
+            assert.deepEqual(await layout(), ask, workflow);
+            const task = workflow === 'recovery' || workflow === 'review';
+            assert.ok(await page.isVisible(task ? '#task-new' : '#rag-new'), workflow);
+            const composer = page.locator('.conv-composer:not(.hidden)');
+            assert.ok(await composer.getByRole('button', { name: /\S/ }).first().isVisible(), workflow);
+            if (workflow !== 'questions') assert.equal(await page.locator('.rag-answer, .rag-recent').count(), 0);
+            assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), workflow);
+          }
+          assert.deepEqual([turns, reports, starts, decisions, continued], [2, 2, 0, 0, 0]);
+          await page.getByText('Controlled answer 1').waitFor();
+          assert.equal(await page.locator('.rag-answer').count(), 2);
+        }
         await page.click('#rag-new');
         assert.equal(await page.locator('.rag-answer').count(), 0);
         await page.fill('#conv-prompt-input', 'Unsent draft');
@@ -317,16 +343,43 @@ try {
         assert.equal(decisions, 1);
         assert.equal(continued, 0);
         await open('/conversation/repair');
+        if (width === 1280) {
+          await page.click('#conv-submit-btn');
+          await page.getByText('Describe bug goal.').waitFor();
+          await page.fill('#conv-prompt-input', 'Fix calculation');
+          await page.click('#conv-submit-btn');
+          await page.getByText('Provide observed behavior.').waitFor();
+          await page.fill('#conv-repair-observed', 'Incorrect');
+          await page.click('#conv-submit-btn');
+          await page.getByText('Provide expected behavior.').waitFor();
+          assert.equal(starts, 0);
+        }
         await page.fill('#conv-prompt-input', 'Fix calculation');
         await page.fill('#conv-repair-observed', 'Incorrect');
         await page.fill('#conv-repair-expected', 'Correct');
         await switchDuringAdmission('**/api/conversations/repairs', 'repair', 'questions');
-        await page.getByText('Starting investigation.').first().waitFor({ state: 'attached' });
+        await page
+          .getByText(/Request accepted/)
+          .first()
+          .waitFor();
         await page.click('[data-conv-wf=questions]');
         await page.click('[data-conv-wf=repair]');
         repairGate.resolve();
         await page.getByLabel('Clarification answer 1').fill('Round up');
         assert.equal(starts, 1);
+        if (width === 1280) {
+          await page.getByText('Proposed plan: Round the total').waitFor();
+          await page.getByText('+return rounded').waitFor();
+          await page.click('#rag-new');
+          assert.equal(await page.locator('.repair-result').count(), 0);
+          assert.equal(await page.inputValue('#conv-repair-observed'), '');
+          await page.locator('.rag-recent').press('Enter');
+          await page.getByText('Repair experiment', { exact: true }).waitFor();
+          await page.getByLabel('Clarification answer 1').fill('Round up');
+          assert.equal(starts, 1);
+          await page.fill('#conv-repair-observed', 'Incorrect');
+          await page.fill('#conv-repair-expected', 'Correct');
+        }
         await page.fill('#conv-prompt-input', 'Refused replacement');
         await page.click('#conv-submit-btn');
         await page
@@ -349,6 +402,35 @@ try {
         await page.getByText('Review: Review completed').waitFor();
         assert.equal(continued, 1);
         assert.equal(decisions, 2);
+        if (width === 1280) {
+          await page.click('#rag-new');
+          const oldRepair = await page.locator('.rag-recent').elementHandle();
+          await page.fill('#conv-prompt-input', 'Private draft');
+          await page.click('[data-conv-wf=approval]');
+          await page.fill('#experiment', 'exp');
+          await page.getByRole('button', { name: 'Open approval' }).click();
+          await page.getByText('Final Outcome: completed').waitFor();
+          assert.equal(await page.isVisible('#conv-prompt-input'), false);
+          await page.click('#rag-new');
+          assert.equal(await page.inputValue('#experiment'), '');
+          const oldApproval = await page.locator('.rag-recent').elementHandle();
+          await page.locator('.rag-recent').press('Enter');
+          await page.getByText('Final Outcome: completed').waitFor();
+          await page.click('[data-conv-wf=repair]');
+          assert.equal(await page.inputValue('#conv-prompt-input'), 'Private draft');
+          await page.fill('#conv-token-input', 'different-operator');
+          await page.click('#conv-btn-token');
+          assert.equal(await page.inputValue('#conv-prompt-input'), '');
+          assert.equal(await page.locator('.rag-recent, .repair-result').count(), 0);
+          await page.fill('#conv-prompt-input', 'New operator draft');
+          await oldRepair.evaluate(button => button.click());
+          assert.equal(await page.inputValue('#conv-prompt-input'), 'New operator draft');
+          await page.click('[data-conv-wf=approval]');
+          assert.equal(await page.locator('.rag-recent').count(), 0);
+          await oldApproval.evaluate(button => button.click());
+          assert.equal(await page.inputValue('#experiment'), '');
+          assert.deepEqual([starts, decisions, continued], [2, 2, 1]);
+        }
         intake = true;
         status = 'waiting-info';
         mode = 'waiting';

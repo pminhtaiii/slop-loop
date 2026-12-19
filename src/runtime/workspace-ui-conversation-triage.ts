@@ -92,7 +92,61 @@ export const CONVERSATION_TRIAGE_SCRIPT = String.raw`
         onFailure:function(){if(isActive(ctx,t)&&t.attempt===entry&&t.pending===entry.activityId)t.blocked=true;}
       });
     }
+    async function selectIssue(ctx, item) {
+      var state=ctx.state;
+      state.triage=null;
+      var t=model(ctx);
+      state.error=null;
+      state.streamBroken=state.pendingSubmit=false;
+      ctx.clearEl(ctx.byId('conv-slice-fields'));
+      ctx.setStatus('Ready');
+      if(!item){
+        ctx.renderAll();
+        ctx.byId('triage-title').focus();
+        return;
+      }
+      t.repositoryId=item.repositoryId;
+      t.title=item.title;
+      t.fetching=true;
+      ctx.renderAll();
+      try {
+        var result=await ctx.apiCall('conversationTriageSession',{id:item.id});
+        if(!isActive(ctx,t))return;
+        t.current=result;
+        t.entries.push({text:item.title,result:result});
+        t.blocked=result.status!=='needs-info'&&result.status!=='assessed';
+      } catch {
+        if(isActive(ctx,t)){t.blocked=true;state.error='Current assessment unavailable. Reopen the issue to try again.';}
+      } finally {
+        t.fetching=false;
+        if(isActive(ctx,t))ctx.renderAll();
+      }
+    }
+    function history(ctx,host,fresh){
+      var t=model(ctx),state=ctx.state;
+      var list=state.issues ||= [];
+      var current=t.current?.triageId;
+      if(current&&!list.some(item=>item.id===current)){
+        list.unshift({id:current,title:t.title,repositoryId:t.repositoryId});
+        if(list.length>20)list.pop();
+      }
+      ctx.byId('rag-title').textContent='Triage issue';
+      var busy=Boolean(t.pending||t.fetching||t.blocked&&t.current||state.streamBroken);
+      fresh.disabled=busy;
+      fresh.onclick=function(){if(isActive(ctx,t)&&!busy)void selectIssue(ctx);};
+      if(list.length)host.appendChild(ctx.h('div','conv-label','Triage issue'));
+      list.forEach(function(item){
+        var label=item.title+' / '+item.repositoryId+' / '+item.id;
+        var button=ragButton(label,label,function(){
+          if(isActive(ctx,t)&&!busy)void selectIssue(ctx,item);
+        },'rag-recent');
+        button.disabled=busy||item.id===current;
+        button.setAttribute('aria-current',String(item.id===current));
+        host.appendChild(button);
+      });
+    }
     sliceHandlers.triage={
+      history,
       configureRepository:function(id){if(typeof id==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(id))admittedRepositoryId=id;},
       render:function(thread,ctx){
         var t=model(ctx);fields(ctx,t);
