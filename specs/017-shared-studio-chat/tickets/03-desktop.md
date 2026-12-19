@@ -4,8 +4,8 @@
 
 **Blocked by:** 02
 
-**Status:** in-progress
+**Status:** done
 
-- [ ] At 1280px traverse all six selectors by keyboard, expand evidence and return to the original cited answer. Verify common navigation, message layout, accessible composer or action controls and no horizontal overflow.
-- [ ] Switch during an outstanding operation, replay an event and change operator. Verify no duplicate mutation, stale content, leaked history or accidental approval across workflows.
-- [ ] Record passing desktop journeys including clean exits and owner call counts. Report any failures separately from assertion successes.
+- [x] At 1280px traverse all six selectors by keyboard, expand evidence and return to the original cited answer. Verify common navigation, message layout, accessible composer or action controls and no horizontal overflow.
+- [x] Switch during an outstanding operation, replay an event and change operator. Verify no duplicate mutation, stale content, leaked history or accidental approval across workflows.
+- [x] Record passing desktop journeys including clean exits and owner call counts. Report any failures separately from assertion successes.
