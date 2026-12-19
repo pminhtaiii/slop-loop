@@ -1,4 +1,4 @@
-﻿/** Run with Playwright and Google Chrome available to Node. Uses only loopback controlled owners. */
+/** Run with Playwright and Google Chrome available to Node. Uses only loopback controlled owners. */
 import { createRequire } from 'node:module';
 import assert from 'node:assert/strict';
 import { startWorkspaceUiServer } from '../../../src/cli/workspace-ui.ts';
@@ -125,7 +125,19 @@ try {
       assert.ok(await page.getByLabel('Operator token').evaluate(el => el.clientHeight < 64));
       await page.getByLabel('Operator token').fill(token);
       await button('Apply token').click();
+      const shellLayout = () =>
+        page.evaluate(() =>
+          ['.conv-brand', '.conv-nav', '#conv-token-input', '.conv-thread', '.conv-composer:not(.hidden)'].map(selector => {
+            const element = document.querySelector(selector);
+            const { x, y, width } = element.getBoundingClientRect();
+            return [x, width, selector.includes('conv-') && !element.closest('aside') ? getComputedStyle(element).borderRadius : y + window.scrollY];
+          }),
+        );
+      const questionLayout = await shellLayout();
       await button('Task recovery').click();
+      assert.deepEqual(await shellLayout(), questionLayout);
+      await visible('Khôi phục tác vụ');
+      await visible('Nhập mã tác vụ để xem trạng thái và các thao tác có thể thực hiện.');
       await assertFits();
       await page.getByLabel('Task ID').fill('   ');
       await button('Inspect task').click();
@@ -133,6 +145,7 @@ try {
       await page.getByLabel('Task ID').fill('a');
       await button('Inspect task').click();
       await visible('Paused');
+      await visible('Trạng thái tác vụ');
       assert.ok(await page.getByLabel('Task ID').evaluate(el => el === document.activeElement));
       await page.locator('summary').first().press('Enter');
       await visible('Request admitted');
@@ -140,6 +153,7 @@ try {
       assert.equal(await page.locator('img').count(), 0);
       await button('Resume').click();
       await visible('Task a · Run two');
+      assert.equal(await page.getByText('Task a · Run one', { exact: true }).isVisible(), false);
       assert.equal(mutations, 1);
       assert.ok(await page.getByLabel('Task ID').evaluate(el => el === document.activeElement));
       await button('Compact').click();
@@ -147,10 +161,19 @@ try {
       await button('Pause').click();
       await button('Resume').waitFor();
       assert.equal(paused, true);
+      await button('＋ Tác vụ khác').click();
+      assert.equal(await page.getByLabel('Task ID').inputValue(), '');
+      await page.locator('#task-history').getByRole('button', { name: 'a', exact: true }).click();
+      await button('Resume').waitFor();
+      assert.equal(mutations, 1);
+      assert.equal(paused, true);
       await page.getByLabel('Task ID').fill('slow');
       await button('Inspect task').click();
       await visible('Checking task state…');
       await button('Verified review').click();
+      await visible('Đánh giá phiên bản');
+      assert.deepEqual(await shellLayout(), questionLayout);
+      await visible('Chỉ đọc');
       late.resolve();
       await page.getByLabel('Task ID').fill('a');
       await page.getByLabel('Verified version').fill('v1');
@@ -159,6 +182,8 @@ try {
       await page.locator('#conv-thread summary').press('Enter');
       gate.resolve();
       await visible('Changes requested');
+      await visible('Phát hiện và bằng chứng');
+      await visible('Evidence: evidence-12');
       assert.ok(
         await page
           .locator('#conv-thread summary')
@@ -170,6 +195,7 @@ try {
       await button('Inspect review').click();
       await visible('Review unavailable');
       assert.equal(await page.getByText('Changes requested').count(), 0);
+      assert.equal(await page.getByText('Evidence: evidence-12').count(), 0);
       await page.getByLabel('Verified version').fill('v1');
       await button('Inspect review').click();
       await visible('warning at line 12 (evidence-12)');
@@ -189,6 +215,7 @@ try {
       await page.getByLabel('Operator token').fill('different-operator');
       await button('Apply token').click();
       previousOperator.resolve();
+      assert.equal(await page.locator('#task-history button').count(), 0);
       assert.equal(await page.getByLabel('Task ID').inputValue(), '');
       assert.equal(await page.getByLabel('Verified version').inputValue(), '');
       await page.getByLabel('Task ID').fill('a');
