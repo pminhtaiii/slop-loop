@@ -1,4 +1,5 @@
 /** Conversational UC-03 repair & UC-05 approval HTTP/SSE route handler for Studio. */
+import { toolEvent } from './repair-tools.ts';
 import { admitOperation, projectRepair } from './workspace-ui-repair-projection.ts';
 import { requestTargets, type StructuredSlot } from './studio-targets.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -62,9 +63,14 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
       const body = JSON.stringify(b ?? {});
       const r =
         execution && (!ctx.fetch || ctx.fetch === globalThis.fetch)
-          ? await executeRepair(new URL(o + p), headers, body, signal, (hint, operation) => {
+          ? await executeRepair(new URL(o + p), headers, body, signal, (hint, operation, tool) => {
               const id = idOf(hint);
               if (!id || !aid) return;
+              if (tool !== undefined) {
+                const fields = toolEvent(tool);
+                if (fields && id === executionId && operation === undefined) emit(aid, 'progress', 'tool', 'Repository activity', id, undefined, fields);
+                return;
+              }
               if (operation !== undefined) {
                 if (id !== executionId) return;
                 const event = admitOperation(operations, operation, p !== '/api/experiments');

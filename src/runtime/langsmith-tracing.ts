@@ -1,3 +1,4 @@
+import { observeInvocation } from './repair-tools.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { TASK_NODES, type TaskNode } from '../contracts/foundation/uc03.ts';
@@ -51,7 +52,8 @@ export async function traceAgentStep<Result>(name: TaskNode, operation: () => Pr
 }
 
 /** Wrap one dispatch, not admission or replay. Outside its active step the operation runs untraced. */
-export async function traceAgentCall<Result>(name: Call, operation: () => Promise<Result>): Promise<Result> {
+export async function traceAgentCall<Result>(name: Call, execute: () => Promise<Result>, role: 'runtime' | 'coder' = 'runtime'): Promise<Result> {
+  const operation = () => observeInvocation(name, execute, role);
   const step = steps.getStore();
   const attempt = attempts.getStore();
   if (!attempt?.active || !step?.active || step.attempt !== attempt || !CALLS.includes(name)) return operation();

@@ -11,7 +11,7 @@ export function executeRepair(
   headers: Record<string, string>,
   body: string,
   signal: AbortSignal,
-  admitted: (id: unknown, operation: unknown) => void,
+  admitted: (id: unknown, operation: unknown, tool?: unknown) => void,
 ): Promise<{ status: number; text: () => Promise<string> }> {
   return new Promise<{ status: number; text: () => Promise<string> }>((resolve, reject) => {
     const request = url.protocol === 'https:' ? httpsRequest : httpRequest;
@@ -31,7 +31,7 @@ export function executeRepair(
     });
     req.on('information', info => {
       const id = info.headers['x-experiment-id'];
-      if (info.statusCode === 103 && id) admitted(id, info.headers['x-repair-operation']);
+      if (info.statusCode === 103 && id) admitted(id, info.headers['x-repair-operation'], info.headers['x-repair-tool']);
     });
     req.on('error', reject);
     req.end(body);

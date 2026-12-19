@@ -33,6 +33,10 @@ export const CONVERSATION_STREAM = String.raw`
     }
     if (ev.sequence <= rec.lastSeq) return "duplicate";
     if (ev.sequence !== rec.lastSeq + 1) return "gap";
+    if (state.workflow === "repair" && ev.stage === "tool" && !recordTool(rec,ev)) {
+      rec.lastSeq = ev.sequence;
+      return "duplicate";
+    }
     rec.events.push(ev);
     rec.observedAt = Date.now();
     rec.reconnecting = false;
