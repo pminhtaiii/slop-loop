@@ -1,9 +1,8 @@
 /**
- * DeepSeek messages and Groq chat transport (runtime-evaluation/1, T003; operator pinning T049).
+ * DeepSeek messages and Groq/Gemini chat transport (runtime-evaluation/1, T003; operator pinning T049).
  *
  * Host-only, nonstreaming, JSON text over native fetch.
  * Admission is conservative and precedes dispatch; every post-dispatch failure is uncertain.
- * Owned path: src/foundation/deepseek-transport.ts
  */
 
 import type { ModelProposal, ProviderRequest, ProviderUsage, ValidationError } from '../contracts/foundation/uc03.ts';
@@ -12,6 +11,7 @@ import type { ExecuteTransportOptions, HostModelTransport, HostModelTransportPay
 import { admitReviewProfile, type DeepSeekReviewPrompt } from './deepseek-review-profile.ts';
 import { admit, ANTHROPIC_VERSION, DEFAULT_ENDPOINT, isNonNegativeInteger, microUsd, pinnedEndpointUrl, validationError, type Admission, type DeepSeekPricing } from './deepseek-transport-request.ts';
 import { GROQ_ENDPOINT, groqAnswer, strictGroqCoder } from './groq.ts';
+import { GEMINI_ENDPOINT } from './gemini.ts';
 import type { RunUsageLimiter } from './run-usage-limit.ts';
 
 export type { DeepSeekReviewPrompt } from './deepseek-review-profile.ts';
@@ -22,7 +22,7 @@ export type DeepSeekModelIdentity = Readonly<{ requested: string; returned: stri
 
 export interface DeepSeekTransport extends HostModelTransport {
   execute(payload: HostModelTransportPayload, options?: ExecuteTransportOptions): Promise<DeepSeekTransportResult>;
-  /** Requested and provider-returned identity of the last validated response. */
+  /** Last validated requested/returned identity. */
   readonly lastModelIdentity: DeepSeekModelIdentity | undefined;
   /** Identity is keyed by the actual task/run/request that crossed this transport. */
   identityForRequest(taskId: string, runId: string, providerRequestId: string): DeepSeekModelIdentity | undefined;
@@ -32,7 +32,7 @@ export interface DeepSeekTransport extends HostModelTransport {
 }
 
 export interface DeepSeekTransportOptions {
-  /** Operator-pinned `<base>/messages` URL or exact Groq chat endpoint; the public DeepSeek endpoint when omitted. */
+  /** Operator-pinned `<base>/messages` URL or exact Groq/Gemini chat endpoint; public DeepSeek when omitted. */
   readonly endpoint?: string | undefined;
   /** Explicit acknowledgement that a plain-`http` endpoint was chosen by the operator. */
   readonly allowInsecureHttp?: boolean | undefined;
@@ -70,8 +70,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /**
- * The one shared rule both pinning sites use. The normalized `href` is frozen here at
- * construction and compared exactly before every call, so no later input can re-target a call.
+ * Freeze normalized `href` at construction and compare it exactly before every call.
  */
 function pinEndpoint(endpoint: string | undefined, allowInsecureHttp: boolean): string {
   if (endpoint === undefined) return DEFAULT_ENDPOINT;
@@ -80,8 +79,8 @@ function pinEndpoint(endpoint: string | undefined, allowInsecureHttp: boolean): 
   if (url === undefined) {
     throw new Error(
       allowInsecureHttp
-        ? 'INVALID_ENDPOINT: use the exact pinned Groq chat URL or an absolute http(s) URL with no credentials, query or fragment and a path ending in /messages'
-        : 'INVALID_ENDPOINT: use the exact pinned Groq chat URL or an absolute https URL with no credentials, query or fragment and a path ending in /messages, or http with allowInsecureHttp',
+        ? 'INVALID_ENDPOINT: use an exact pinned Groq/Gemini chat URL or an absolute http(s) URL with no credentials, query or fragment and a path ending in /messages'
+        : 'INVALID_ENDPOINT: use an exact pinned Groq/Gemini chat URL or an absolute https URL with no credentials, query or fragment and a path ending in /messages, or http with allowInsecureHttp',
     );
   }
   return url.href;
@@ -99,16 +98,30 @@ function assertPricing(pricing: DeepSeekPricing): DeepSeekPricing {
   return Object.freeze({ ...pricing });
 }
 
-function parseUsage(raw: unknown, pricing: DeepSeekPricing, groq: boolean): { readonly ok: true; readonly usage: ProviderUsage } | { readonly ok: false; readonly error: ValidationError } {
+function parseUsage(
+  raw: unknown,
+  pricing: DeepSeekPricing,
+  chat: boolean,
+  gemini: boolean,
+): { readonly ok: true; readonly usage: ProviderUsage } | { readonly ok: false; readonly error: ValidationError } {
   if (!isRecord(raw)) return { ok: false, error: validationError('usage', 'INVALID_USAGE', 'Provider usage must be an object') };
-  const inputTokens = raw[groq ? 'prompt_tokens' : 'input_tokens'];
-  const outputTokens = raw[groq ? 'completion_tokens' : 'output_tokens'];
-  const cacheTokens = groq ? 0 : (raw['cache_read_input_tokens'] ?? 0);
-  if (!isNonNegativeInteger(inputTokens) || !isNonNegativeInteger(outputTokens) || !isNonNegativeInteger(cacheTokens)) {
+  const inputTokens = raw[chat ? 'prompt_tokens' : 'input_tokens'];
+  const completionTokens = raw[chat ? 'completion_tokens' : 'output_tokens'];
+  const cacheTokens = chat ? 0 : (raw['cache_read_input_tokens'] ?? 0);
+  if (!isNonNegativeInteger(inputTokens) || !isNonNegativeInteger(completionTokens) || !isNonNegativeInteger(cacheTokens)) {
     return { ok: false, error: validationError('usage', 'INVALID_USAGE', 'Provider usage token counts must be non-negative integers') };
   }
+  let outputTokens = completionTokens;
+  if (gemini) {
+    const total = raw['total_tokens'];
+    if (!isNonNegativeInteger(total) || total < inputTokens + outputTokens) {
+      return { ok: false, error: validationError('usage', 'INVALID_USAGE', 'Gemini requires a valid total covering prompt, output and thinking tokens') };
+    }
+    // Gemini may exclude thinking from completion_tokens; total includes it. Charge it exactly once.
+    outputTokens = total - inputTokens;
+  }
   const billableTokens = inputTokens + outputTokens + cacheTokens;
-  if (groq && raw['total_tokens'] !== undefined && raw['total_tokens'] !== billableTokens) {
+  if (chat && !gemini && raw['total_tokens'] !== undefined && raw['total_tokens'] !== billableTokens) {
     return { ok: false, error: validationError('usage', 'INVALID_USAGE', 'Reported total disagrees with prompt and completion counts') };
   }
   const costUsd = microUsd(pricing, inputTokens, outputTokens, cacheTokens) / 1_000_000;
@@ -124,16 +137,16 @@ function invalidContent(path: string, code: string, message: string, observedUsa
 }
 
 /** One text block carrying one JSON object; tool calls, extra blocks and reasoning blocks refuse. */
-function parseMessage(raw: unknown, pricing: DeepSeekPricing, request: ProviderRequest, groq: boolean, maxOutputBytes?: number): ParsedMessage {
+function parseMessage(raw: unknown, pricing: DeepSeekPricing, request: ProviderRequest, groq: boolean, gemini: boolean, maxOutputBytes?: number): ParsedMessage {
   if (!isRecord(raw)) return invalidContent('message', 'INVALID_TYPE', 'Provider response must be a JSON object');
-  const usage = parseUsage(raw['usage'], pricing, groq);
+  const usage = parseUsage(raw['usage'], pricing, groq || gemini, gemini);
   const observedUsage = usage.ok ? usage.usage : undefined;
   if (!usage.ok) return invalidContent('usage', usage.error.code, usage.error.message);
   if (raw['type'] !== undefined && raw['type'] !== 'message') return invalidContent('type', 'UNEXPECTED_CONTENT', 'Provider response is not a message', observedUsage);
   const model = raw['model'];
   if (typeof model !== 'string' || !model.trim()) return invalidContent('model', 'MISSING_MODEL', 'Provider response must identify the returned model', observedUsage);
   let text: string;
-  if (groq) {
+  if (groq || gemini) {
     const answer = groqAnswer(raw['choices']);
     if (answer === undefined) return invalidContent('choices', 'UNEXPECTED_CONTENT', 'Expected one completed assistant answer without tools', observedUsage);
     text = answer;
@@ -196,6 +209,7 @@ async function boundedBody(response: Response, limit: number, timeoutMs: number)
 export function createDeepSeekTransport(options: DeepSeekTransportOptions): DeepSeekTransport {
   const endpoint = pinEndpoint(options.endpoint, options.allowInsecureHttp === true);
   const groq = endpoint === GROQ_ENDPOINT;
+  const gemini = endpoint === GEMINI_ENDPOINT;
   if (!isHostCredential(options.apiKey)) throw new Error('INVALID_CREDENTIAL: host API key must be a printable host-only token');
   const pricing = assertPricing(options.pricing);
   const reviewPrompt = admitReviewProfile(options.reviewPrompt);
@@ -229,14 +243,14 @@ export function createDeepSeekTransport(options: DeepSeekTransportOptions): Deep
       if (admission.target !== endpoint) return { outcome: 'denied', reason: 'ENDPOINT_DRIFT: the call target no longer matches the pinned endpoint' };
 
       const call = {
-        // Counters are keyed by the request's own ids, never by the state envelope.
+        // Key counters by request IDs.
         taskId: admission.request.taskId,
         runId: admission.request.runId,
         callId: admission.request.providerRequestId,
         maxInputTokens: admission.request.maxInputTokens,
         maxOutputTokens: admission.request.maxOutputTokens,
       };
-      // The runaway stop runs after admission and before dispatch; a refused call makes no fetch.
+      // Refuse runaway calls before fetch.
       if (runLimiter !== undefined && !runLimiter.admit(call)) {
         return { outcome: 'denied', reason: 'RUN_USAGE_LIMIT_REACHED: this run reached its call or token ceiling before dispatch' };
       }
@@ -247,7 +261,7 @@ export function createDeepSeekTransport(options: DeepSeekTransportOptions): Deep
           method: 'POST',
           headers: {
             'content-type': 'application/json',
-            ...(groq ? { authorization: `Bearer ${options.apiKey}` } : { 'anthropic-version': ANTHROPIC_VERSION, 'x-api-key': options.apiKey }),
+            ...(groq || gemini ? { authorization: `Bearer ${options.apiKey}` } : { 'anthropic-version': ANTHROPIC_VERSION, 'x-api-key': options.apiKey }),
           },
           body: admission.body,
           redirect: 'manual',
@@ -310,7 +324,7 @@ export function createDeepSeekTransport(options: DeepSeekTransportOptions): Deep
         runLimiter?.settle(call);
         return { outcome: 'invalid', errors: [validationError('body', 'MALFORMED_JSON', 'Provider response body is not JSON')] };
       }
-      const parsed = parseMessage(body, pricing, admission.request, groq, admission.request.role === 'reviewer' ? reviewPrompt?.maxOutputBytes : undefined);
+      const parsed = parseMessage(body, pricing, admission.request, groq, gemini, admission.request.role === 'reviewer' ? reviewPrompt?.maxOutputBytes : undefined);
       // Only parsed usage from a validated 2xx replaces the provisional charge; anything else keeps it.
       runLimiter?.settle(call, parsed.ok ? parsed.usage : parsed.observedUsage);
       if (!parsed.ok) {

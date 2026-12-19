@@ -3,7 +3,7 @@
  *
  * `loadRealTierProfile(env)` reads the file named by `UC03_REAL_TIER_PROFILE`, validates it against the
  * real-tier contract §(d), resolves exactly one endpoint (profile, `ANTHROPIC_BASE_URL`, or the pinned
- * default) and one model (profile or `ANTHROPIC_MODEL`), or the pinned Groq endpoint with a profile model and `GROQ_API_KEY`.
+ * default) and one model (profile or `ANTHROPIC_MODEL`). Exact Groq/Gemini pins use a profile model and their own key.
  * It never reads the process environment itself or touches the network.
  *
  * Privacy: the profile lives outside every checkout, and the returned value serializes to `endpointDigest`
@@ -16,6 +16,7 @@
  */
 import { isHostCredential } from '../foundation/deepseek-transport.ts';
 import { GROQ_ENDPOINT } from '../foundation/groq.ts';
+import { GEMINI_ENDPOINT } from '../foundation/gemini.ts';
 import { createHmac } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -137,7 +138,7 @@ function absoluteHttpUrl(raw: string): URL | undefined {
 
 function endpointOf(raw: string, allowInsecureHttp: boolean | undefined, model: string, digestKey: string | undefined): ResolvedEndpoint {
   const url = absoluteHttpUrl(raw);
-  if (url === undefined || (raw !== GROQ_ENDPOINT && !url.pathname.endsWith('/messages'))) deny('endpoint-invalid', '$');
+  if (url === undefined || (raw !== GROQ_ENDPOINT && raw !== GEMINI_ENDPOINT && !url.pathname.endsWith('/messages'))) deny('endpoint-invalid', '$');
   const scheme = url.protocol === 'https:' ? 'https' : 'http';
   const acknowledged = scheme === 'http' && allowInsecureHttp === true;
   if (scheme === 'http' && !acknowledged) deny('insecure-endpoint-unacknowledged', '$');
@@ -224,10 +225,11 @@ function checkProfile(raw: unknown, root: string, env: RealTierEnvironment): Rea
 
   const profileEndpoint = provider.endpoint === undefined ? undefined : text(provider.endpoint, '$.provider.endpoint', 2048);
   const groq = profileEndpoint === GROQ_ENDPOINT;
-  const credential = groq ? env.GROQ_API_KEY : env.ANTHROPIC_API_KEY;
+  const gemini = profileEndpoint === GEMINI_ENDPOINT;
+  const credential = gemini ? (env.GEMINI_API_KEY?.trim() ? env.GEMINI_API_KEY : env.GOOGLE_API_KEY) : groq ? env.GROQ_API_KEY : env.ANTHROPIC_API_KEY;
   if (!credential?.trim()) deny('credential-missing', '$');
   if (!isHostCredential(credential)) deny('credential-invalid', '$');
-  const baseEndpoint = groq ? undefined : defined(env, 'ANTHROPIC_BASE_URL');
+  const baseEndpoint = groq || gemini ? undefined : defined(env, 'ANTHROPIC_BASE_URL');
   const environmentEndpoint = baseEndpoint === undefined ? undefined : endpointFromBase(baseEndpoint);
   if (profileEndpoint !== undefined && environmentEndpoint !== undefined && normalizeUrl(profileEndpoint) !== normalizeUrl(environmentEndpoint)) {
     deny('endpoint-ambiguous', '$.provider.endpoint');
@@ -235,7 +237,7 @@ function checkProfile(raw: unknown, root: string, env: RealTierEnvironment): Rea
 
   const profileModel = provider.model;
   if (profileModel !== undefined && !isModelId(profileModel)) deny('model-invalid', '$.provider.model');
-  const environmentModel = groq ? undefined : defined(env, 'ANTHROPIC_MODEL');
+  const environmentModel = groq || gemini ? undefined : defined(env, 'ANTHROPIC_MODEL');
   if (profileModel !== undefined && environmentModel !== undefined && profileModel !== environmentModel) deny('model-ambiguous', '$.provider.model');
   const model = profileModel ?? environmentModel;
   if (model === undefined) deny('model-missing', '$.provider.model');
