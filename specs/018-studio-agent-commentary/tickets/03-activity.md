@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** in-progress
 
 - [ ] Correlate admitted tool starts and finishes by run and invocation. A proposed or refused operation adds no executed call. Publish only safe role, operation, time and state summaries. Keep raw arguments, outputs and credentials private. Legacy hints never invent tool calls or start times.
 - [ ] Show one collapsed row with the latest active call and distinct count. Expand by click, Enter or Space. At 1280px and 390px inspect a long newest-first scrollable list across handoffs without horizontal overflow. Preserve focus and expansion on updates. Collapse without losing history and reopen after completion.
