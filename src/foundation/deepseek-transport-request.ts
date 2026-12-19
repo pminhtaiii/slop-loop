@@ -45,6 +45,9 @@ const SYSTEM_PROMPT =
 
 const PATCH_FORMAT_GUIDANCE =
   '\nFor this patch turn, propose-patch has exactly these fields: kind, proposalId, diff, targetPaths, approvedPlanRef; omit evidenceRefs from propose-patch. ' +
+  'If a target file is absent from untrustedEvidence, reply with inspect using read_file and that path before proposing a patch, even if task.evidenceRefs is nonempty. ' +
+  'A baseline reference, approved plan or traceback is not a source-file read. ' +
+  'Copy context and removed lines exactly from the current file, including indentation and blank lines; do not copy traceback markers, display line numbers or the format example into the patch. ' +
   'Use numeric hunk coordinates where oldCount equals the exact count of " " and "-" lines and newCount equals the exact count of " " and "+" lines (never count a trailing empty line); prefix each context line with a space. ' +
   'The example is format only, not the requested change.\n' +
   'Unified diff example (format only):\n--- a/src/example.py\n+++ b/src/example.py\n@@ -1,2 +1,2 @@\n def value():\n-    return 1\n+    return 2\nEnd example.';

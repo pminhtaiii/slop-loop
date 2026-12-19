@@ -62,6 +62,22 @@ function requestBody(init: RequestInit): Record<string, unknown> {
   return JSON.parse(String(init.body)) as Record<string, unknown>;
 }
 
+test('patch turns require a current source read even when the approved plan has baseline evidence', async () => {
+  const { fetchImpl, calls } = fakeFetch(() => messageResponse());
+  const payload = buildTransportPayload(
+    createFixtureTaskState({ evidenceRefs: ['uc04-baseline://baseline'] }),
+    [],
+    request({ purpose: 'propose-patch', maxInputTokens: 6500, maxBillableTokens: 8500 }),
+  );
+  await transport(fetchImpl).execute(payload);
+  const call = calls[0];
+  assert.ok(call);
+  const instruction = String(requestBody(call.init)['system']);
+  assert.match(instruction, /If a target file is absent from untrustedEvidence, reply with inspect using read_file/u);
+  assert.match(instruction, /A baseline reference, approved plan or traceback is not a source-file read/u);
+  assert.match(instruction, /Copy context and removed lines exactly from the current file, including indentation and blank lines/u);
+});
+
 test('coder can proceed from observed evidence instead of being told to inspect an empty context again', async () => {
   const { fetchImpl, calls } = fakeFetch(() => messageResponse());
   const payload = payloadFor();
