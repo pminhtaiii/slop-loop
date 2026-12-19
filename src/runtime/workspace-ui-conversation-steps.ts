@@ -1,18 +1,15 @@
+import { toolLabels } from './repair-tools.ts';
 /** Browser-side display of admitted repair activity. Timing is local to this view. */
 export const CONVERSATION_STEPS = String.raw`
-  var toolLabels = {
-    "read-file":"Reading file","list-dir":"Listing directory","search-code":"Searching code",
-    "run-command":"Running command","run-check":"Running check","inspect-diff":"Inspecting diff","apply-patch":"Applying patch"
-  };
-
+  var toolLabels = ${JSON.stringify(toolLabels)};
   function recordTool(rec, event) {
     var d = event.details;
-    if (!d || !Object.hasOwn(toolLabels,d.operation) || !Number.isSafeInteger(d.invocation) || d.invocation < 1 ||
+    if (!d || !["runtime","coder"].includes(d.role) || !Object.hasOwn(toolLabels,d.operation) || !Number.isSafeInteger(d.invocation) || d.invocation < 1 ||
         !["start","end","error"].includes(d.phase) || !d.experimentId ||
         (state.repair.experimentId && state.repair.experimentId !== d.experimentId)) return false;
     if (!rec.tools) rec.tools = new Map();
     var call = rec.tools.get(d.invocation);
-    if (call && (call.phase !== "start" || d.phase === "start" || d.operation !== call.operation)) return false;
+    if (call && (call.phase !== "start" || d.phase === "start" || d.operation !== call.operation || d.role !== call.role.toLowerCase())) return false;
     rec.tools.set(d.invocation,{experiment:d.experimentId, operation:d.operation,phase:d.phase,role:d.role==="coder"?"Coder":"Runtime",
       since: d.phase==="start" && Number.isSafeInteger(d.at) && d.at>0 ? d.at : null});
     return true;
@@ -21,14 +18,16 @@ export const CONVERSATION_STEPS = String.raw`
   function renderTools(group,rec,id,timing) {
     var repair = state.repair;
     if (repair.activityIds?.at(-1)!==id) return false;
-    var calls=[];
+    var calls=[],partial=false;
     repair.activityIds.forEach(function(aid){
       var history=state.activities[aid];
+      var truncated=history?.events.some(function(event){return event.stage==="tool_partial";});
+      if(truncated)partial=true;
       history?.tools?.forEach(function(call){
-        if(call.experiment===repair.experimentId) calls.push({call:call,live:timing && aid===id && call.phase==="start"});
+        if(call.experiment===repair.experimentId) calls.push({call:call,live:!truncated && timing && aid===id && call.phase==="start"});
       });
     });
-    if(!calls.length)return false;
+    if(!calls.length && !partial)return false;
     calls.reverse();
     var running=calls.filter(function(entry){return entry.live;});
     var current=running[0]?.call;
@@ -60,7 +59,7 @@ export const CONVERSATION_STEPS = String.raw`
         if(running.length>1)label+=" + "+(running.length-1)+" other active";
         if(current.since!==null)label+=" · "+Math.max(0,Math.floor((Date.now()-current.since)/1000))+"s";
       }else if(timing)label=waitText(rec.observedAt,Date.now());
-      details.firstElementChild.textContent=label+" · "+calls.length+(calls.length===1?" call":" calls");
+      details.firstElementChild.textContent=label+" · "+calls.length+(calls.length===1?" call":" calls")+(partial?" � Partial history":"");
       if(timing)stepTimer=setTimeout(tick,1000);
     }
     tick();

@@ -321,6 +321,17 @@ export function createWorkspaceActivityRegistry(options: WorkspaceActivityRegist
     emit(activityId: string, event: ActivityEventInput): ActivityEventPayload | null {
       const entry = ops.get(activityId);
       if (!entry || entry.finishedAtMs !== null) return null;
+      // Keep room for owner progress after noisy tools and always reserve the final repair disposition.
+      if (entry.workflow === 'repair' && !TERMINAL_KINDS.has(event.kind)) {
+        const count = entry.events.length;
+        if (count >= ACTIVITY_MAX_EVENTS_PER_OP - 1) return null;
+        const toolBudgetSpent = count >= ACTIVITY_MAX_EVENTS_PER_OP - 32 && event.stage === 'tool';
+        const lastProgress = count === ACTIVITY_MAX_EVENTS_PER_OP - 2 && entry.events.some(frame => frame.stage === 'tool');
+        if (toolBudgetSpent || (lastProgress && !entry.events.some(frame => frame.stage === 'tool_partial'))) {
+          if (entry.events.some(frame => frame.stage === 'tool_partial')) return null;
+          event = { kind: 'progress', stage: 'tool_partial', summary: 'Partial tool history' };
+        }
+      }
       if (entry.events.length >= ACTIVITY_MAX_EVENTS_PER_OP) {
         if (TERMINAL_KINDS.has(event.kind)) {
           entry.finishedAtMs = now();

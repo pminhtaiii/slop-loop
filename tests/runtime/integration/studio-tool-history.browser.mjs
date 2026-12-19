@@ -74,6 +74,11 @@ try {
       assert.ok(await row.evaluate(el => document.activeElement === el && el.parentElement.open));
       assert.match(await list.locator('li').first().innerText(), /Coder.*Reading file/);
       await page.evaluate(() => {
+        window.emit('tool', { invocation: 22, operation: 'read-file', phase: 'end', role: 'runtime' });
+        window.emit('tool', { invocation: 99, operation: 'read-file', phase: 'start', role: 'unknown' });
+      });
+      assert.match(await row.innerText(), /Reading file.*1 other.*22 calls/);
+      await page.evaluate(() => {
         window.tool(22, 'read-file', 'end');
         window.tool(22, 'read-file', 'end');
         window.tool(22, 'read-file', 'start');
@@ -98,9 +103,25 @@ try {
       assert.match(await row.innerText(), /Waiting.*16s/);
       await page.evaluate(() => window.tool(23, 'run-command', 'start', null));
       assert.doesNotMatch(await row.innerText(), /\d+s\b/);
+      options.mode = 'approved';
+      await page.evaluate(() => window.emit('approval_pending', {}, 'waiting'));
+      const resume = page.getByRole('button', { name: 'Resume task' });
+      await resume.waitFor();
+      await advance(5000);
+      assert.doesNotMatch(await row.innerText(), /\d+s\b|Waiting|Running command/);
+      await resume.press('Enter');
+      await page.waitForFunction(() => window.reads.length > 1, null, { polling: 100 });
+      await page.evaluate(() => {
+        window.sendStep(1, 'resumed', 'Resume', 'started');
+        window.tool(1, 'read-file', 'start');
+      });
+      assert.match(await row.innerText(), /Reading file.*24 calls/);
+      await page.evaluate(() => window.emit('tool_partial'));
+      assert.match(await row.innerText(), /partial/i);
+      assert.doesNotMatch(await row.innerText(), /Reading file/);
       await page.evaluate(() => window.emit('deliver', {}, 'completed'));
       await row.click();
-      assert.equal(await list.locator('li').count(), 23);
+      assert.equal(await list.locator('li').count(), 24);
       assert.ok(await list.isVisible());
       assert.doesNotMatch(await row.innerText(), /\d+s\b|Waiting|Running command/);
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));

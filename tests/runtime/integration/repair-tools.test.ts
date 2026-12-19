@@ -65,3 +65,23 @@ test('refused stop proposal produces no patch or fabricated tool event', async (
     false,
   );
 });
+import { createWorkspaceActivityRegistry } from '../../../src/runtime/workspace-ui-activity.ts';
+
+test('tool pressure preserves the repair terminal and reports partial history once', () => {
+  for (const kind of ['waiting', 'completed', 'failed'] as const) {
+    const registry = createWorkspaceActivityRegistry();
+    const run = registry.allocate({ workflow: 'repair', ownerScope: 'owner', bindingKey: 'repair' });
+    assert.ok(run.ok);
+    let partial = 0;
+    for (let i = 0; i < 400; i++) {
+      const event = registry.emit(run.activityId, { kind: 'progress', stage: 'tool', summary: 'Call', optionalFields: { invocation: i + 1, phase: 'start' } });
+      if (event?.stage === 'tool_partial') partial++;
+    }
+    assert.equal(partial, 1);
+    assert.ok(registry.emit(run.activityId, { kind: 'progress', stage: 'verification_1_pass', summary: 'Checked' }));
+    for (let i = 0; i < 40; i++) registry.emit(run.activityId, { kind: 'progress', stage: 'progress', summary: 'Update' });
+    const terminal = registry.emit(run.activityId, { kind, stage: 'final', summary: 'Final' });
+    assert.equal(terminal?.kind, kind);
+    assert.equal(terminal?.sequence, 256);
+  }
+});
