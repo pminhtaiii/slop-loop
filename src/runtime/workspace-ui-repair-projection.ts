@@ -1,4 +1,6 @@
-/** Project confirmed owner milestones once per activity, including the diff summary. */
+/** Project confirmed owner milestones once per activity, including the diff summary and safe commentary. */
+import { bindCommentaryUpdate, isSpecialistRole, validateCommentaryField, type CommentaryTrigger, type SpecialistRole } from './specialist-commentary.ts';
+import { emitCommentaryActivity } from './repair-commentary.ts';
 import type { WorkspaceActivityRegistry } from './workspace-ui-activity.ts';
 import { isObj } from './workspace-ui-repair-request.ts';
 
@@ -14,10 +16,127 @@ const STAGES: Readonly<Record<string, string>> = {
   task_completed: 'deliver',
 };
 
+export interface RepairProjectionCursor {
+  idx: number;
+  baseline: boolean;
+  diff: boolean;
+  patches: number;
+  announced?: Set<string>;
+}
+
+const VALID_TRIGGERS = new Set<CommentaryTrigger>([
+  'introduction',
+  'assignment_start',
+  'handoff',
+  'unexpected_failure',
+  'verification_failed',
+  'revision_requested',
+  'tool_phase',
+  'approval_hold',
+  'interrupted',
+  'terminal',
+]);
+
+// Bounded per-registry, per-experiment deduplication across repairStartAsync -> repairContinueAsync -> repairAnswerAsync.
+const seenByRegistry = new WeakMap<WorkspaceActivityRegistry, Map<string, Set<string>>>();
+const MAX_SEEN_EXPERIMENTS = 128;
+
+export function commentarySeenSet(activity: WorkspaceActivityRegistry, experimentKey: string): Set<string> {
+  let map = seenByRegistry.get(activity);
+  if (!map) {
+    map = new Map<string, Set<string>>();
+    seenByRegistry.set(activity, map);
+  }
+  let set = map.get(experimentKey);
+  if (set) return set;
+  if (map.size >= MAX_SEEN_EXPERIMENTS) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  set = new Set<string>();
+  map.set(experimentKey, set);
+  return set;
+}
+
+function projectHostCommentary(activity: WorkspaceActivityRegistry, aid: string, exp: Obj, eid: string, seen: Set<string>): void {
+  const rawList = exp['commentary'];
+  if (!Array.isArray(rawList) || rawList.length === 0) return;
+  const runId = typeof exp['runId'] === 'string' && exp['runId'] ? exp['runId'] : eid;
+  const allowedRefs = new Set<string>();
+  const rep = isObj(exp['workflowReport']) ? exp['workflowReport'] : undefined;
+  const diff = rep && isObj(rep['diff']) ? rep['diff'] : undefined;
+  if (diff && Array.isArray(diff['changedFiles'])) {
+    for (const p of diff['changedFiles']) if (typeof p === 'string' && p) allowedRefs.add(p);
+  }
+  if (Array.isArray(exp['evidenceRefs'])) {
+    for (const r of exp['evidenceRefs']) if (typeof r === 'string' && r) allowedRefs.add(r);
+  }
+  for (let i = 0; i < rawList.length; i += 1) {
+    const item = rawList[i];
+    if (!isObj(item)) continue;
+    const role: SpecialistRole | undefined = isSpecialistRole(item['role']) ? item['role'] : undefined;
+    if (!role || role === 'runtime' || role === 'assistant') continue;
+    const checked = validateCommentaryField({
+      text: item['text'],
+      purpose: item['purpose'],
+      ...(item['evidenceRefs'] !== undefined ? { evidenceRefs: item['evidenceRefs'] } : {}),
+    });
+    if (!checked.ok) continue;
+    const transition =
+      typeof item['transition'] === 'string' && VALID_TRIGGERS.has(item['transition'] as CommentaryTrigger)
+        ? (item['transition'] as CommentaryTrigger)
+        : 'observation' === checked.value.purpose
+          ? 'tool_phase'
+          : 'assignment_start';
+    const turn = typeof item['turn'] === 'number' && Number.isSafeInteger(item['turn']) && item['turn'] >= 0 ? item['turn'] : i + 1;
+    const eventId = typeof item['eventId'] === 'string' && item['eventId'] ? item['eventId'] : `${runId}:c:${i + 1}`;
+    const bound = bindCommentaryUpdate({
+      eventId,
+      runId,
+      role,
+      turn,
+      transition,
+      parsed: checked.value,
+      allowedEvidenceRefs: allowedRefs,
+      required: false,
+      confirmedOutcome: false,
+      alreadyAnnounced: seen,
+    });
+    if (bound) {
+      seen.add(bound.eventId);
+      emitCommentaryActivity(activity, aid, eid, bound);
+    }
+  }
+}
+
+function milestoneTransition(kind: string, outcome: string): { role: SpecialistRole; transition: CommentaryTrigger; confirmed: boolean; text: string } | undefined {
+  if (kind === 'investigation_completed') {
+    return { role: 'investigator', transition: 'assignment_start', confirmed: true, text: 'Investigation finished; recorded baseline evidence.' };
+  }
+  if (kind === 'plan_proposed') {
+    return { role: 'coder', transition: 'handoff', confirmed: true, text: 'Handed off to Coder with a proposed fix plan.' };
+  }
+  if (kind === 'verification_completed' && outcome === 'failure') {
+    return { role: 'runtime', transition: 'verification_failed', confirmed: true, text: 'Verification check failed; awaiting next step.' };
+  }
+  if (kind === 'review_completed' && outcome === 'failure') {
+    return { role: 'runtime', transition: 'revision_requested', confirmed: true, text: 'Review requested revisions before completion.' };
+  }
+  if (kind === 'replan_triggered') {
+    return { role: 'coder', transition: 'handoff', confirmed: true, text: 'Revision requested; returning to Coder.' };
+  }
+  if (kind === 'task_failed') {
+    return { role: 'runtime', transition: 'unexpected_failure', confirmed: true, text: 'Unexpected failure recorded by the repair host.' };
+  }
+  return undefined;
+}
+
 /** Advance the activity cursor across successive owner snapshots, skipping already streamed patches. */
-export function projectRepair(activity: WorkspaceActivityRegistry, aid: string, exp: Obj, tr: { idx: number; baseline: boolean; diff: boolean; patches: number }): void {
+export function projectRepair(activity: WorkspaceActivityRegistry, aid: string, exp: Obj, tr: RepairProjectionCursor): void {
   const eid = String(exp['id']),
-    ms = Array.isArray(exp['milestones']) ? exp['milestones'] : [];
+    runId = typeof exp['runId'] === 'string' && exp['runId'] ? exp['runId'] : eid,
+    ms = Array.isArray(exp['milestones']) ? exp['milestones'] : [],
+    seen = (tr.announced ??= new Set<string>());
   for (; tr.idx < ms.length; tr.idx += 1) {
     const m = ms[tr.idx];
     if (!isObj(m)) continue;
@@ -30,7 +149,27 @@ export function projectRepair(activity: WorkspaceActivityRegistry, aid: string, 
     }
     if (k === 'task_completed' && out !== 'failure' && exp['status'] === 'completed') continue;
     activity.emit(aid, { kind: 'progress', stage: st, summary: 'Milestone recorded.', optionalFields: { experimentId: eid, outcome: out === 'success' || out === 'failure' ? out : 'info' } });
+    const notice = milestoneTransition(k, out);
+    if (notice) {
+      const eventId = `${runId}:ms:${tr.idx}:${k}`;
+      const bound = bindCommentaryUpdate({
+        eventId,
+        runId,
+        role: notice.role === 'investigator' || notice.role === 'coder' ? 'runtime' : notice.role,
+        turn: tr.idx + 1,
+        transition: notice.transition,
+        required: true,
+        confirmedOutcome: true,
+        fallbackText: notice.text,
+        alreadyAnnounced: seen,
+      });
+      if (bound) {
+        seen.add(bound.eventId);
+        emitCommentaryActivity(activity, aid, eid, bound);
+      }
+    }
   }
+  projectHostCommentary(activity, aid, exp, eid, seen);
   if (!tr.baseline && ['waiting-approval', 'completed', 'implemented-unverified'].includes(String(exp['status']))) {
     tr.baseline = true;
     activity.emit(aid, { kind: 'progress', stage: 'failing_check', summary: 'No individual baseline results were reported.', optionalFields: { experimentId: eid } });
@@ -61,4 +200,57 @@ export function admitOperation(seen: Set<string>, operation: unknown, continuing
   seen.add(operation);
   const outcome = patch || operation.endsWith('_pass') ? 'success' : /_(?:failed|fail|timeout|error)$/u.test(operation) ? 'failure' : 'info';
   return { stage: patch ? 'patch_applied' : operation, outcome };
+}
+
+/** Emit the assistant introduction and first assignment update once on an admitted repair. */
+export function emitRepairStartNotices(activity: WorkspaceActivityRegistry, aid: string, eid?: string): void {
+  const runId = eid ?? aid;
+  const intro = bindCommentaryUpdate({
+    eventId: `${runId}:intro`,
+    runId,
+    role: 'assistant',
+    turn: 0,
+    transition: 'introduction',
+    required: true,
+    confirmedOutcome: true,
+    fallbackText: 'I will coordinate this repair and report confirmed updates here.',
+  });
+  if (intro) emitCommentaryActivity(activity, aid, eid, intro);
+  const assign = bindCommentaryUpdate({
+    eventId: `${runId}:assign:1:investigator`,
+    runId,
+    role: 'runtime',
+    turn: 0,
+    transition: 'assignment_start',
+    required: true,
+    confirmedOutcome: true,
+    fallbackText: 'Assigned to Investigator.',
+  });
+  if (assign) emitCommentaryActivity(activity, aid, eid, assign);
+}
+
+/** Emit the assistant's terminal summary strictly from the validated owner outcome. */
+export function emitRepairOutcomeNotice(activity: WorkspaceActivityRegistry, aid: string, eid: string, status: string): void {
+  const text =
+    status === 'completed'
+      ? 'Confirmed outcome: completed.'
+      : status === 'waiting-approval'
+        ? 'Paused for human approval before continuing.'
+        : status === 'waiting-info'
+          ? 'Waiting for operator clarification.'
+          : status === 'implemented-unverified'
+            ? 'Confirmed outcome: implemented-unverified. Verification is incomplete.'
+            : `Confirmed outcome: ${status}.`;
+  const transition: CommentaryTrigger = status === 'waiting-approval' ? 'approval_hold' : status === 'waiting-info' ? 'interrupted' : 'terminal';
+  const bound = bindCommentaryUpdate({
+    eventId: `${eid}:outcome:${status}`,
+    runId: eid,
+    role: 'assistant',
+    turn: 0,
+    transition,
+    required: true,
+    confirmedOutcome: true,
+    fallbackText: text,
+  });
+  if (bound) emitCommentaryActivity(activity, aid, eid, bound);
 }

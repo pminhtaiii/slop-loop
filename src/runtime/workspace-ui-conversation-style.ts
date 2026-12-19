@@ -33,6 +33,14 @@ button, input, textarea, select { font: inherit; color: inherit; }
 .repair-wait { font-weight: 600; margin-bottom: 6px; }
 .repair-step summary { padding: 6px 0; }
 .repair-step p { margin: 0 0 8px; padding: 10px; border-radius: 8px; background: var(--soft); white-space: pre-wrap; }
+.conv-commentary-feed { display: flex; flex-direction: column; gap: 8px; margin: 6px 0 10px; min-width: 0; }
+.conv-commentary, .conv-confirmed { border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; background: var(--surface); min-width: 0; overflow-wrap: anywhere; }
+.conv-commentary { border-style: dashed; }
+.conv-confirmed { border-left: 3px solid var(--accent); background: var(--soft); }
+.conv-commentary-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12.5px; margin-bottom: 4px; }
+.conv-commentary-text { margin: 0; white-space: pre-wrap; font-size: 14px; }
+.conv-tag { font-size: 11px; padding: 1px 7px; border-radius: 99px; border: 1px solid var(--line); color: var(--muted); background: var(--bg); }
+.conv-tag.confirmed { color: var(--fg); border-color: var(--accent); }
 button, summary { cursor: pointer; }
 button {
   border: 1px solid var(--line); background: var(--bg); border-radius: 9px;

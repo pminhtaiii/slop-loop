@@ -4,6 +4,7 @@ import { sha256Text } from '../uc01/contracts.ts';
 import type { WorkflowEvaluationReport } from '../../eval/uc03/types.ts';
 import type { createLangSmithTracer } from './langsmith-tracing.ts';
 import type { MilestoneView, MilestoneViewOutcome } from './evaluation-milestone-view.ts';
+import type { BoundCommentaryUpdate } from './specialist-commentary.ts';
 
 export type { MilestoneView, MilestoneViewOutcome };
 
@@ -41,6 +42,7 @@ export interface EvaluationGraphResult {
   readonly workflowClarification?: WorkflowClarificationView | null | undefined;
   readonly workflowReport?: WorkflowEvaluationReport | null | undefined;
   readonly milestones?: readonly MilestoneView[] | null | undefined;
+  readonly commentary?: readonly BoundCommentaryUpdate[] | undefined;
 }
 
 export type EvaluationTaskIdentity = NonNullable<EvaluationGraphResult['state']>;
@@ -117,6 +119,7 @@ export interface ExperimentView {
   readonly workflowClarification: WorkflowClarificationView | null;
   readonly workflowReport: WorkflowEvaluationReport | null;
   readonly milestones?: readonly MilestoneView[] | null | undefined;
+  readonly commentary?: readonly BoundCommentaryUpdate[] | undefined;
   readonly answers: readonly AnswerRecord[];
   readonly directions: readonly string[];
   readonly control?: ExperimentControlVersions | null | undefined;
@@ -153,6 +156,7 @@ export interface ExperimentRecord {
   task: EvaluationGraphResult['state'];
   workflowReport: WorkflowEvaluationReport | null;
   milestones: readonly MilestoneView[] | null;
+  commentary?: BoundCommentaryUpdate[] | undefined;
   readonly startedSource: BoundSource;
   status: ServiceStatus;
   version: number;
@@ -248,6 +252,7 @@ export function viewOf(record_: ExperimentRecord): ExperimentView {
     workflowReport: record_.workflowReport,
     ...(record_.traceLink?.url && { traceUrl: record_.traceLink.url }),
     milestones: record_.milestones,
+    ...(record_.commentary?.length ? { commentary: Object.freeze([...record_.commentary]) } : {}),
     answers: Object.freeze([...record_.answers]),
     directions: Object.freeze(record_.directions.map(receipt => receipt.receiptRef)),
   });

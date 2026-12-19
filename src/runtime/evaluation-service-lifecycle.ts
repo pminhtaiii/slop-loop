@@ -101,6 +101,12 @@ export function createEvaluationService(deps: EvaluationServiceDeps): Evaluation
     const report = result.workflowReport;
     experiment.workflowReport = report == null ? null : deepFreeze(structuredClone(report));
     if (experiment.task !== null) experiment.milestones = appendMilestoneViews(experiment.milestones, result.milestones);
+    if (result.commentary?.length) {
+      const existing = experiment.commentary ?? [];
+      const seen = new Set(existing.map(item => item.eventId));
+      const added = result.commentary.filter(item => !seen.has(item.eventId));
+      if (added.length) experiment.commentary = [...existing, ...added];
+    }
     if (TERMINAL.has(experiment.status)) activeId = activeId === experiment.id ? undefined : activeId;
   };
 
