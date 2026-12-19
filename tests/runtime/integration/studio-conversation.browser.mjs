@@ -1,5 +1,6 @@
 /** Run with Playwright and Google Chrome available to Node. Uses only loopback controlled owners. */
 import { createRequire } from 'node:module';
+import { createServer } from 'node:http';
 import assert from 'node:assert/strict';
 import { startWorkspaceUiServer } from '../../../src/cli/workspace-ui.ts';
 const { chromium } = createRequire(import.meta.url)('playwright');
@@ -12,12 +13,54 @@ try {
     let mutations = 0,
       paused = true;
     const token = 'controlled-studio-token';
+    const reports = [],
+      recoveryCalls = [];
+    let issue,
+      reads = 0;
+    const owner = createServer(async (req, res) => {
+      const send = () => res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: true, result: issue }));
+      if (req.url === '/api/uc01/triage/booking' && req.method === 'GET') {
+        reads++;
+        return send();
+      }
+      if (req.method !== 'POST' || !['/api/uc01/triage', '/api/uc01/triage/booking/answers'].includes(req.url)) return res.writeHead(404).end();
+      let raw = '';
+      for await (const chunk of req) raw += chunk;
+      reports.push(JSON.parse(raw));
+      const answering = req.url.endsWith('/answers');
+      const status = answering ? 'assessed' : 'needs-info';
+      const impact = { known: true, summary: 'Checkout blocked', evidenceIds: ['report'] };
+      issue = {
+        triageId: 'booking',
+        version: answering ? 2 : 1,
+        status,
+        citations: [{ id: 'report', kind: 'reporter' }],
+        outcome: {
+          status,
+          assessment: {
+            provenance: 'mock',
+            uncertainties: [],
+            repositoryId: 'workspace',
+            classification: { value: 'defect', assertionIds: ['a1'] },
+            severity: { value: 'P2', functionality: impact, affectedUsers: impact, workaround: impact },
+            destination: { value: 'uc03-repair', assertionIds: ['a1'] },
+            evidenceIds: ['report'],
+            assertions: [{ id: 'a1', text: 'Checkout failed', basis: 'fact', evidenceIds: ['report'] }],
+            questions: answering ? [] : [{ id: 'when', reason: 'Impact', text: 'When does this happen?' }],
+          },
+        },
+      };
+      send();
+    });
+    await new Promise(resolve => owner.listen(0, '127.0.0.1', resolve));
     const server = await startWorkspaceUiServer({
       port: 0,
       standalone: true,
+      targetUrl: 'http://127.0.0.1:' + owner.address().port,
       token,
       studio: {
         recovery: async ({ taskId, action, version }) => {
+          recoveryCalls.push([taskId, action]);
           if (taskId === 'slow') {
             await late.promise;
             return { summary: 'Late task', details: [], version: '2', actions: [] };
@@ -85,7 +128,7 @@ try {
         const request = window.fetch;
         window.fetch = async (...args) => {
           const response = await request(...args);
-          if (!response.headers.get('content-type')?.includes('text/event-stream')) return response;
+          if (!response.url.includes('/api/activity/') || !response.headers.get('content-type')?.includes('text/event-stream')) return response;
           let pending = '';
           const body = response.body
             .pipeThrough(new TextDecoderStream())
@@ -134,6 +177,36 @@ try {
           }),
         );
       const questionLayout = await shellLayout();
+      await button('Triage issue').press('Enter');
+      assert.deepEqual(await shellLayout(), questionLayout);
+      await page.getByLabel('Admitted repository ID').fill('workspace');
+      await page.getByLabel('Issue title').fill('   ');
+      await page.getByLabel('Issue description').fill('Booking unavailable');
+      await button('Assess issue').click();
+      await visible('Repository, title and issue description are required.');
+      assert.equal(await page.getByLabel('Issue description').inputValue(), 'Booking unavailable');
+      assert.equal(reports.length, 0);
+      await page.getByLabel('Issue title').fill('Booking failed');
+      await button('Assess issue').click();
+      await page.getByLabel('Clarification answer').fill('On checkout');
+      await button('Send answer').click();
+      await visible('Assessment recommendation');
+      await visible('Evidence: report');
+      assert.equal(reports.length, 2);
+      assert.equal(reports[1].expectedVersion, 1);
+      assert.equal(reports[1].questionId, 'when');
+      assert.deepEqual(reports[1].answers, ['On checkout']);
+      await assertFits();
+      await page.locator('#rag-new').click();
+      assert.equal(await page.getByLabel('Issue description').inputValue(), '');
+      const beforeReopen = reads;
+      await page
+        .locator('#rag-history')
+        .getByRole('button', { name: /Booking failed/ })
+        .press('Enter');
+      await visible('Assessment recommendation');
+      assert.equal(reads, beforeReopen + 1);
+      assert.equal(reports.length, 2);
       await button('Task recovery').click();
       assert.deepEqual(await shellLayout(), questionLayout);
       await visible('Khôi phục tác vụ');
@@ -167,7 +240,18 @@ try {
       await button('Resume').waitFor();
       assert.equal(mutations, 1);
       assert.equal(paused, true);
+      const stale = await button('Resume').elementHandle();
       await page.getByLabel('Task ID').fill('slow');
+      await stale.evaluate(el => el.click());
+      assert.deepEqual(
+        recoveryCalls.filter(([, action]) => action !== 'inspect'),
+        [
+          ['a', 'resume'],
+          ['a', 'compact'],
+          ['a', 'pause'],
+        ],
+      );
+      assert.equal(await page.locator('#conv-prompt-input').isVisible(), false);
       await button('Inspect task').click();
       await visible('Checking task state…');
       await button('Verified review').click();
@@ -209,6 +293,14 @@ try {
         await button('Inspect review').click();
         await visible(summary);
       }
+      await button('Triage issue').click();
+      await visible('Assessment recommendation');
+      await button('Verified review').click();
+      await page.locator('#task-history').getByRole('button', { name: 'a · v1' }).press('Enter');
+      await visible('warning at line 12 (evidence-12)');
+      assert.equal(await page.locator('#conv-prompt-input').isVisible(), false);
+      assert.deepEqual(recoveryCalls.at(-1), ['slow', 'inspect']);
+      assert.equal(mutations, 1);
       await page.getByLabel('Task ID').fill('previous');
       await button('Inspect review').click();
       await visible('Checking verified review…');
@@ -254,12 +346,16 @@ try {
       assert.deepEqual(await page.evaluate(() => window.observed), { delays: [45000, 1000, 45000, 2000, 45000, 4000, 45000], posts: 1 });
       assert.deepEqual(errors, []);
       console.log('Passed Studio journey at ' + width);
+    } catch (error) {
+      console.log(await page.locator('body').innerText(), errors, reports.length, reads, recoveryCalls);
+      throw error;
     } finally {
       previousOperator.resolve();
       gate.resolve();
       late.resolve();
       await page.close();
       await server.close();
+      await new Promise(resolve => owner.close(resolve));
     }
   }
 } finally {

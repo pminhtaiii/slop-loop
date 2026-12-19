@@ -196,12 +196,13 @@ export const RAG_CHAT = String.raw`
     if(!history||!document.body?.classList)return;
     var active=state.workflow==="questions";
     var repair=state.workflow==="repair"||state.workflow==="approval";
-    document.body.classList.toggle("rag-chat",active||repair);
+    document.body.classList.toggle("rag-chat",!isTask(state.workflow));
     document.body.classList.toggle("repair-chat",repair);
     dismissSource(false);
     clearEl(history);
     var input=byId("conv-prompt-input"),fresh=byId("rag-new");
     if(repair)return repairHistory(history,fresh);
+    if(state.workflow==="triage")return sliceHandlers.triage.history(ctx,history,fresh);
     if(!active){
       byId("rag-title").textContent="";
       byId("rag-repo").textContent="";

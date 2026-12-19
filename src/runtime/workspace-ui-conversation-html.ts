@@ -29,7 +29,7 @@ export function renderConversationUiHtml(
   <style>${CONVERSATION_UI_STYLE}
 ${TASK_STYLE}</style>
 </head>
-<body data-repository="${/^[a-zA-Z0-9._:-]+$/u.test(repositoryId) ? repositoryId : ''}" data-initial-wf="${initialWorkflow}">
+<body class="studio-chat" data-repository="${/^[a-zA-Z0-9._:-]+$/u.test(repositoryId) ? repositoryId : ''}" data-initial-wf="${initialWorkflow}">
   <aside class="conv-sidebar">
     <div class="conv-brand">slop-loop</div>
     <button id="rag-new" class="rag-only" type="button">＋ Đoạn chat mới</button>
