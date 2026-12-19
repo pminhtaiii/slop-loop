@@ -347,7 +347,23 @@ test('POST /api/conversations/repairs streams incremental SSE before held upstre
   }
   assert.deepEqual(
     [...rest.matchAll(/"stage":"([^"]+)"/gu)].map(m => m[1]),
-    ['admitted', 'experiment_started', 'workspace_setup', 'workspace_ready', 'baseline_1_preparing', 'baseline_1_fail', 'investigate', 'stage_update', 'proposed_plan', 'approval_pending'],
+    [
+      'admitted',
+      'confirmed_transition',
+      'confirmed_transition',
+      'experiment_started',
+      'workspace_setup',
+      'workspace_ready',
+      'baseline_1_preparing',
+      'baseline_1_fail',
+      'investigate',
+      'confirmed_transition',
+      'stage_update',
+      'proposed_plan',
+      'confirmed_transition',
+      'confirmed_transition',
+      'approval_pending',
+    ],
   );
   assert.equal(rest.includes(SECRET), false);
   assert.equal(rest.includes('C:\\private'), false);
@@ -540,7 +556,7 @@ test('decision validates consent, requires explicit continuation after approval 
   const events = await readSseEvents(ui.url + '/api/activity/' + body.result.activityId, hdrs);
   assert.deepEqual(
     events.map(e => e.stage),
-    ['admitted', 'direction_recorded', 'resumed', 'patch_applied', 'verification_1_preparing', 'verification_1_pass', 'verify', 'review', 'deliver'],
+    ['admitted', 'direction_recorded', 'resumed', 'patch_applied', 'verification_1_preparing', 'verification_1_pass', 'verify', 'review', 'confirmed_transition', 'deliver'],
   );
   assert.equal(events.at(-1)?.kind, 'completed');
   assert.equal(upstreamCalls.filter(c => c.path.endsWith('/directions')).length, 1);

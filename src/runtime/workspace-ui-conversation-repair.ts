@@ -78,7 +78,7 @@ ${CONVERSATION_INTAKE}
       if(r.submittedBug||r.experimentId){var b=r.submittedBug;thread.appendChild(b?add(h("div","conv-bubble"),[h("strong",null,"Target: "+b.repositoryId+(b.checkSetId?" ("+b.checkSetId+")":"")),h("p",null,b.goal),h("p","muted","Observed: "+b.observedBehavior+" | Expected: "+b.expectedBehavior),b.reproduction?h("p","mono","Check: "+b.reproduction):null]):add(h("div","conv-bubble"),[h("strong",null,"Experiment "+r.experimentId),h("p","muted","Repair experiment")]));}
       else if(!r.hostMissing)thread.appendChild(add(h("div","conv-card rag-welcome"),[h("strong",null,"Fix bug"),h("p","muted","Submit bug details to follow milestones and consent.")]));
       if(r.experimentId&&r.submittedBug){var link=h("a","muted","Reopen experiment "+r.experimentId);link.href="/conversation/repair?experimentId="+encodeURIComponent(r.experimentId);thread.appendChild(link);}
-      r.activityIds.forEach(function(aid){ctx.renderActivityDetails(thread,aid,aid===r.pendingActivityId);});
+      r.commentarySeen={};r.activityIds.forEach(function(aid){ctx.renderActivityDetails(thread,aid,aid===r.pendingActivityId);});
       if(r.readUncertain)thread.appendChild(h("p","bad-text","Status uncertain. Reload owner state before starting another repair."));
       if(exp){
         var st=stageState(exp);

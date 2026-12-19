@@ -27,7 +27,7 @@ import {
 import type { ExecutionGuardReadCapability } from '../foundation/repository-types.ts';
 import { parseUnifiedDiff } from '../foundation/reviewer.ts';
 import { traceAgentCall } from '../runtime/langsmith-tracing.ts';
-import { parseCoderProposal } from './agent-proposal.ts';
+import { commentaryMeta as cMeta, parseCoderProposalWithCommentary as parseP } from './agent-proposal.ts';
 import type {
   CoderAgent,
   CoderAgentOptions,
@@ -150,7 +150,8 @@ export function createCoderAgent(options: CoderAgentOptions): CoderAgent {
         return invalid(`MODEL_${String(result?.outcome ?? 'invalid').toUpperCase()}`);
       }
 
-      const parsed = parseCoderProposal(result.result.proposal.content);
+      const ext = parseP(result.result.proposal.content);
+      const parsed = ext.result;
       if (!parsed.ok) {
         counters.modelOutputFailures += 1;
         return invalid(`PROPOSAL_INVALID:${parsed.errors[0]?.code ?? 'UNKNOWN'}`);
@@ -164,10 +165,11 @@ export function createCoderAgent(options: CoderAgentOptions): CoderAgent {
       // Tool dispatch is the remaining effect; check the time bound before it, not after.
       if (counters.activeMs >= budget.maxActiveMs) return invalid('ACTIVE_TIME_BUDGET_EXHAUSTED');
 
+      const meta = cMeta(ext);
       if (proposal.kind !== 'inspect') {
         const refusal = accountProposal(counters, budget, state, proposal);
         if (refusal !== null) return invalid(refusal);
-        return { outcome: 'proposal', proposal, counters: snapshot() };
+        return { outcome: 'proposal', proposal, ...meta, counters: snapshot() };
       }
 
       const dispatchElapsed = startTimer(now);
@@ -180,7 +182,7 @@ export function createCoderAgent(options: CoderAgentOptions): CoderAgent {
       }
       counters.activeMs += dispatchElapsed();
       if (!dispatched.ok) return invalid(dispatched.reason);
-      return { outcome: 'proposal', proposal, tool: dispatched.tool, counters: snapshot() };
+      return { outcome: 'proposal', proposal, tool: dispatched.tool, ...meta, counters: snapshot() };
     },
   };
 }
@@ -198,11 +200,7 @@ export interface CoderAgentV02Options {
   readonly cleanupNow?: (() => number) | undefined;
 }
 
-/**
- * Host-side binding of one owner-issued admission to this exact turn; a safe refusal code or null.
- * The request↔context pairing is what makes a substituted request detectable, and the trusted context
- * is what makes a forged admission detectable.
- */
+/** Host-side binding of one owner-issued admission to this exact turn. */
 export function coderAdmissionRefusal(admission: UC03CoderAdmission | undefined, input: CoderTurnInputV02): string | null {
   const { request, context, trustedContext } = (admission ?? {}) as Partial<UC03CoderAdmission>;
   if (request === undefined || context === undefined || trustedContext === undefined) return 'CODER_ADMISSION_MISSING';
@@ -293,7 +291,8 @@ export function createCoderAgentV02(options: CoderAgentV02Options): CoderAgentV0
         return invalid(`MODEL_${String(result?.outcome ?? 'invalid').toUpperCase()}`);
       }
       const proposal = (result.result as { readonly proposal?: { readonly content?: unknown } } | undefined)?.proposal;
-      const parsed = parseCoderProposal(proposal?.content as string);
+      const ext = parseP(proposal?.content as string);
+      const parsed = ext.result;
       if (!parsed.ok) {
         counters.modelOutputFailures += 1;
         return invalid(`PROPOSAL_INVALID:${parsed.errors[0]?.code ?? 'UNKNOWN'}`);
@@ -306,10 +305,11 @@ export function createCoderAgentV02(options: CoderAgentV02Options): CoderAgentV0
       // Tool dispatch is the remaining effect; check the time bound before it, not after.
       if (counters.activeMs >= budget.maxActiveMs) return invalid('ACTIVE_TIME_BUDGET_EXHAUSTED');
 
+      const meta = cMeta(ext);
       if (parsed.value.kind !== 'inspect') {
         const refusal = accountProposal(counters, budget, state, parsed.value);
         if (refusal !== null) return invalid(refusal);
-        return { outcome: 'proposal', proposal: parsed.value, counters: snapshot() };
+        return { outcome: 'proposal', proposal: parsed.value, ...meta, counters: snapshot() };
       }
 
       const dispatchElapsed = startTimer(now);
@@ -322,7 +322,7 @@ export function createCoderAgentV02(options: CoderAgentV02Options): CoderAgentV0
       }
       counters.activeMs += dispatchElapsed();
       if (!dispatched.ok) return invalid(dispatched.reason);
-      return { outcome: 'proposal', proposal: parsed.value, tool: dispatched.tool, counters: snapshot() };
+      return { outcome: 'proposal', proposal: parsed.value, tool: dispatched.tool, ...meta, counters: snapshot() };
     },
   };
 }

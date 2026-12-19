@@ -17,6 +17,8 @@ import { computeContextDigest } from '../foundation/model.ts';
 import { sanitizeText } from '../foundation/telemetry.ts';
 import { currentPlanBindingDigest, samePaths, trustedExpectedContext } from './graph-validation.ts';
 import { reloadAuthoritativeState } from './graph-transitions.ts';
+import { currentCommentaryTracker } from '../runtime/repair-commentary.ts';
+import { roleForPurpose, type ProposalCommentary } from '../runtime/specialist-commentary.ts';
 
 const SUPPLIED_ANSWER_FIELD = { Investigate: 'planDetails', Patch: 'patchContent', Repair: 'repairPatch', AwaitFeedback: 'revisedPlan' } as const;
 
@@ -53,7 +55,15 @@ export function coderContextDigest(task: BugTask, state: TaskState, purpose: Cod
 
 export type CoderPurpose = 'propose-plan' | 'propose-patch' | 'propose-repair' | 'propose-replan';
 
-export type CoderGeneration = { readonly ok: true; readonly proposal: CoderProposal; readonly tool?: CoderToolResult | undefined } | { readonly ok: false; readonly reason: string };
+export type CoderGeneration =
+  | {
+      readonly ok: true;
+      readonly proposal: CoderProposal;
+      readonly tool?: CoderToolResult | undefined;
+      readonly commentary?: ProposalCommentary | undefined;
+      readonly commentaryDiscarded?: string | undefined;
+    }
+  | { readonly ok: false; readonly reason: string };
 
 /**
  * Resolve the owner admission, validate it against the current state, reserve, then dispatch.
@@ -80,7 +90,16 @@ export async function generate(config: UC03GraphConfig, task: BugTask, state: Ta
   const generation = config.generation;
   if (!generation) return { ok: false, reason: 'REAL_PROFILE_GENERATION_UNWIRED: generation is not configured for this route' };
   const turn: CoderTurnResult = await generation.agent.turn(task, state, evidence, admission.request);
-  if (turn.outcome === 'proposal') return { ok: true, proposal: turn.proposal };
+  if (turn.outcome === 'proposal') {
+    currentCommentaryTracker()?.onProposal({
+      role: roleForPurpose(purpose),
+      proposalKind: turn.proposal.kind,
+      commentary: turn.commentary,
+      commentaryDiscarded: turn.commentaryDiscarded,
+      allowedEvidenceRefs: new Set([...state.evidenceRefs, ...evidence.map(item => item.path)]),
+    });
+    return { ok: true, proposal: turn.proposal };
+  }
   // `waiting` is a human pause, not a failure; `invalid` carries a safe code and no model text.
   return { ok: false, reason: turn.outcome === 'waiting' ? `HUMAN_WAIT:${turn.reason}` : `REAL_PROFILE_GENERATION_INVALID: ${turn.reason}` };
 }
@@ -124,7 +143,17 @@ async function generateObservedPlan(
     }
     const beforeCalls = agent.counters.modelCalls;
     const result = await generateV02(agent, input);
-    if (!result.ok || result.proposal.kind !== 'inspect') return result;
+    if (!result.ok) return result;
+    const refs = new Set([...state.evidenceRefs, ...observed.map(item => item.path)]);
+    if (result.tool) for (const item of toolEvidence(result.tool, state.repositoryRevisionDigest)) refs.add(item.path);
+    currentCommentaryTracker()?.onProposal({
+      role: roleForPurpose(purpose),
+      proposalKind: result.proposal.kind,
+      commentary: result.commentary,
+      commentaryDiscarded: result.commentaryDiscarded,
+      allowedEvidenceRefs: refs,
+    });
+    if (result.proposal.kind !== 'inspect') return result;
     if (!result.tool || agent.counters.modelCalls <= beforeCalls) return { ok: false, reason: 'Inspect did not produce a bounded model turn and observation' };
     for (const item of toolEvidence(result.tool, state.repositoryRevisionDigest)) evidence.set(item.path, item);
     const owner = config.trustedExpectedContext?.statePort;
@@ -200,7 +229,15 @@ function validCoderClaim(claim: ClaimReceiptV02 | undefined, admission: Provider
  */
 export async function generateV02(agent: CoderAgentV02, input: CoderTurnInputV02): Promise<CoderGeneration> {
   const turn: CoderTurnResultV02 = await agent.turn(input);
-  if (turn.outcome === 'proposal') return { ok: true, proposal: turn.proposal, tool: turn.tool };
+  if (turn.outcome === 'proposal') {
+    return {
+      ok: true,
+      proposal: turn.proposal,
+      tool: turn.tool,
+      ...(turn.commentary !== undefined ? { commentary: turn.commentary } : {}),
+      ...(turn.commentaryDiscarded !== undefined ? { commentaryDiscarded: turn.commentaryDiscarded } : {}),
+    };
+  }
   // `waiting` is a human pause, not a failure; other outcomes carry a safe code and no model text.
   return { ok: false, reason: turn.outcome === 'waiting' ? `HUMAN_WAIT:${turn.reason}` : `REAL_PROFILE_GENERATION_INVALID: ${turn.reason}` };
 }

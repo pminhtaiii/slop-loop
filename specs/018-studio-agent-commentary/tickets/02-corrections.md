@@ -4,9 +4,9 @@
 
 **Blocked by:** 01
 
-**Status:** pending-dependencies
+**Status:** done
 
-- [ ] A handoff and matching start produce one announcement. Show confirmed failed checks, unexpected failures and review requests immediately. On the next applicable turn allow a concise change of direction or intention. When no turn exists or required text is invalid, reuse the existing disposition or show a single factual fallback.
-- [ ] Exercise failure followed by reassignment, approval hold and termination. Pending requests never leak into a different assignment. No extra model request, automatic consent or resume occurs. Only explicit authorized continuation proceeds.
-- [ ] Show a correction, new patch and recheck. Superseded results cannot certify the new patch. Preserve existing diff, evidence and approval controls. Only validated host outcomes set badges and supply the assistant’s terminal summary. Check incomplete, rejected and successful outcomes against owner state even when the model claims success.
-- [ ] In Chrome at 1280px and 390px, follow the entire exchange in one thread with distinct roles and runtime facts. Compare owner actions and request counts with commentary disabled.
+- [x] A handoff and matching start produce one announcement. Show confirmed failed checks, unexpected failures and review requests immediately. On the next applicable turn allow a concise change of direction or intention. When no turn exists or required text is invalid, reuse the existing disposition or show a single factual fallback.
+- [x] Exercise failure followed by reassignment, approval hold and termination. Pending requests never leak into a different assignment. No extra model request, automatic consent or resume occurs. Only explicit authorized continuation proceeds.
+- [x] Show a correction, new patch and recheck. Superseded results cannot certify the new patch. Preserve existing diff, evidence and approval controls. Only validated host outcomes set badges and supply the assistant’s terminal summary. Check incomplete, rejected and successful outcomes against owner state even when the model claims success.
+- [x] In Chrome at 1280px and 390px, follow the entire exchange in one thread with distinct roles and runtime facts. Compare owner actions and request counts with commentary disabled.

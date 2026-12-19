@@ -1,6 +1,8 @@
+import { CONVERSATION_COMMENTARY } from './workspace-ui-conversation-commentary.ts';
 import { toolLabels } from './repair-tools.ts';
 /** Browser-side display of admitted repair activity. Timing is local to this view. */
 export const CONVERSATION_STEPS = String.raw`
+${CONVERSATION_COMMENTARY}
   var toolLabels = ${JSON.stringify(toolLabels)};
   function recordTool(rec, event) {
     var d = event.details;
@@ -128,14 +130,15 @@ export const CONVERSATION_STEPS = String.raw`
     }
     // Reuse disclosures across stream renders so opening a step never loses its state.
     if (!rec.steps) rec.steps = [];
+    renderCommentaryFeed(group, rec.events, state.repair && state.repair.commentarySeen);
     rec.events.forEach(function(event,i) {
-      if (event.stage==="tool") return;
+      if (event.stage==="tool" || isCommentaryEvent(event)) return;
       if (!rec.steps[i]) {
         var row = h("details","repair-step");
         var failed = event.kind === "failed" || event.details?.outcome === "failure";
         row.appendChild(h("summary",failed ? "bad-text" : null,stepLabel(event)));
         row.appendChild(h("p",null,event.summary));
-        rec.steps[i]=row;
+        rec.steps[i] = row;
       }
       group.appendChild(rec.steps[i]);
     });

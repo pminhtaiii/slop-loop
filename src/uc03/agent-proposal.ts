@@ -1,6 +1,7 @@
 import { isCanonicalRelativePath, isProtectedPath, type ValidationError, type ValidationResult } from '../contracts/foundation/uc03.ts';
 import { parseUnifiedDiff } from '../foundation/reviewer.ts';
 import type { CoderKind, CoderProposal, CoderQuestion } from './agent-types.ts';
+import { splitProposalCommentary, type ProposalCommentary } from '../runtime/specialist-commentary.ts';
 
 const BODY_LIMIT_BYTES = 64 * 1024;
 const PATH_LIMIT_BYTES = 512;
@@ -287,4 +288,28 @@ export function parseCoderProposal(content: string): ValidationResult<CoderPropo
     proposal = reasonCode === undefined || summary === undefined || evidenceRefs === undefined ? null : { kind: 'stop', proposalId, reasonCode, summary, evidenceRefs };
   }
   return errors.length > 0 || proposal === null ? { ok: false, errors } : { ok: true, value: proposal };
+}
+
+export interface ParsedProposalWithCommentary {
+  readonly result: ValidationResult<CoderProposal>;
+  readonly commentary?: ProposalCommentary | undefined;
+  readonly commentaryDiscarded?: string | undefined;
+}
+
+export function commentaryMeta(ext: ParsedProposalWithCommentary): { readonly commentary?: ProposalCommentary; readonly commentaryDiscarded?: string } {
+  return { ...(ext.commentary ? { commentary: ext.commentary } : {}), ...(ext.commentaryDiscarded ? { commentaryDiscarded: ext.commentaryDiscarded } : {}) };
+}
+
+/**
+ * Separate the recognized `commentary` field before strict proposal validation.
+ * Discards invalid commentary independently when the action is unambiguously valid.
+ */
+export function parseCoderProposalWithCommentary(content: string): ParsedProposalWithCommentary {
+  const split = splitProposalCommentary(content);
+  if (split.malformed) return { result: parseCoderProposal(content) };
+  return {
+    result: parseCoderProposal(split.actionJson),
+    ...(split.commentary !== undefined ? { commentary: split.commentary } : {}),
+    ...(split.commentaryDiscarded !== undefined ? { commentaryDiscarded: split.commentaryDiscarded } : {}),
+  };
 }

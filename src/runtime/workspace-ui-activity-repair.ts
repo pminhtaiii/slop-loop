@@ -1,6 +1,6 @@
 /** Conversational UC-03 repair & UC-05 approval HTTP/SSE route handler for Studio. */
 import { toolEvent } from './repair-tools.ts';
-import { admitOperation, projectRepair } from './workspace-ui-repair-projection.ts';
+import { admitOperation, commentarySeenSet, emitRepairOutcomeNotice, emitRepairStartNotices, projectRepair, repairEmitter } from './workspace-ui-repair-projection.ts';
 import { requestTargets, type StructuredSlot } from './studio-targets.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
@@ -23,7 +23,7 @@ import {
   parseAnswer,
   idOf,
 } from './workspace-ui-repair-request.ts';
-import { type ActivityKind, type WorkspaceActivityRegistry } from './workspace-ui-activity.ts';
+import { type WorkspaceActivityRegistry } from './workspace-ui-activity.ts';
 import { matchWorkspaceRoute } from './workspace-ui-routes.ts';
 
 const TIMEOUT_MS = 120_000;
@@ -48,8 +48,7 @@ function originOf(c: ConversationRepairContext) {
 type OnAdmission = (id: string, provisional: boolean) => void;
 
 function makeOps(ctx: ConversationRepairContext, o: string) {
-  const emit = (id: string, kind: ActivityKind, stage: string, summary: string, eid?: string, code?: string, extra?: Obj) =>
-    ctx.activity.emit(id, { kind, stage, summary, ...(code ? { outcomeCode: codeOf(code) } : {}), ...(eid || extra ? { optionalFields: { ...(eid ? { experimentId: eid } : {}), ...extra } } : {}) });
+  const emit = repairEmitter(ctx.activity);
   const fail = (id: string, code: string, msg: string, eid?: string) => emit(id, 'failed', 'failed', msg, eid, code);
 
   const operations = new Set<string>();
@@ -115,6 +114,7 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
       patches: [...operations].filter(op => op.startsWith('patch_')).length,
       baseline: operations.has('resumed') || priorCount > 0 || [...operations].some(op => op.startsWith('baseline_')),
       diff: false,
+      announced: commentarySeenSet(ctx.activity, `${o}:${String(init['id'])}`),
     };
     const id = String(init['id']);
     const stale = () => emit(aid, 'waiting', 'status_unknown', 'Stale experiment state. Reload before continuing.', id);
@@ -140,13 +140,23 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
       ver = intOf(cur['version'], 0),
       code = st.toUpperCase().replace(/-/g, '_'),
       d = { status: st, ...(ver !== undefined ? { version: ver } : {}) };
-    if (st === 'waiting-approval' || st === 'waiting-info') emit(aid, 'waiting', st === 'waiting-approval' ? 'approval_pending' : 'clarification_pending', 'Awaiting input.', eid, code, d);
-    else if (st === 'completed') {
+    if (st === 'waiting-approval' || st === 'waiting-info') {
+      emitRepairOutcomeNotice(ctx.activity, aid, eid, st);
+      emit(aid, 'waiting', st === 'waiting-approval' ? 'approval_pending' : 'clarification_pending', 'Awaiting input.', eid, code, d);
+    } else if (st === 'completed') {
       const milestones: unknown[] = Array.isArray(cur['milestones']) ? cur['milestones'] : [];
       const latest = milestones.findLast(m => isObj(m) && (m['kind'] === 'verification_completed' || m['kind'] === 'patch_applied'));
-      if (isObj(latest) && latest['kind'] === 'verification_completed' && latest['outcome'] === 'failure') fail(aid, 'VERIFICATION_FAILED', 'Verification failed.', eid);
-      else emit(aid, 'completed', 'deliver', 'Completed.', eid, code, d);
-    } else fail(aid, code, 'Ended without completion.', eid);
+      if (isObj(latest) && latest['kind'] === 'verification_completed' && latest['outcome'] === 'failure') {
+        emitRepairOutcomeNotice(ctx.activity, aid, eid, 'failed');
+        fail(aid, 'VERIFICATION_FAILED', 'Verification failed.', eid);
+      } else {
+        emitRepairOutcomeNotice(ctx.activity, aid, eid, 'completed');
+        emit(aid, 'completed', 'deliver', 'Completed.', eid, code, d);
+      }
+    } else {
+      emitRepairOutcomeNotice(ctx.activity, aid, eid, st);
+      fail(aid, code, 'Ended without completion.', eid);
+    }
   }
 
   async function contDir(aid: string, eid: string, dr: Obj, pfx: string) {
@@ -183,6 +193,7 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
     if (!slot.ok) return void sendErr(res, slot.status, slot.code, 'Cannot admit request.');
     if (slot.replay) return void okRes(res, { activityId: slot.activityId });
     emit(slot.activityId, 'started', 'admitted', 'Admitted.', eid);
+    if (!eid) emitRepairStartNotices(ctx.activity, slot.activityId);
     return { v, id: slot.activityId, release: slot.release };
   }
 
