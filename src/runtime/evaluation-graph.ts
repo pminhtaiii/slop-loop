@@ -11,7 +11,7 @@ import type { BoundSource, CatalogEntry } from './evaluation-profile.ts';
 import type { AnswerRecord, EvaluationGraph, EvaluationGraphResult, EvaluationTaskIdentity, ServiceControlReceipt } from './evaluation-service-types.ts';
 import { projectMilestones } from './evaluation-milestone-view.ts';
 import { observeCommentary } from './repair-commentary.ts';
-import type { BoundCommentaryUpdate } from './specialist-commentary.ts';
+import { createCommentaryTrackerState, type BoundCommentaryUpdate, type CommentaryTrackerState } from './specialist-commentary.ts';
 import { reportUC03GraphResult, validateEvaluationGraphReportBinding, type EvaluationGraphReportBinding } from './evaluation-graph-report.ts';
 import {
   clarificationView,
@@ -110,6 +110,7 @@ interface RunSession {
   readonly config: UC03GraphConfigV02;
   readonly generation: NonNullable<UC03GraphConfigV02['generation']>;
   readonly workflowEvidence?: WorkflowCaseHost['workflowEvidence'] | undefined;
+  readonly commentaryState: CommentaryTrackerState;
 }
 
 const incomplete = (state: EvaluationTaskIdentity | null): EvaluationGraphResult => ({ outcome: 'INCOMPLETE', state });
@@ -255,6 +256,7 @@ export function createUC03EvaluationGraph(options: UC03EvaluationGraphOptions): 
               ports: activePorts,
               config: activeConfig,
               generation,
+              commentaryState: createCommentaryTrackerState(),
               ...(boundEvidence === undefined ? {} : { workflowEvidence: boundEvidence }),
             };
             sessions.set(input.experimentId, session);
@@ -323,6 +325,7 @@ export function createUC03EvaluationGraph(options: UC03EvaluationGraphOptions): 
               else tracker.flushPendingFallback();
               return out;
             },
+            session.commentaryState,
           ));
         const state = graphResult.executionEvidence?.finalState ?? graphResult.state;
         const reportBinding = reportBindings.get(route);

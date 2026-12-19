@@ -4,13 +4,13 @@
  * never writes free text into HTTP hint headers and never alters repair execution.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { createCommentaryTracker, type BoundCommentaryUpdate, type CommentaryTracker } from './specialist-commentary.ts';
+import { createCommentaryTracker, type BoundCommentaryUpdate, type CommentaryTracker, type CommentaryTrackerState } from './specialist-commentary.ts';
 import type { WorkspaceActivityRegistry } from './workspace-ui-activity.ts';
 
 const commentaryStore = new AsyncLocalStorage<CommentaryTracker>();
 
-export function observeCommentary<T>(runId: string, emit: (update: BoundCommentaryUpdate) => void, run: (tracker: CommentaryTracker) => T): T {
-  const tracker = createCommentaryTracker(runId, emit);
+export function observeCommentary<T>(runId: string, emit: (update: BoundCommentaryUpdate) => void, run: (tracker: CommentaryTracker) => T, state?: CommentaryTrackerState): T {
+  const tracker = createCommentaryTracker(runId, emit, state);
   return commentaryStore.run(tracker, () => run(tracker));
 }
 

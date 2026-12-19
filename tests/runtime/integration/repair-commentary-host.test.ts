@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import test from 'node:test';
 import { createCoderAgent } from '../../../src/uc03/agent.ts';
-import { createCommentaryTracker, type BoundCommentaryUpdate } from '../../../src/runtime/specialist-commentary.ts';
+import { createCommentaryTracker, createCommentaryTrackerState, type BoundCommentaryUpdate } from '../../../src/runtime/specialist-commentary.ts';
 import { observeCommentary } from '../../../src/runtime/repair-commentary.ts';
 import { createWorkspaceActivityRegistry } from '../../../src/runtime/workspace-ui-activity.ts';
 import { commentarySeenSet, emitRepairOutcomeNotice, emitRepairStartNotices, projectRepair } from '../../../src/runtime/workspace-ui-repair-projection.ts';
@@ -201,7 +201,7 @@ test('older host without commentary still emits milestones cleanly and disconnec
   assert.doesNotThrow(() => emitRepairOutcomeNotice(activity, alloc.activityId, 'exp-old', 'incomplete'));
 });
 
-test('cross-activity projection deduplicates retained commentary and scopes pending fallback across transitions', () => {
+test('cross-activity projection deduplicates retained commentary and scopes pending fallback across transitions', async () => {
   const activity = createWorkspaceActivityRegistry();
   const a1 = activity.allocate({ ownerScope: 's1', workflow: 'repair', bindingKey: 'start-1' });
   const a2 = activity.allocate({ ownerScope: 's1', workflow: 'repair', bindingKey: 'cont-1' });
@@ -243,4 +243,31 @@ test('cross-activity projection deduplicates retained commentary and scopes pend
   assert.equal(fallback?.fallback, true);
   assert.equal(fallback?.confirmedOutcome, false);
   assert.equal(tracker.flushPendingFallback(), undefined);
+
+  // Shared tracker state across start -> continue keeps eventIds monotonic and distinct for the same runId.
+  const shared = createCommentaryTrackerState();
+  const phase1: BoundCommentaryUpdate[] = [];
+  const phase2: BoundCommentaryUpdate[] = [];
+  await observeCommentary(
+    'run-cont',
+    u => phase1.push(u),
+    t => {
+      t.assign('investigator', 'assignment_start');
+      t.onProposal({ role: 'investigator', proposalKind: 'propose-plan', commentary: { text: 'Initial plan ready.', purpose: 'observation' }, allowedEvidenceRefs: new Set() });
+    },
+    shared,
+  );
+  await observeCommentary(
+    'run-cont',
+    u => phase2.push(u),
+    t => {
+      t.assign('coder', 'handoff');
+      t.onProposal({ role: 'coder', proposalKind: 'propose-patch', commentary: { text: 'Applying minimal fix.', purpose: 'intention' }, allowedEvidenceRefs: new Set() });
+    },
+    shared,
+  );
+  const allIds = [...phase1, ...phase2].map(u => u.eventId);
+  assert.equal(new Set(allIds).size, allIds.length);
+  assert.equal(phase1.length, 2);
+  assert.equal(phase2.length, 2);
 });

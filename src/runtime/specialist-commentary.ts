@@ -262,18 +262,26 @@ export interface CommentaryTracker {
   readonly hasPendingRequest: boolean;
 }
 
+export interface CommentaryTrackerState {
+  readonly announced: Set<string>;
+  activeRole?: SpecialistRole | undefined;
+  turn: number;
+  assignmentSeq: number;
+  eventSeq: number;
+  pendingRequired?: { role: SpecialistRole; transition: CommentaryTrigger; eventId: string } | undefined;
+}
+
+export function createCommentaryTrackerState(): CommentaryTrackerState {
+  return { announced: new Set<string>(), turn: 0, assignmentSeq: 0, eventSeq: 0 };
+}
+
 /**
  * Deterministic orchestrator commentary policy for one repair run.
- * Keeps pending commentary requests scoped to the active assignment so they
- * never leak across reassignment, approval holds, or termination.
+ * Pass a shared `state` across continuations of the same run so `eventId`s stay
+ * monotonic and never collide across `startExperiment` -> `continueExperiment`.
  */
-export function createCommentaryTracker(runId: string, emit: (update: BoundCommentaryUpdate) => void): CommentaryTracker {
-  const announced = new Set<string>();
-  let activeRole: SpecialistRole | undefined;
-  let turn = 0;
-  let assignmentSeq = 0;
-  let eventSeq = 0;
-  let pendingRequired: { role: SpecialistRole; transition: CommentaryTrigger; eventId: string } | undefined;
+export function createCommentaryTracker(runId: string, emit: (update: BoundCommentaryUpdate) => void, state: CommentaryTrackerState = createCommentaryTrackerState()): CommentaryTracker {
+  const { announced } = state;
 
   const publish = (update: BoundCommentaryUpdate | undefined): BoundCommentaryUpdate | undefined => {
     if (!update) return undefined;
@@ -282,12 +290,12 @@ export function createCommentaryTracker(runId: string, emit: (update: BoundComme
     return update;
   };
 
-  const nextId = (prefix: string) => `${runId}:${prefix}:${++eventSeq}`;
+  const nextId = (prefix: string) => `${runId}:${prefix}:${++state.eventSeq}`;
 
   return {
     runId,
     get hasPendingRequest() {
-      return pendingRequired !== undefined;
+      return state.pendingRequired !== undefined;
     },
     introduce(text, eventId) {
       const id = eventId ?? `${runId}:intro`;
@@ -308,18 +316,18 @@ export function createCommentaryTracker(runId: string, emit: (update: BoundComme
     assign(role, transition, eventId) {
       if (role === 'runtime' || role === 'assistant') return undefined;
       // Clear any unanswered prompt from the previous assignment before switching hands.
-      pendingRequired = undefined;
-      if (activeRole === role && transition === 'assignment_start') return undefined;
-      activeRole = role;
-      assignmentSeq += 1;
-      const id = eventId ?? `${runId}:assign:${assignmentSeq}:${role}`;
-      const effectiveTransition = assignmentSeq > 1 ? 'handoff' : transition;
+      state.pendingRequired = undefined;
+      if (state.activeRole === role && transition === 'assignment_start') return undefined;
+      state.activeRole = role;
+      state.assignmentSeq += 1;
+      const id = eventId ?? `${runId}:assign:${state.assignmentSeq}:${role}`;
+      const effectiveTransition = state.assignmentSeq > 1 ? 'handoff' : transition;
       return publish(
         bindCommentaryUpdate({
           eventId: id,
           runId,
           role: 'runtime',
-          turn,
+          turn: state.turn,
           transition: effectiveTransition,
           required: true,
           confirmedOutcome: true,
@@ -331,14 +339,14 @@ export function createCommentaryTracker(runId: string, emit: (update: BoundComme
     confirmed(transition, detail, eventId) {
       const id = eventId ?? nextId(transition);
       if (transition === 'approval_hold' || transition === 'interrupted' || transition === 'terminal') {
-        pendingRequired = undefined;
+        state.pendingRequired = undefined;
       }
       const emitted = publish(
         bindCommentaryUpdate({
           eventId: id,
           runId,
           role: 'runtime',
-          turn,
+          turn: state.turn,
           transition,
           required: true,
           confirmedOutcome: true,
@@ -346,24 +354,24 @@ export function createCommentaryTracker(runId: string, emit: (update: BoundComme
           alreadyAnnounced: announced,
         }),
       );
-      if (activeRole && (transition === 'unexpected_failure' || transition === 'verification_failed' || transition === 'revision_requested')) {
-        pendingRequired = { role: activeRole, transition, eventId: `${id}:explain` };
+      if (state.activeRole && (transition === 'unexpected_failure' || transition === 'verification_failed' || transition === 'revision_requested')) {
+        state.pendingRequired = { role: state.activeRole, transition, eventId: `${id}:explain` };
       }
       return emitted;
     },
     onProposal(input) {
       if (input.role === 'runtime' || input.role === 'assistant') return undefined;
-      turn += 1;
-      const pending = pendingRequired && pendingRequired.role === input.role ? pendingRequired : undefined;
-      if (pendingRequired && pendingRequired.role !== input.role) pendingRequired = undefined;
+      state.turn += 1;
+      const pending = state.pendingRequired && state.pendingRequired.role === input.role ? state.pendingRequired : undefined;
+      if (state.pendingRequired && state.pendingRequired.role !== input.role) state.pendingRequired = undefined;
       if (pending) {
-        pendingRequired = undefined;
+        state.pendingRequired = undefined;
         return publish(
           bindCommentaryUpdate({
             eventId: pending.eventId,
             runId,
             role: input.role,
-            turn,
+            turn: state.turn,
             transition: pending.transition,
             parsed: input.commentary,
             allowedEvidenceRefs: input.allowedEvidenceRefs,
@@ -379,10 +387,10 @@ export function createCommentaryTracker(runId: string, emit: (update: BoundComme
       if (!input.commentary) return undefined;
       return publish(
         bindCommentaryUpdate({
-          eventId: nextId(`turn-${turn}`),
+          eventId: nextId(`turn-${state.turn}`),
           runId,
           role: input.role,
-          turn,
+          turn: state.turn,
           transition: input.proposalKind === 'inspect' ? 'tool_phase' : 'assignment_start',
           parsed: input.commentary,
           allowedEvidenceRefs: input.allowedEvidenceRefs,
@@ -392,15 +400,15 @@ export function createCommentaryTracker(runId: string, emit: (update: BoundComme
       );
     },
     flushPendingFallback() {
-      if (!pendingRequired) return undefined;
-      const pending = pendingRequired;
-      pendingRequired = undefined;
+      if (!state.pendingRequired) return undefined;
+      const pending = state.pendingRequired;
+      state.pendingRequired = undefined;
       return publish(
         bindCommentaryUpdate({
           eventId: pending.eventId,
           runId,
           role: pending.role,
-          turn,
+          turn: state.turn,
           transition: pending.transition,
           required: true,
           confirmedOutcome: false,
