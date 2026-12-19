@@ -165,12 +165,29 @@ try {
         .waitFor();
       await inspector.press('Space');
       assert.equal(await page.locator('#conv-inspector-body').isVisible(), false);
-      assert.ok(await page.getByLabel('Operator token').evaluate(el => el.clientHeight < 64));
+      assert.equal(await page.getByLabel('Operator token').isVisible(), false);
+      const access = page.locator('#conv-operator summary');
+      await access.press('Enter');
+      assert.ok(await page.getByLabel('Operator token').isVisible());
       await page.getByLabel('Operator token').fill(token);
       await button('Apply token').click();
+      await access.press('Space');
+      assert.equal(await page.getByLabel('Operator token').isVisible(), false);
+      const theme = page.getByLabel('Giao diện');
+      const background = () => page.locator('.conv-composer:not(.hidden)').evaluate(el => getComputedStyle(el).backgroundColor);
+      const light = await background();
+      await theme.selectOption('obsidian');
+      assert.notEqual(await background(), light);
+      await page.reload();
+      assert.equal(await theme.inputValue(), 'obsidian');
+      await theme.selectOption('paper');
+      await access.click();
+      await page.getByLabel('Operator token').fill(token);
+      await button('Apply token').click();
+      await access.click();
       const shellLayout = () =>
         page.evaluate(() =>
-          ['.conv-brand', '.conv-nav', '#conv-token-input', '.conv-thread', '.conv-composer:not(.hidden)'].map(selector => {
+          ['.conv-brand', '.conv-nav', '#conv-operator summary', '.conv-thread', '.conv-composer:not(.hidden)'].map(selector => {
             const element = document.querySelector(selector);
             const { x, y, width } = element.getBoundingClientRect();
             return [x, width, selector.includes('conv-') && !element.closest('aside') ? getComputedStyle(element).borderRadius : y + window.scrollY];
@@ -220,7 +237,7 @@ try {
       await visible('Paused');
       await visible('Trạng thái tác vụ');
       assert.ok(await page.getByLabel('Task ID').evaluate(el => el === document.activeElement));
-      await page.locator('summary').first().press('Enter');
+      await page.locator('#conv-thread summary').first().press('Enter');
       await visible('Request admitted');
       assert.equal(await page.getByText('Request admitted').count(), 1);
       assert.equal(await page.locator('img').count(), 0);
@@ -234,7 +251,7 @@ try {
       await button('Pause').click();
       await button('Resume').waitFor();
       assert.equal(paused, true);
-      await button('＋ Tác vụ khác').click();
+      await button('＋ Đoạn chat mới').click();
       assert.equal(await page.getByLabel('Task ID').inputValue(), '');
       await page.locator('#task-history').getByRole('button', { name: 'a', exact: true }).click();
       await button('Resume').waitFor();
@@ -256,6 +273,7 @@ try {
       await visible('Checking task state…');
       await button('Verified review').click();
       await visible('Đánh giá phiên bản');
+      await button('＋ Đoạn chat mới').waitFor();
       assert.deepEqual(await shellLayout(), questionLayout);
       await visible('Chỉ đọc');
       late.resolve();
@@ -304,6 +322,7 @@ try {
       await page.getByLabel('Task ID').fill('previous');
       await button('Inspect review').click();
       await visible('Checking verified review…');
+      await access.click();
       await page.getByLabel('Operator token').fill('different-operator');
       await button('Apply token').click();
       previousOperator.resolve();

@@ -190,6 +190,7 @@ try {
       const open = async path => {
         const origin = width === 1280 ? studio.url.replace('127.0.0.1', 'localhost') : studio.url;
         await page.goto(origin + path);
+        if (!(await page.locator('#conv-token-input').isVisible())) await page.locator('#conv-operator summary').click();
         await page.fill('#conv-token-input', token);
         await page.click('#conv-btn-token');
       };

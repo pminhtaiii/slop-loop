@@ -6,6 +6,7 @@
 import { validateProviderRequest, type ClarificationRecord, type ProviderRequest, type ValidationError } from '../contracts/foundation/uc03.ts';
 import { validateClarification } from '../contracts/foundation/uc03/v01/validation/state/clarification.ts';
 import { GROQ_ENDPOINT, groqCoderFormat, groqRequestBody, strictGroqCoder } from './groq.ts';
+import { GEMINI_ENDPOINT, geminiRequestBody } from './gemini.ts';
 import { reviewFindingsAreSafe } from './review-findings.ts';
 import type { HostModelTransportPayload } from './model.ts';
 import { REVIEW_SYSTEM_TEXT, type DeepSeekReviewPrompt } from './deepseek-review-profile.ts';
@@ -44,16 +45,19 @@ const SYSTEM_PROMPT =
 
 const PATCH_FORMAT_GUIDANCE =
   '\nFor this patch turn, propose-patch has exactly these fields: kind, proposalId, diff, targetPaths, approvedPlanRef; omit evidenceRefs from propose-patch. ' +
+  'If a target file is absent from untrustedEvidence, reply with inspect using read_file and that path before proposing a patch, even if task.evidenceRefs is nonempty. ' +
+  'A baseline reference, approved plan or traceback is not a source-file read. ' +
+  'Copy context and removed lines exactly from the current file, including indentation and blank lines; do not copy traceback markers, display line numbers or the format example into the patch. ' +
   'Use numeric hunk coordinates where oldCount equals the exact count of " " and "-" lines and newCount equals the exact count of " " and "+" lines (never count a trailing empty line); prefix each context line with a space. ' +
   'The example is format only, not the requested change.\n' +
   'Unified diff example (format only):\n--- a/src/example.py\n+++ b/src/example.py\n@@ -1,2 +1,2 @@\n def value():\n-    return 1\n+    return 2\nEnd example.';
 
 /**
- * Accept the exact Groq endpoint or an absolute http(s) URL with no credentials, query or
+ * Accept the exact Groq/Gemini endpoints or an absolute http(s) URL with no credentials, query or
  * fragment whose path ends in `/messages`; `http:` only when the operator acknowledged the risk.
  */
 export function pinnedEndpointUrl(raw: string, allowInsecureHttp = false): URL | undefined {
-  if (raw === GROQ_ENDPOINT) return new URL(raw);
+  if (raw === GROQ_ENDPOINT || raw === GEMINI_ENDPOINT) return new URL(raw);
   if (!URL.canParse(raw)) return undefined;
   const url = new URL(raw);
   const secure = url.protocol === 'https:' || (url.protocol === 'http:' && allowInsecureHttp);
@@ -168,7 +172,7 @@ export function admit(payload: HostModelTransportPayload, pricing: DeepSeekPrici
   }
   if (!Number.isFinite(caps.maxCostUsd) || caps.maxCostUsd <= 0) return { ok: false, reason: 'UNSUPPORTED_COST_BOUND: a finite positive cost bound is required before dispatch' };
   // JSON mode requires an explicit JSON instruction. Keep the pinned review system text intact.
-  const prompt = (target === GROQ_ENDPOINT && request.role === 'reviewer' ? 'Return one JSON object.\n' : '') + promptFor(payload, request);
+  const prompt = ((target === GROQ_ENDPOINT || target === GEMINI_ENDPOINT) && request.role === 'reviewer' ? 'Return one JSON object.\n' : '') + promptFor(payload, request);
   // UTF-8 bytes upper-bound token count, so this bounds input without guessing a tokenizer.
   const inputBound = Buffer.byteLength(system, 'utf8') + Buffer.byteLength(prompt, 'utf8') + (format ? Buffer.byteLength(JSON.stringify(format), 'utf8') : 0);
   if (inputBound > caps.maxInputTokens) return { ok: false, reason: 'INPUT_TOKENS_UNBOUNDED: prompt exceeds the admitted input-token bound' };
@@ -179,6 +183,11 @@ export function admit(payload: HostModelTransportPayload, pricing: DeepSeekPrici
   if (!Number.isSafeInteger(ceiling) || ceiling / 1_000_000 > caps.maxCostUsd) {
     return { ok: false, reason: 'COST_BOUND_UNSUPPORTED: conservative ceiling exceeds the admitted cost bound' };
   }
-  const body = target === GROQ_ENDPOINT ? groqRequestBody(request.modelId, request.maxOutputTokens, system, prompt, format) : requestBody(prompt, request, system);
+  const body =
+    target === GEMINI_ENDPOINT
+      ? geminiRequestBody(request.modelId, request.maxOutputTokens, system, prompt)
+      : target === GROQ_ENDPOINT
+        ? groqRequestBody(request.modelId, request.maxOutputTokens, system, prompt, format)
+        : requestBody(prompt, request, system);
   return { ok: true, request, body, target };
 }

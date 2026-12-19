@@ -35,6 +35,7 @@ try {
       await page.clock.install();
       async function admit() {
         await page.goto(ui.url + '/conversation/repair');
+        if (!(await page.locator('#conv-token-input').isVisible())) await page.locator('#conv-operator summary').click();
         await page.fill('#conv-token-input', token);
         await page.click('#conv-btn-token');
         await page.selectOption('#python-target', { label: 'Calculator' });
@@ -107,6 +108,7 @@ try {
         await route.fulfill({ json: { ok: true, result: { experiment: result, liveActivityId: reads[0][0] } } });
       });
       await page.goto(ui.url + '/conversation/repair?experimentId=exp1');
+      if (!(await page.locator('#conv-token-input').isVisible())) await page.locator('#conv-operator summary').click();
       await page.fill('#conv-token-input', token);
       await page.click('#conv-btn-token');
       await page.waitForFunction(() => window.sendStep !== undefined);
@@ -130,6 +132,7 @@ try {
       assert.doesNotMatch(await page.locator('body').innerText(), /waiting-approval|Inspect exact action|Resume task/);
       assert.equal(starts.length, 1);
       await page.unroute('**/api/conversations/repairs/exp1');
+      if (!(await page.locator('#conv-token-input').isVisible())) await page.locator('#conv-operator summary').click();
       await page.fill('#conv-token-input', 'different-operator');
       await page.click('#conv-btn-token');
       assert.equal(await rows.count(), 0);

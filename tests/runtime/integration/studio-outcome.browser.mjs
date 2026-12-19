@@ -37,6 +37,7 @@ try {
     };
     options.experiment = exp;
     async function authenticate() {
+      if (!(await page.locator('#conv-token-input').isVisible())) await page.locator('#conv-operator summary').click();
       await page.fill('#conv-token-input', token);
       await page.click('#conv-btn-token');
     }
@@ -50,6 +51,12 @@ try {
       const facts = thread.locator('.repair-result');
       await see(/Baseline failed/);
       await inspect();
+      const artifact = thread.locator('.conv-artifact');
+      const background = () => artifact.evaluate(element => getComputedStyle(element).backgroundColor);
+      const lightBackground = await background();
+      await page.getByLabel('Giao diện').selectOption('obsidian');
+      assert.notEqual(await background(), lightBackground);
+      await page.getByLabel('Giao diện').selectOption('paper');
       const before = await facts.innerText();
       assert.match(before, /Applied Patch/);
       assert.match(before, /Verification passed/);

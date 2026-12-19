@@ -1,4 +1,5 @@
 import { GROQ_ENDPOINT } from '../foundation/groq.ts';
+import { GEMINI_ENDPOINT } from '../foundation/gemini.ts';
 import { dockerProfileOf } from './real-tier-docker-profile.ts';
 import { boundConsequentialCommands, type ConsequentialConfiguration, type ConsequentialCommands } from './real-tier-consequential-admission.ts';
 import { workspaceHostProvider, type WorkspaceHostProvider } from '../foundation/docker-workspace-host.ts';
@@ -178,8 +179,7 @@ function build(profile: RealTierProfile, dependencies: RealTierDependencies, sta
   const pinnedHost = dependencies.host === undefined ? undefined : pinnedHostOf(dependencies.host);
   if (dependencies.host !== undefined && !pinnedHost) return unavailable('docker-host-invalid', '$.host');
   const spawn = dependencies.spawn ?? structuredSpawn;
-  // The controller builds before the manager that resolves its per-workspace binding, so the
-  // binding closure reads the manager once it exists; before that it has nothing to resolve.
+  // Controller bindings resolve lazily after manager construction.
   const wired: { manager?: DockerWorkspaceManager } = {};
   let controller: DockerLifecycleController;
   let workspaceManager: DockerWorkspaceManager;
@@ -203,11 +203,9 @@ function build(profile: RealTierProfile, dependencies: RealTierDependencies, sta
   } catch {
     return unavailable('docker-profile-invalid', '$.image');
   }
-  // The template pins the Git HEAD as every delivery revision, so HEAD is the default: a profile
-  // digest here would make the no-argument factory stale against the host file it is printed for.
+  // Match the host template's default delivery revision.
   const revision = dependencies.revision ?? gitHead(dependencies.repositoryRoot ?? process.cwd());
-  // No catch here: the profile already validated the credential, the endpoint, the pricing and both
-  // run limits, so anything that throws is a programming error and must surface, not be relabelled.
+  // Configuration is already validated; construction failures must surface.
   const runLimiter = createRunUsageLimiter({
     totalModelCalls: profile.limits.totalModelCalls,
     perRunInputTokens: profile.runLimits.perRunInputTokens,
@@ -274,7 +272,10 @@ function build(profile: RealTierProfile, dependencies: RealTierDependencies, sta
     status: 'assembly-ready',
     workspaceHost: dependencies.host ? async () => dependencies.host as TrustedDockerHost : workspaceHostProvider(dependencies.spawn, profile.workspaceLifecycle, dependencies.workspaceProvisioning),
     runUsageCountersFor: runLimiter.countersFor,
-    providerIdentity: Object.freeze({ providerId: profile.endpoint.href === GROQ_ENDPOINT ? 'provider-groq' : 'provider-deepseek', modelId: profile.endpoint.model }),
+    providerIdentity: Object.freeze({
+      providerId: profile.endpoint.href === GEMINI_ENDPOINT ? 'provider-gemini' : profile.endpoint.href === GROQ_ENDPOINT ? 'provider-groq' : 'provider-deepseek',
+      modelId: profile.endpoint.model,
+    }),
     profile,
     metadata: metadataOf(profile),
     owners,

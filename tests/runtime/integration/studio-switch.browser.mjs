@@ -54,6 +54,7 @@ try {
       page.on('pageerror', error => errors.push(error.message));
       const select = workflow => page.click('[data-conv-wf=' + workflow + ']');
       async function apply(value) {
+        if (!(await page.locator('#conv-token-input').isVisible())) await page.locator('#conv-operator summary').click();
         await page.fill('#conv-token-input', value);
         await page.click('#conv-btn-token');
       }

@@ -19,6 +19,7 @@ export function parseWorkspaceUiArgs(args: readonly string[]): WorkspaceUiCliArg
   let rerankOnnxPath: string | undefined;
   let proxyTimeoutMs: number | undefined;
   let repoRoot: string | undefined;
+  let storeRoot: string | undefined;
   let port = DEFAULT_PORT;
 
   for (let i = 0; i < args.length; i++) {
@@ -31,6 +32,10 @@ export function parseWorkspaceUiArgs(args: readonly string[]): WorkspaceUiCliArg
       const value = args[++i];
       if (repoRoot !== undefined || !value?.trim() || value.startsWith('--')) throw new Error('INVALID_REPO_ROOT: expected one --repo-root directory');
       repoRoot = value;
+    } else if (arg === '--store-root') {
+      const value = args[++i];
+      if (storeRoot !== undefined || !value?.trim() || value.startsWith('--')) throw new Error('INVALID_STORE_ROOT: expected one --store-root directory');
+      storeRoot = value;
     } else if (arg === '--standalone') {
       standalone = true;
     } else if (arg === '--live') {
@@ -88,6 +93,7 @@ export function parseWorkspaceUiArgs(args: readonly string[]): WorkspaceUiCliArg
     live,
     token,
     port,
+    ...(storeRoot === undefined ? {} : { storeRoot }),
     ...(repoRoot !== undefined ? { repoRoot, harnessRoot: process.cwd() } : {}),
     ...(uc02Artifacts ? { uc02Artifacts } : {}),
     ...(proxyTimeoutMs === undefined ? {} : { proxyTimeoutMs }),

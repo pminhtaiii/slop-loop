@@ -34,6 +34,7 @@ import { runUC03GraphV02 } from '../../../src/uc03/graph-v02.ts';
 import { sha256Text } from '../../../src/uc01/contracts.ts';
 import { createVolumeSpawn } from '../support/docker-volume-spawn.ts';
 import { createGroqCompatFetch } from '../support/review/groq-compat-fetch.ts';
+import { loadRealTierProfile } from '../../../src/runtime/real-tier-profile.ts';
 import { attachRealBoundReviewConfig, approveConsole } from '../support/review/real-bound-review.ts';
 import { judgeC16Report } from './uc03-success-real-c16.ts';
 
@@ -315,16 +316,23 @@ test('T011 real-owner bound review: realTierReviewerAdmission binds reviewContex
   }
 });
 
-test('T011 real integrated review: live provider, durable owners and isolated Docker target complete Deliver', { timeout: 300_000 }, async t => {
+const liveReviewTimeout = process.env['UC06_REAL_RETAIN_STATE'] === '1' ? 900_000 : 300_000;
+
+test('T011 real integrated review: live provider, durable owners and isolated Docker target complete Deliver', { timeout: liveReviewTimeout }, async t => {
   const rawProfilePath = process.env['UC03_REAL_TIER_PROFILE'];
-  const apiKey = process.env['ANTHROPIC_API_KEY'];
-  if (process.env['UC06_RUN_REAL_INTEGRATION'] !== '1' || !rawProfilePath || !apiKey) {
-    t.skip('Real T011 requires UC06_RUN_REAL_INTEGRATION=1, UC03_REAL_TIER_PROFILE, ANTHROPIC_API_KEY, and running Docker daemon');
+  if (process.env['UC06_RUN_REAL_INTEGRATION'] !== '1' || !rawProfilePath) {
+    t.skip('Real T011 requires UC06_RUN_REAL_INTEGRATION=1, UC03_REAL_TIER_PROFILE and running Docker daemon');
     return;
   }
 
   const hostProfile = JSON.parse(readFileSync(rawProfilePath, 'utf8')) as Record<string, unknown>;
+  const preflight = loadRealTierProfile(process.env);
+  assert.ok(preflight.ok, preflight.ok ? undefined : `Real profile refused: ${preflight.reasonCode}`);
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'uc06-t011-real-')));
+  const retainState = process.env['UC06_REAL_RETAIN_STATE'] === '1';
+  if (retainState && process.env['UC06_REAL_REPORT_OUT']) {
+    writeFileSync(process.env['UC06_REAL_REPORT_OUT'], JSON.stringify({ outcome: 'started', runRoot: dir, storeRoot: join(dir, 'state', 'store') }, null, 2));
+  }
   const compatFetch = createGroqCompatFetch();
   let provisionedContainerId: string | undefined;
 
@@ -396,7 +404,7 @@ test('T011 real integrated review: live provider, durable owners and isolated Do
     );
 
     const assembly = resolveRealTierAssembly({
-      env: { ...process.env, UC03_REAL_TIER_PROFILE: profilePath, ANTHROPIC_API_KEY: apiKey },
+      env: { ...process.env, UC03_REAL_TIER_PROFILE: profilePath },
       stateRoot: seeded.stateRoot,
       revision: gitHead(process.cwd()),
       fetch: compatFetch,
@@ -476,6 +484,8 @@ test('T011 real integrated review: live provider, durable owners and isolated Do
         JSON.stringify(
           {
             profileDigest: assembly.metadata.profileDigest,
+            runRoot: dir,
+            storeRoot: assembly.owners.store.baseDir,
             model: assembly.providerIdentity.modelId,
             dockerImageId: assembly.profile.image.imageId,
             dockerServerVersion: readiness.ok ? readiness.dockerServerVersion : null,
@@ -494,6 +504,6 @@ test('T011 real integrated review: live provider, durable owners and isolated Do
     if (provisionedContainerId) {
       execFileSync('docker', ['rm', '-f', provisionedContainerId], { stdio: 'ignore' });
     }
-    rmSync(dir, { recursive: true, force: true });
+    if (!retainState) rmSync(dir, { recursive: true, force: true });
   }
 });
