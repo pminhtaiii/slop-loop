@@ -1,29 +1,17 @@
+import { RAG_CHAT } from './studio-rag-chat.ts';
 /**
  * Browser client slice for Conversational Studio Ask Codebase (UC-02).
  * Uses streaming SSE activity updates, single authorized refreshes, safe textContent DOM,
  * same-session follow-ups, expired-session draft recovery, and zero periodic polling.
  */
 export const CONVERSATION_QUESTIONS_SCRIPT = String.raw`
+  ${RAG_CHAT}
   sliceHandlers.questions = (function () {
-    function renderCitation(card, cit, ctx) {
-      var loc = (cit.path || "file") + ":" + (cit.startLine || 1) + (cit.endLine && cit.endLine !== cit.startLine ? "-" + cit.endLine : "");
-      var det = ctx.h("details", "conv-artifact");
-      var sumText = loc + (cit.symbol ? " · " + cit.symbol : "");
-      det.appendChild(ctx.h("summary", "conv-artifact-head mono", sumText));
-      det.appendChild(ctx.h("pre", null, cit.excerpt || ("Verified span " + loc)));
-      card.appendChild(det);
-    }
-
-    function renderTurnResult(card, result, ctx) {
+    function renderTurnResult(card, result, ctx, turn) {
       if(ctx.state.questions.autoTarget && (result.kind==="insufficient-evidence" || (result.status==="completed"&&!result.citations?.length&&!result.clarification))){
         card.appendChild(ctx.h("p",null,"Insufficient evidence to answer this question."));
       } else if (Array.isArray(result.claims) && result.claims.length) {
-        result.claims.forEach(function (cl) {
-          var cell = ctx.h("div", "conv-kv-cell");
-          if (cl.kind) cell.appendChild(ctx.h("div", "conv-kv-label", cl.kind));
-          cell.appendChild(ctx.h("p", null, cl.text || ""));
-          card.appendChild(cell);
-        });
+        result.claims.forEach(function(cl){renderRagClaim(card,cl,result);});
       } else if (result.answer || result.explanation || result.message) {
         card.appendChild(ctx.h("p", null, result.answer || result.explanation || result.message));
       }
@@ -45,12 +33,7 @@ export const CONVERSATION_QUESTIONS_SCRIPT = String.raw`
         card.appendChild(ul);
       }
 
-      if (Array.isArray(result.citations) && result.citations.length) {
-        card.appendChild(ctx.h("div", "conv-label", "Cited Files (" + result.citations.length + ")"));
-        result.citations.forEach(function (cit) {
-          renderCitation(card, cit, ctx);
-        });
-      }
+      ragActions(card,result,turn);
     }
 
     function syncComposer(ctx) {
@@ -67,8 +50,8 @@ export const CONVERSATION_QUESTIONS_SCRIPT = String.raw`
       if (promptInput) {
         promptInput.placeholder =
           q.sessionId && q.taskId && q.taskId !== "pending" && !q.expired
-            ? "Ask a follow-up question in this session..."
-            : "Ask a read-only question about the codebase...";
+            ? "Hỏi tiếp về mã nguồn…"
+            : "Đặt câu hỏi về mã nguồn…";
       }
     }
 
@@ -114,7 +97,7 @@ export const CONVERSATION_QUESTIONS_SCRIPT = String.raw`
         var completed = snap.status === "completed" || Boolean(snap.clarification);
         if (same && !lastTurn.result) {
           if (completed || q.expired) {
-            lastTurn.result = snap;
+            lastTurn.result = snap;q.scroll=true;
             lastTurn.failed = false;
             lastTurn.error = null;
           } else {
@@ -140,6 +123,9 @@ export const CONVERSATION_QUESTIONS_SCRIPT = String.raw`
       ++q.generation;
       var draft = q.freshDraft || q.draft || "";
       q.sessionId = null;
+      q.project = null;
+      q.turns = [];
+      q.lastResult = null;
       q.autoTarget = null;
       clearAuto(q);
       q.sessionVersion = 0;
@@ -169,8 +155,9 @@ export const CONVERSATION_QUESTIONS_SCRIPT = String.raw`
         if(q.autoTarget)thread.appendChild(ctx.h("p",null,"Auto selected Ask codebase for "+q.autoTarget));
         if (!q.turns.length) {
           var intro = ctx.h("div", "conv-card");
-          intro.appendChild(ctx.h("strong", null, "Ask codebase (Read-only UC-02)"));
-          intro.appendChild(ctx.h("p", "muted", "Ask a repository question to watch live retrieval progress, inspect cited file spans, and continue in the same session."));
+          intro.classList.add("rag-welcome");
+          intro.appendChild(ctx.h("strong", null, "Bạn muốn tìm hiểu gì về mã nguồn?"));
+          intro.appendChild(ctx.h("p", "muted", "Đặt câu hỏi, kiểm tra từng trích dẫn và hỏi tiếp trong cùng cuộc trò chuyện."));
           thread.appendChild(intro);
         }
 
@@ -184,17 +171,19 @@ export const CONVERSATION_QUESTIONS_SCRIPT = String.raw`
           head.appendChild(ctx.h("strong", null, "Ask codebase"));
           head.appendChild(ctx.h("span", "conv-badge", statusText));
           card.appendChild(head);
+          if(turn.result){card.classList.add("rag-answer"); head.className="rag-name";head.firstChild.textContent="slop-loop";}
 
           ctx.renderActivityDetails(card, turn.activityId, !turn.result && !turn.error);
 
           if (turn.result) {
-            renderTurnResult(card, turn.result, ctx);
+            renderTurnResult(card, turn.result, ctx, turn);
           } else if (turn.error) {
             card.appendChild(ctx.h("p", "bad-text", turn.error));
           }
           thread.appendChild(card);
         });
 
+        if(q.scroll){ q.scroll=false; thread.lastChild?.scrollIntoView?.({block:"nearest"}); }
         if (ctx.state.streamBroken && !q.admitting) {
           var recCard = ctx.h("div", "conv-card error");
           recCard.setAttribute("role", "status");
@@ -292,7 +281,7 @@ export const CONVERSATION_QUESTIONS_SCRIPT = String.raw`
           q.attach = function () {
             q.attach = null;
             ctx.state.pendingSubmit = true;
-            ctx.setStatus("Submitted");
+            q.scroll=true;ctx.setStatus("Submitted");
             ctx.renderAll();
 
             ctx.connectActivityStream(activityId, {

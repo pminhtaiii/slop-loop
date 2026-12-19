@@ -96,7 +96,11 @@ try {
           ...session,
           operationId: 'op' + turns,
           status: 'completed',
-          result: { kind: 'answered', claims: [{ text: 'Controlled answer ' + turns }], citations: [{ path: 'src/a.py', range: { startLine: 2, endLine: 4 }, excerpt: 'return value' }] },
+          result: {
+            kind: 'answered',
+            claims: [{ text: 'Controlled answer ' + turns, evidence: [{ evidenceId: 'issued', range: { startLine: 2, endLine: 4 } }] }],
+            citations: [{ evidenceId: 'issued', path: 'src/a.py', range: { startLine: 2, endLine: 4 }, excerpt: 'return value' }],
+          },
         });
       }
       if (path === '/api/catalog') return send({ repositoryIds: ['repo'], checkSetIds: ['checks'] });
@@ -254,8 +258,19 @@ try {
           await page.getByText('Controlled answer ' + i).waitFor();
         }
         assert.equal(turns, 2);
+        await page.locator('.rag-ref').last().click();
+        assert.equal(await page.locator('#rag-panel .rag-line span').innerText(), 'return value');
+        assert.equal(await page.locator('#rag-panel .rag-line i').innerText(), '2');
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+        await page.keyboard.press('Escape');
+        await page.click('#rag-new');
+        assert.equal(await page.locator('.rag-answer').count(), 0);
+        await page.click('.rag-recent');
+        assert.equal(await page.locator('.rag-answer').count(), 2);
+        assert.equal(turns, 2);
         await page.getByText('src/a.py:2-4').first().press('Enter');
         await page.getByText('return value').first().waitFor();
+        await page.keyboard.press('Escape');
         accounting = true;
         await page.route(
           '**/api/conversations/questions/session/tasks/task/turns',

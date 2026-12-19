@@ -15,7 +15,10 @@ export function renderConversationUiHtml(
   repositoryName = '',
   prepared = false,
   auto = false,
+  questionRepo = '',
+  questionModel = '',
 ): string {
+  const escape = (s: string) => s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -27,6 +30,7 @@ export function renderConversationUiHtml(
 <body data-repository="${/^[a-zA-Z0-9._:-]+$/u.test(repositoryId) ? repositoryId : ''}" data-initial-wf="${initialWorkflow}">
   <aside class="conv-sidebar">
     <div class="conv-brand">slop-loop</div>
+    <button id="rag-new" class="rag-only" type="button">＋ Đoạn chat mới</button>
     ${repositoryName ? '<div class="muted">Triage repository: ' + repositoryName.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;') + '</div>' : ''}
     <div class="conv-label">Workflows</div>
     <nav class="conv-nav" id="conv-wf-nav" aria-label="Workflow navigation">
@@ -37,14 +41,17 @@ export function renderConversationUiHtml(
       <button type="button" data-conv-wf="recovery">Task recovery</button>
       <button type="button" data-conv-wf="review">Verified review</button>
     </nav>
+    <div id="rag-history" class="rag-only"></div>
     <div class="conv-label">Operator Access</div>
     <label class="muted" for="conv-token-input">Operator token (memory only)</label>
     <input class="conv-input" id="conv-token-input" type="password" placeholder="Operator token" autocomplete="off" />
     <button type="button" id="conv-btn-token">Apply token</button>
   </aside>
+  <aside hidden id="rag-panel" aria-label="Nguồn tham chiếu"></aside>
   <main class="conv-main">
     <header class="conv-topbar">
-      <strong>Conversational Studio</strong>
+      <strong class="other-title">Conversational Studio</strong>
+      <strong class="rag-only" id="rag-project">${escape(questionRepo || 'Hỏi đáp mã nguồn')}</strong><span id="rag-title" class="rag-only"></span><span class="rag-only muted">Chỉ đọc</span>
       ${controlled ? '<span class="conv-badge">Controlled data</span>' : ''}
       <span class="conv-badge" id="conv-status-badge">Ready</span>
       <span class="grow"></span>
@@ -79,6 +86,7 @@ export function renderConversationUiHtml(
           <textarea id="conv-prompt-input" rows="2" aria-label="Conversation request" placeholder="Ask a repository question or describe the bug to repair..."></textarea>
           <button type="submit" class="primary" id="conv-submit-btn">Send</button>
         </div>
+        <div class="rag-only rag-meta"><span id="rag-repo"></span><span>${escape(questionModel)}</span></div>
       </form>
     </div>
   </main>

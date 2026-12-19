@@ -1,3 +1,4 @@
+import type { StudioExcerpts } from './studio-question-excerpts.ts';
 /**
  * Loopback HTTP reverse proxy and JSON error responses for Coding Agent Studio.
  * Preserves host/origin boundaries and delegates conversational local endpoints.
@@ -116,6 +117,7 @@ export interface ConversationDispatchOptions {
   readonly proxyToken: string;
   readonly activityRegistry: WorkspaceActivityRegistry;
   readonly triageRoute: (req: IncomingMessage, res: ServerResponse, path: string, scope: string) => Promise<boolean>;
+  readonly excerpts?: StudioExcerpts | undefined;
   readonly getUc02TargetUrl: () => string | undefined;
   readonly repairTimeoutMs?: number;
   readonly getRepairTargetUrl: () => string | undefined;
@@ -151,6 +153,7 @@ export function tryDispatchConversationApi(opts: ConversationDispatchOptions): b
     void handleConversationQuestionsRoute(req, res, urlPath, callerScope, {
       activity: activityRegistry,
       getUc02TargetUrl: opts.getUc02TargetUrl,
+      excerpts: opts.excerpts,
       operatorToken: proxyToken,
       fetch: opts.fetch,
     })

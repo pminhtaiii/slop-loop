@@ -1,3 +1,4 @@
+import type { StudioExcerpts } from './studio-question-excerpts.ts';
 /**
  * Live UC-02 (Ask Codebase) HTTP upstream for `workspace-ui --live`.
  * Lazily initializes the Mục 5 index, Gemini provider, and UC-02 HTTP server on first request.
@@ -162,6 +163,7 @@ function createLightweightRerankerPort(): QuestionRerankerPort {
 }
 
 export async function createLiveUc02Upstream(options: {
+  readonly excerpts?: StudioExcerpts | undefined;
   readonly repoRoot: string;
   readonly storeRoot: string;
   readonly operatorToken: string;
@@ -213,6 +215,7 @@ export async function createLiveUc02Upstream(options: {
             modelId: gemini.modelId,
             endpointBase: gemini.endpointBase,
             maxResponseBytes: 65_536,
+            ...(options.excerpts ? { onRequestObserved: options.excerpts.observe } : {}),
             rateLimiter,
             fetch: options.fetch ?? globalThis.fetch,
           });

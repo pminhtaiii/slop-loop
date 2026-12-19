@@ -1,3 +1,4 @@
+import type { StudioExcerpts } from './studio-question-excerpts.ts';
 /** Conversational UC-02 HTTP & SSE adapter: admission, capacity before dispatch, completion reads, and sanitization. */
 
 import { type Tracked, type AutoQuestionReservation, sessionExpired, trackerFor, questionEvictions, pendingQuestion, questionDigest } from './studio-question-sessions.ts';
@@ -11,6 +12,7 @@ import { matchWorkspaceRoute } from './workspace-ui-routes.ts';
 
 export interface ConversationQuestionsContext {
   readonly activity: WorkspaceActivityRegistry;
+  readonly excerpts?: StudioExcerpts | undefined;
   readonly getUc02TargetUrl: () => string | undefined;
   readonly operatorToken: string;
   readonly fetch?: typeof globalThis.fetch | undefined;
@@ -124,7 +126,7 @@ async function finishQuestion(r: Runner, actId: string, t: Tracked, sid: string,
   const st = str(op['status']) ?? 'failed';
   const ver = posInt(op['sessionVersion'], t.ver);
   const turnId = str(op['turnId']) ?? t.turnId;
-  const snap = buildSnap(sid, ver, false, taskId, turnId, st, rec(op['result']) ? op['result'] : null, r.ctx.operatorToken);
+  const snap = buildSnap(sid, ver, false, taskId, turnId, st, rec(op['result']) ? op['result'] : null, r.ctx.operatorToken, t.selectedFetch ? undefined : r.ctx.excerpts);
   Object.assign(t, { ver, taskId, turnId, expired: false, clarId: snap.clarification?.clarificationId ?? null });
   const fields = { sessionId: t.studioId ?? sid, taskId, ...(turnId ? { turnId } : {}), sessionVersion: ver };
   if (snap.kind === 'awaiting-clarification' || st === 'completed') {
