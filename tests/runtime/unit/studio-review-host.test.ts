@@ -115,7 +115,7 @@ test('held authority, changed generation and unverified owner states withhold re
   }
 });
 
-test('tampered receipt and unsupported findings never become accepted evidence', async t => {
+test('a tampered receipt never becomes accepted evidence', async t => {
   const f = await fixture(t);
   const [name] = await readdir(join(f.root, 'review-evidence', 'records'));
   assert.ok(name);
@@ -126,16 +126,27 @@ test('tampered receipt and unsupported findings never become accepted evidence',
   assert.equal(await f.host.current(f.state.taskId), null);
 });
 
-test('a redirected or nonregular control head cannot authorize review inspection', async t => {
+test('a nonregular control head cannot authorize review inspection', async t => {
   const f = await fixture(t);
   const controlPath = join(f.dir, 'control.json');
   await rm(controlPath);
   await mkdir(controlPath);
   assert.equal(await f.host.current(f.state.taskId), null);
+});
+
+test('a redirected control head cannot authorize review inspection', async t => {
+  const f = await fixture(t);
+  const controlPath = join(f.dir, 'control.json');
   await rm(controlPath, { recursive: true });
   const target = join(f.root, 'other-control.json');
   await writeFile(target, JSON.stringify(f.control));
-  await symlink(target, controlPath, 'file');
+  try {
+    await symlink(target, controlPath, 'file');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EPERM') throw error;
+    t.skip('This Windows account cannot create file symlinks.');
+    return;
+  }
   assert.equal(await f.host.current(f.state.taskId), null);
 });
 
