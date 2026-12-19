@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, readdir, rm, writeFile, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { computeCanonicalSha256 as hash, computeCheckSetDigest, validateTaskState } from '../../../src/contracts/foundation/uc03.ts';
@@ -123,6 +123,19 @@ test('tampered receipt and unsupported findings never become accepted evidence',
   const record = JSON.parse(await readFile(path, 'utf8'));
   record.ack.observationDigest = hash('tampered');
   await writeFile(path, JSON.stringify(record));
+  assert.equal(await f.host.current(f.state.taskId), null);
+});
+
+test('a redirected or nonregular control head cannot authorize review inspection', async t => {
+  const f = await fixture(t);
+  const controlPath = join(f.dir, 'control.json');
+  await rm(controlPath);
+  await mkdir(controlPath);
+  assert.equal(await f.host.current(f.state.taskId), null);
+  await rm(controlPath, { recursive: true });
+  const target = join(f.root, 'other-control.json');
+  await writeFile(target, JSON.stringify(f.control));
+  await symlink(target, controlPath, 'file');
   assert.equal(await f.host.current(f.state.taskId), null);
 });
 

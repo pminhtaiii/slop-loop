@@ -22,6 +22,10 @@ async function ordinaryPath(root: string, path: string): Promise<boolean> {
   }
 }
 
+async function ordinaryFile(root: string, path: string): Promise<boolean> {
+  return (await ordinaryPath(root, path)) && (await lstat(path)).isFile();
+}
+
 // Discovery is bounded and conveys no authority. The owner and exact store load authorize the result.
 async function findObservation(root: string, taskId: string, reviewId: string) {
   const records = join(root, 'review-evidence', 'records');
@@ -69,7 +73,9 @@ export function createReviewHost(ctx: { readonly storeRoot: string }): ReviewHos
     async current(taskId) {
       if (!isSafeStorageId(taskId)) return null;
       const store = new DurableStore(root);
-      if (!(await ordinaryPath(root, join(store.claimDir, taskId, 'v02', 'task.json')))) return null;
+      const taskPath = join(store.claimDir, taskId, 'v02', 'task.json');
+      const controlPath = join(store.claimDir, taskId, 'v02', 'control.json');
+      if (!(await ordinaryFile(root, taskPath)) || !(await ordinaryFile(root, controlPath))) return null;
       const owner = new DurableStatePortV02({ store, taskId });
       const state = await owner.loadTask(taskId);
       if (!state || state.node !== 'Deliver' || state.outcome !== 'COMPLETED' || !state.latestReviewRef || !state.reviewRefs?.includes(state.latestReviewRef)) return null;
@@ -110,6 +116,7 @@ export function createReviewHost(ctx: { readonly storeRoot: string }): ReviewHos
       };
       const loaded = validateLoadReviewObservationResult(await evidence.loadObservation(request), request);
       if (!loaded.ok || loaded.value.outcome !== 'found' || hash(loaded.value.observation) !== hash(observation)) return null;
+      if (!(await ordinaryFile(root, taskPath)) || !(await ordinaryFile(root, controlPath))) return null;
       const after = await owner.loadTask(taskId);
       const afterAuthority = after && (await currentReviewAuthority(owner, task.value, after));
       if (hash(after) !== hash(state) || hash(afterAuthority ?? null) !== hash(authority)) return null;
