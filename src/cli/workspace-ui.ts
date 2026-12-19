@@ -30,6 +30,7 @@ export { proxyRequest };
 import { createStudioActivity, type StudioOwners } from '../runtime/studio-activity.ts';
 import { createRecoveryOwner } from '../runtime/studio-recovery.ts';
 import { inspectReview, type ReviewHost } from '../runtime/studio-review.ts';
+import { createReviewHost } from '../runtime/studio-review-host.ts';
 
 export interface WorkspaceUiCliArgs {
   readonly studio?: { targets?: StudioTargets; intake?: IntakeProvider; auto?: IntakeProvider; recovery?: StudioOwners['recovery']; reviewHost?: ReviewHost };
@@ -152,10 +153,11 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
     storeRoot,
     fetch: options.fetch,
   };
+  const reviewHost = options.studio?.reviewHost ?? createReviewHost(ucCtx);
   const studio = createStudioActivity(
     {
       recovery: options.studio?.recovery ?? createRecoveryOwner(ucCtx),
-      review: input => inspectReview(options.studio?.reviewHost, input),
+      review: input => inspectReview(reviewHost, input),
     },
     proxyTimeoutMs,
   );
