@@ -42,6 +42,14 @@ test('malformed JSON, unknown action fields, and invalid actions are rejected id
 
   const badAction = JSON.stringify({ kind: 'inspect', proposalId: 'p1', operation: 'delete_all', args: { path: 'x' }, commentary: { text: 'note', purpose: 'intention' } });
   assert.equal(parseCoderProposalWithCommentary(badAction).result.ok, false);
+
+  // Own "__proto__" key alongside commentary must still be rejected as UNKNOWN_PROPERTY.
+  const protoInjection =
+    '{"kind":"inspect","proposalId":"prop-1","operation":"read_file","args":{"path":"src/calculator.py"},"__proto__":{"x":1},"commentary":{"text":"note","purpose":"observation"}}';
+  assert.equal(parseCoderProposal(protoInjection).ok, false);
+  const protoRes = parseCoderProposalWithCommentary(protoInjection);
+  assert.equal(protoRes.result.ok, false);
+  assert.equal(protoRes.result.errors[0]?.code, 'UNKNOWN_PROPERTY');
 });
 
 test('bindCommentaryUpdate rejects spoofed role, drops foreign refs, redacts secrets, and never certifies outcomes', () => {

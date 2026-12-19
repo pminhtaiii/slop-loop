@@ -1,5 +1,5 @@
 /** Conversational UC-03 repair & UC-05 approval HTTP/SSE route handler for Studio. */
-import { admitOperation, emitRepairOutcomeNotice, emitRepairStartNotices, projectRepair } from './workspace-ui-repair-projection.ts';
+import { admitOperation, commentarySeenSet, emitRepairOutcomeNotice, emitRepairStartNotices, projectRepair } from './workspace-ui-repair-projection.ts';
 import { requestTargets, type StructuredSlot } from './studio-targets.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
@@ -109,6 +109,7 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
       patches: [...operations].filter(op => op.startsWith('patch_')).length,
       baseline: operations.has('resumed') || priorCount > 0 || [...operations].some(op => op.startsWith('baseline_')),
       diff: false,
+      announced: commentarySeenSet(ctx.activity, `${o}:${String(init['id'])}`),
     };
     const id = String(init['id']);
     const stale = () => emit(aid, 'waiting', 'status_unknown', 'Stale experiment state. Reload before continuing.', id);

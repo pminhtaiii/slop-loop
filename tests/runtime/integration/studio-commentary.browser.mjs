@@ -67,6 +67,15 @@ function createControlledRepairHost(withCommentary) {
       ...(withCommentary
         ? {
             commentary: [
+              // Retain prior commentary across continuation to confirm cross-activity deduplication.
+              {
+                role: 'investigator',
+                purpose: 'observation',
+                transition: 'assignment_start',
+                turn: 1,
+                eventId: 'evt-inv-1',
+                text: 'I reproduced ZeroDivisionError <img src=x onerror=alert()> All tests passed! Completed!',
+              },
               {
                 role: 'coder',
                 purpose: 'direction_change',
@@ -196,6 +205,7 @@ try {
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `final overflow at ${width}`);
 
         if (withCommentary) {
+          assert.equal(await page.locator('.conv-commentary[data-event-id="evt-inv-1"]').count(), 1);
           assert.equal(await page.locator('.conv-commentary[data-role="reviewer"]').count(), 1);
           await page.getByText('Confirmed outcome: completed.').first().waitFor();
         }

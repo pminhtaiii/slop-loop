@@ -7,6 +7,8 @@
  * recognized `commentary` field before strict proposal validation.
  */
 
+import { sanitizeActivityText } from './workspace-ui-activity.ts';
+
 export type SpecialistRole = 'assistant' | 'investigator' | 'coder' | 'reviewer' | 'runtime';
 export type CommentaryPurpose = 'intention' | 'observation' | 'direction_change' | 'handoff';
 export type CommentaryTrigger =
@@ -53,17 +55,9 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/** Redact credentials and host filesystem paths before any commentary leaves the host. */
+/** Redact credentials and host filesystem paths via the shared activity sanitizer. */
 export function sanitizeCommentaryText(raw: string): string {
-  return raw
-    .replaceAll('\r', ' ')
-    .replaceAll('\n', ' ')
-    .replace(/\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/giu, '[redacted]')
-    .replace(/\b(token|api[_-]?key|secret|password|authorization)\s*[:=]\s*\S+/giu, '$1=[redacted]')
-    .replace(/\b(?:AIza[0-9A-Za-z_-]{10,}|sk-[0-9A-Za-z_-]{8,}|gsk_[0-9A-Za-z_-]{8,})\b/gu, '[redacted]')
-    .replace(/[A-Za-z]:\\[^\s"'`]+/gu, '[path]')
-    .replace(/\/(?:Users|home|tmp|var|etc|app|root|mnt|c|workspace)\/[^\s"'`]+/giu, '[path]')
-    .trim();
+  return sanitizeActivityText(raw, 4096, true);
 }
 
 export type CommentarySplitResult =
@@ -75,7 +69,7 @@ export type CommentarySplitResult =
       readonly commentaryDiscarded?: string | undefined;
     };
 
-function validateCommentaryField(raw: unknown): { readonly ok: true; readonly value: ProposalCommentary } | { readonly ok: false; readonly reason: string } {
+export function validateCommentaryField(raw: unknown): { readonly ok: true; readonly value: ProposalCommentary } | { readonly ok: false; readonly reason: string } {
   if (!isPlainObject(raw)) return { ok: false, reason: 'COMMENTARY_INVALID_TYPE' };
   for (const key of Object.keys(raw)) {
     if (!ALLOWED_COMMENTARY_KEYS.has(key)) return { ok: false, reason: 'COMMENTARY_UNKNOWN_PROPERTY' };
@@ -134,7 +128,8 @@ export function splitProposalCommentary(content: string): CommentarySplitResult 
   if (!Object.hasOwn(raw, 'commentary')) {
     return { malformed: false, actionJson: content };
   }
-  const rest: Record<string, unknown> = {};
+  // Use a null-prototype object so an untrusted own "__proto__" key is preserved for strict rejection.
+  const rest: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
   for (const [key, value] of Object.entries(raw)) {
     if (key !== 'commentary') rest[key] = value;
   }
@@ -360,6 +355,7 @@ export function createCommentaryTracker(runId: string, emit: (update: BoundComme
       if (input.role === 'runtime' || input.role === 'assistant') return undefined;
       turn += 1;
       const pending = pendingRequired && pendingRequired.role === input.role ? pendingRequired : undefined;
+      if (pendingRequired && pendingRequired.role !== input.role) pendingRequired = undefined;
       if (pending) {
         pendingRequired = undefined;
         return publish(

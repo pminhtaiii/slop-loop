@@ -33,9 +33,9 @@ export const CONVERSATION_COMMENTARY = String.raw`
     return card;
   }
 
-  function renderCommentaryFeed(container, events) {
+  function renderCommentaryFeed(container, events, sharedSeen) {
     if (!Array.isArray(events) || !events.length) return;
-    var seen = {};
+    var seen = sharedSeen || {};
     var feed = h("section", "conv-commentary-feed");
     feed.setAttribute("aria-label", "Specialist commentary and confirmed updates");
     var count = 0;

@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import test from 'node:test';
 import { createCoderAgent } from '../../../src/uc03/agent.ts';
-import { type BoundCommentaryUpdate } from '../../../src/runtime/specialist-commentary.ts';
+import { createCommentaryTracker, type BoundCommentaryUpdate } from '../../../src/runtime/specialist-commentary.ts';
 import { observeCommentary } from '../../../src/runtime/repair-commentary.ts';
 import { createWorkspaceActivityRegistry } from '../../../src/runtime/workspace-ui-activity.ts';
-import { emitRepairOutcomeNotice, emitRepairStartNotices, projectRepair } from '../../../src/runtime/workspace-ui-repair-projection.ts';
+import { commentarySeenSet, emitRepairOutcomeNotice, emitRepairStartNotices, projectRepair } from '../../../src/runtime/workspace-ui-repair-projection.ts';
 import { startWorkspaceUiServer } from '../../../src/cli/workspace-ui.ts';
 import { createFixtureBugTask, createFixtureProviderRequest, createFixtureTaskState } from '../support/uc03/port-fixtures.ts';
 import type { ProviderRequest, RepositoryPort } from '../../../src/contracts/foundation/uc03.ts';
@@ -199,4 +199,48 @@ test('older host without commentary still emits milestones cleanly and disconnec
   // Closing all subscribers leaves emit safe without throwing.
   activity.closeAll();
   assert.doesNotThrow(() => emitRepairOutcomeNotice(activity, alloc.activityId, 'exp-old', 'incomplete'));
+});
+
+test('cross-activity projection deduplicates retained commentary and scopes pending fallback across transitions', () => {
+  const activity = createWorkspaceActivityRegistry();
+  const a1 = activity.allocate({ ownerScope: 's1', workflow: 'repair', bindingKey: 'start-1' });
+  const a2 = activity.allocate({ ownerScope: 's1', workflow: 'repair', bindingKey: 'cont-1' });
+  assert.equal(a1.ok && a2.ok, true);
+  if (!a1.ok || !a2.ok) return;
+
+  const seen = commentarySeenSet(activity, 'http://127.0.0.1:1:exp-dup');
+  const prior = [{ role: 'investigator', text: 'Initial finding', purpose: 'observation', eventId: 'evt-keep-1', turn: 1 }];
+  projectRepair(activity, a1.activityId, { id: 'exp-dup', status: 'waiting-approval', milestones: [], commentary: prior }, { idx: 0, baseline: false, diff: false, patches: 0, announced: seen });
+  projectRepair(
+    activity,
+    a2.activityId,
+    {
+      id: 'exp-dup',
+      status: 'completed',
+      milestones: [{ kind: 'patch_applied', outcome: 'success' }],
+      commentary: [...prior, { role: 'coder', text: 'Applied fix after approval', purpose: 'intention', eventId: 'evt-new-2', turn: 2 }],
+    },
+    { idx: 0, baseline: false, diff: false, patches: 0, announced: seen },
+  );
+  // First commentary event must NOT be re-emitted onto the continuation activity.
+  assert.equal(seen.has('evt-keep-1'), true);
+  assert.equal(seen.has('evt-new-2'), true);
+  assert.equal(seen.size, 2);
+
+  // Failure -> reassignment -> approval hold -> termination -> flushPendingFallback emits no leaked request.
+  const emitted: BoundCommentaryUpdate[] = [];
+  const tracker = createCommentaryTracker('run-t02', u => emitted.push(u));
+  tracker.assign('investigator', 'assignment_start');
+  tracker.confirmed('unexpected_failure', 'Tool crashed');
+  assert.equal(tracker.hasPendingRequest, true);
+  tracker.assign('coder', 'handoff');
+  assert.equal(tracker.hasPendingRequest, false);
+  tracker.confirmed('verification_failed', 'Regression failed');
+  tracker.confirmed('approval_hold');
+  assert.equal(tracker.hasPendingRequest, false);
+  tracker.confirmed('revision_requested', 'Needs null check');
+  const fallback = tracker.flushPendingFallback();
+  assert.equal(fallback?.fallback, true);
+  assert.equal(fallback?.confirmedOutcome, false);
+  assert.equal(tracker.flushPendingFallback(), undefined);
 });

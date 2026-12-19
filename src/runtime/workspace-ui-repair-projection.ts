@@ -1,5 +1,5 @@
 /** Project confirmed owner milestones once per activity, including the diff summary and safe commentary. */
-import { bindCommentaryUpdate, isSpecialistRole, MAX_COMMENTARY_UTF16, type CommentaryPurpose, type CommentaryTrigger, type SpecialistRole } from './specialist-commentary.ts';
+import { bindCommentaryUpdate, isSpecialistRole, validateCommentaryField, type CommentaryTrigger, type SpecialistRole } from './specialist-commentary.ts';
 import { emitCommentaryActivity } from './repair-commentary.ts';
 import type { WorkspaceActivityRegistry } from './workspace-ui-activity.ts';
 import { isObj } from './workspace-ui-repair-request.ts';
@@ -24,7 +24,6 @@ export interface RepairProjectionCursor {
   announced?: Set<string>;
 }
 
-const VALID_PURPOSES = new Set<CommentaryPurpose>(['intention', 'observation', 'direction_change', 'handoff']);
 const VALID_TRIGGERS = new Set<CommentaryTrigger>([
   'introduction',
   'assignment_start',
@@ -37,6 +36,27 @@ const VALID_TRIGGERS = new Set<CommentaryTrigger>([
   'interrupted',
   'terminal',
 ]);
+
+// Bounded per-registry, per-experiment deduplication across repairStartAsync -> repairContinueAsync -> repairAnswerAsync.
+const seenByRegistry = new WeakMap<WorkspaceActivityRegistry, Map<string, Set<string>>>();
+const MAX_SEEN_EXPERIMENTS = 128;
+
+export function commentarySeenSet(activity: WorkspaceActivityRegistry, experimentKey: string): Set<string> {
+  let map = seenByRegistry.get(activity);
+  if (!map) {
+    map = new Map<string, Set<string>>();
+    seenByRegistry.set(activity, map);
+  }
+  let set = map.get(experimentKey);
+  if (set) return set;
+  if (map.size >= MAX_SEEN_EXPERIMENTS) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  set = new Set<string>();
+  map.set(experimentKey, set);
+  return set;
+}
 
 function projectHostCommentary(activity: WorkspaceActivityRegistry, aid: string, exp: Obj, eid: string, seen: Set<string>): void {
   const rawList = exp['commentary'];
@@ -56,26 +76,27 @@ function projectHostCommentary(activity: WorkspaceActivityRegistry, aid: string,
     if (!isObj(item)) continue;
     const role: SpecialistRole | undefined = isSpecialistRole(item['role']) ? item['role'] : undefined;
     if (!role || role === 'runtime' || role === 'assistant') continue;
-    const rawText = typeof item['text'] === 'string' ? item['text'].trim() : '';
-    if (!rawText || rawText.length > MAX_COMMENTARY_UTF16) continue;
-    const purpose = typeof item['purpose'] === 'string' && VALID_PURPOSES.has(item['purpose'] as CommentaryPurpose) ? (item['purpose'] as CommentaryPurpose) : undefined;
-    if (!purpose) continue;
+    const checked = validateCommentaryField({
+      text: item['text'],
+      purpose: item['purpose'],
+      ...(item['evidenceRefs'] !== undefined ? { evidenceRefs: item['evidenceRefs'] } : {}),
+    });
+    if (!checked.ok) continue;
     const transition =
       typeof item['transition'] === 'string' && VALID_TRIGGERS.has(item['transition'] as CommentaryTrigger)
         ? (item['transition'] as CommentaryTrigger)
-        : 'observation' === purpose
+        : 'observation' === checked.value.purpose
           ? 'tool_phase'
           : 'assignment_start';
     const turn = typeof item['turn'] === 'number' && Number.isSafeInteger(item['turn']) && item['turn'] >= 0 ? item['turn'] : i + 1;
     const eventId = typeof item['eventId'] === 'string' && item['eventId'] ? item['eventId'] : `${runId}:c:${i + 1}`;
-    const refs = Array.isArray(item['evidenceRefs']) ? item['evidenceRefs'].filter((r): r is string => typeof r === 'string') : undefined;
     const bound = bindCommentaryUpdate({
       eventId,
       runId,
       role,
       turn,
       transition,
-      parsed: { text: rawText, purpose, ...(refs ? { evidenceRefs: refs } : {}) },
+      parsed: checked.value,
       allowedEvidenceRefs: allowedRefs,
       required: false,
       confirmedOutcome: false,
