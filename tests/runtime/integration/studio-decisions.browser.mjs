@@ -141,11 +141,15 @@ try {
         await page.fill('#experiment', 'exp');
         const read = page.waitForRequest('**/api/conversations/repairs/exp');
         const release = Promise.withResolvers();
-        await page.route('**/api/conversations/repairs/exp', async route => {
-          const response = await route.fetch();
-          await release.promise;
-          await route.fulfill({ response });
-        }, { times: 1 });
+        await page.route(
+          '**/api/conversations/repairs/exp',
+          async route => {
+            const response = await route.fetch();
+            await release.promise;
+            await route.fulfill({ response });
+          },
+          { times: 1 },
+        );
         try {
           await page.getByRole('button', { name: 'Open approval' }).click();
           await read;

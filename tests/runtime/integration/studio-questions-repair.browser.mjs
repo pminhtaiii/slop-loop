@@ -43,7 +43,9 @@ try {
           }
         : { workflowClarification: { questionId: 'clarify', questionDigest: digest, questions: [{ text: 'Which behavior?' }, { text: 'Which module?' }] } }),
       diff: { changedFiles: ['calc.py'], patch: '+return rounded' },
-      milestones: continued ? ['patch_applied', 'verification_completed', 'review_completed', 'task_completed'].map(kind => ({ kind, outcome: 'success' })) : [{ kind: 'plan_proposed', outcome: 'info', summary: 'Round the total' }],
+      milestones: continued
+        ? ['patch_applied', 'verification_completed', 'review_completed', 'task_completed'].map(kind => ({ kind, outcome: 'success' }))
+        : [{ kind: 'plan_proposed', outcome: 'info', summary: 'Round the total' }],
     });
     const host = createServer(async (req, res) => {
       const path = req.url;
@@ -265,10 +267,13 @@ try {
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
         await page.keyboard.press('Escape');
         if (width === 1280) {
-          const layout = async () => page.evaluate(() => ['.conv-sidebar', '#conv-thread', '.conv-composer:not(.hidden)'].map(selector => {
-            const { x, width } = document.querySelector(selector).getBoundingClientRect();
-            return [x, width];
-          }));
+          const layout = async () =>
+            page.evaluate(() =>
+              ['.conv-sidebar', '#conv-thread', '.conv-composer:not(.hidden)'].map(selector => {
+                const { x, width } = document.querySelector(selector).getBoundingClientRect();
+                return [x, width];
+              }),
+            );
           const ask = await layout();
           for (const workflow of ['repair', 'approval']) {
             await page.locator('[data-conv-wf=' + workflow + ']').press('Enter');
@@ -349,7 +354,10 @@ try {
         await page.fill('#conv-repair-observed', 'Incorrect');
         await page.fill('#conv-repair-expected', 'Correct');
         await switchDuringAdmission('**/api/conversations/repairs', 'repair', 'questions');
-        await page.getByText(/Request accepted/).first().waitFor();
+        await page
+          .getByText(/Request accepted/)
+          .first()
+          .waitFor();
         await page.click('[data-conv-wf=questions]');
         await page.click('[data-conv-wf=repair]');
         repairGate.resolve();
