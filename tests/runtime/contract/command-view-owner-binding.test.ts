@@ -394,7 +394,7 @@ for (const scoped of [true, false])
       for (let i = 0; i < 3; i++) {
         const action = { actionId: state.node + '-' + i, kind: 'run_command' as const, executable: check.executable, argv: check.argv, workingDirectory: 'tests', purpose: check.purpose };
         const start = performance.now();
-        const run = () => admit({ check, action, currentState: state });
+        const run = (): ReturnType<typeof admit> => admit({ check, action, currentState: state });
         const result = await (scoped ? inDockerCheck(state.node === 'Investigate' ? 'baseline' : 'verify', i + 1, run) : run());
         elapsed += performance.now() - start;
         const view = workspaceManager.getActiveCommandView(HOST_WORKSPACE);
