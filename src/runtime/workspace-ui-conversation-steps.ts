@@ -1,6 +1,6 @@
 import { CONVERSATION_COMMENTARY } from './workspace-ui-conversation-commentary.ts';
 import { toolLabels } from './repair-tools.ts';
-/** Browser-side display of admitted repair activity. Timing is local to this view. */
+/** Browser-side display of admitted repair activity. Preserve host timing across replay. */
 export const CONVERSATION_STEPS = String.raw`
 ${CONVERSATION_COMMENTARY}
   var toolLabels = ${JSON.stringify(toolLabels)};
@@ -73,6 +73,7 @@ ${CONVERSATION_COMMENTARY}
   }
 
   function waitText(since, now) {
+    if (since == null) return "Waiting for an update";
     return "Waiting for an update · " + Math.max(0, Math.floor((now-since)/1000)) + "s since last update";
   }
 
@@ -108,6 +109,7 @@ ${CONVERSATION_COMMENTARY}
     var group = h("section","repair-steps");
     group.setAttribute("aria-label","Repair history");
     var hasTools=renderTools(group,rec,id,active && !rec.terminal && !rec.interrupted && !rec.reconnecting && !state.streamBroken);
+    if (rec.partial || rec.unavailable) group.appendChild(h("p","muted","Partial history"));
     if (active) {
       var interrupted = rec.interrupted || latest?.stage === "status_unknown";
       var uncertain = state.streamBroken || rec.reconnecting || (interrupted && (!state.repair.experiment || state.repair.experiment.status === "running"));

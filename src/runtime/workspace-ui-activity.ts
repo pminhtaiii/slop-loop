@@ -48,6 +48,7 @@ export interface ActivityEventInput {
 }
 
 export interface ActivityEventPayload {
+  readonly observedAt?: number;
   readonly activityId: string;
   readonly sequence: number;
   readonly workflow: ActivityWorkflow;
@@ -352,6 +353,7 @@ export function createWorkspaceActivityRegistry(options: WorkspaceActivityRegist
         activityId,
         sequence,
         workflow: entry.workflow,
+        ...(entry.workflow === 'repair' ? { observedAt: now() } : {}),
         kind: event.kind,
         stage,
         summary: sanitizeActivityText(event.summary, 480),

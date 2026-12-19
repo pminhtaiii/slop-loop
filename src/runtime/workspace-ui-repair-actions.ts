@@ -57,6 +57,7 @@ export const REPAIR_ACTIONS = String.raw`  async function reloadState(ctx,id){
   }
   function isSup(r,ev,aid){if(!ev||ev.kind!=="waiting"||ev.stage!=="approval_pending")return false;if(r.resolvedIds[aid]||r.pendingActivityId!==aid)return true;return Boolean(ev.details&&typeof ev.details.version==="number"&&ev.details.version<r.maxExpVer);}
   function bindStart(repair,bug){
+    repair.activityIds=[];repair.toolRow=null;
     repair.submittedBug=bug;
     repair.experimentId=null;repair.experiment=null;repair.approval=null;repair.decisionRef=null;repair.maxExpVer=0;
     repair.attach=null;repair.busy=true;
@@ -67,7 +68,7 @@ export const REPAIR_ACTIONS = String.raw`  async function reloadState(ctx,id){
     var previous;
     if(bug){
       var repair=ctx.state.repair;
-      previous={experimentId:repair.experimentId,experiment:repair.experiment,submittedBug:repair.submittedBug,decisionRef:repair.decisionRef,maxExpVer:repair.maxExpVer};
+      previous={activityIds:repair.activityIds,experimentId:repair.experimentId,experiment:repair.experiment,submittedBug:repair.submittedBug,decisionRef:repair.decisionRef,maxExpVer:repair.maxExpVer};
       bindStart(repair,bug);
     }
     function select(r,id){
@@ -88,8 +89,8 @@ export const REPAIR_ACTIONS = String.raw`  async function reloadState(ctx,id){
     var r=ctx.state.repair;
     if(r.pendingActivityId)r.resolvedIds[r.pendingActivityId]=true;
     r.pendingActivityId=aid;
-    r.activityIds.push(aid);
     var callbacks=hooks(ctx,aid,bug);
+    if(!r.activityIds.includes(aid))r.activityIds.push(aid);
     r.attach=function(){
       ctx.state.pendingSubmit=true;
       ctx.connectActivityStream(aid,callbacks);
@@ -99,6 +100,7 @@ export const REPAIR_ACTIONS = String.raw`  async function reloadState(ctx,id){
   async function postAct(ctx,route,params,body,flag,relErr,bug){
     var r=ctx.state.repair;if(ctx.state.streamBroken||r.busy||r.admitting)return false;++r.generation;r.admitting=true;r.busy=true;r[flag]=true;r.supersededAlert=null;ctx.state.error=null;ctx.setStatus("Submitting...");ctx.renderAll();
     try{if(route==="repairDecisionAsync")await confirmPresentation(ctx,params.id,r.approval);var res=await ctx.apiCall(route,params,body);if(!res||!hasT(res.activityId))throw new Error("Missing activity receipt.");r.admitting=false;if(route==="repairContinueAsync"){r.decisionRef=null;r.approval=null;}if(route==="repairDecisionAsync"){r.decisionRef=body.decision==="approve"&&res.decision&&res.decision.eventRef;r.approval=null;}if(picker&&bug)markIntake("");
+      if (r!==ctx.state.repair || !ctx.state.workflow) return false;
       attachRepair(ctx,res.activityId,bug);
       return true;}
     catch(e){r.admitting=false;r.busy=false;r[flag]=false;if(relErr)r.approval=null;var unknown=(!e.status||e.status===408||e.status>=500)&&(Boolean(bug)||!String(e.message).includes("Approval changed"));if(unknown&&bug)bindStart(r,bug);r.blocked=Boolean(unknown);r.error=unknown?"Outcome unknown. Inspect owner state before another action. "+errOf(e,""):errOf(e,"Refused");if(ctx.state.workflow!=="repair")return false;ctx.state.pendingSubmit=false;ctx.state.streamBroken=unknown;ctx.state.error=r.error;ctx.setStatus(unknown?"Unknown":"Refused");ctx.renderAll();return false;}

@@ -271,3 +271,71 @@ test('cross-activity projection deduplicates retained commentary and scopes pend
   assert.equal(phase1.length, 2);
   assert.equal(phase2.length, 2);
 });
+
+test('a detached Studio reader leaves controlled proposal, check, owner result and usage unchanged', { timeout: 15000 }, async () => {
+  async function execute(detach: boolean) {
+    const check = Promise.withResolvers<undefined>();
+    let modelCalls = 0,
+      tokens = 0,
+      checks = 0;
+    const owner = createServer(async (req, res) => {
+      req.resume();
+      assert.equal(req.method, 'POST');
+      const run = await runSequence({ text: 'Checking the calculator.', purpose: 'observation' }, true);
+      assert.equal(run.turn.outcome, 'proposal');
+      modelCalls += run.modelCalls;
+      tokens += run.tokensUsed;
+      const hints = { link: '</api/experiments/exp1>; rel="status"', 'x-experiment-id': 'exp1' };
+      res.writeEarlyHints(hints);
+      checks++;
+      res.writeEarlyHints({ ...hints, 'x-repair-tool': '1:runtime:run-check:start:' + Date.now() });
+      await check.promise;
+      res.writeEarlyHints({ ...hints, 'x-repair-tool': '1:runtime:run-check:end:' + Date.now() });
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: true, result: { id: 'exp1', status: 'completed', version: 2, commentary: run.emitted } }));
+    });
+    await new Promise<void>(resolve => owner.listen(0, '127.0.0.1', resolve));
+    const addr = owner.address();
+    assert.ok(addr && typeof addr === 'object');
+    const token = 'controlled-operator';
+    const ui = await startWorkspaceUiServer({ token, port: 0, targetUrl: 'http://127.0.0.1:' + addr.port, studio: {} });
+    try {
+      const headers = { 'x-operator-token': token, origin: ui.url, 'content-type': 'application/json' };
+      const response = await fetch(ui.url + '/api/conversations/repairs', { headers, method: 'POST', body: JSON.stringify({ source: { kind: 'catalog', caseIds: ['C01'] } }) });
+      assert.equal(response.status, 202);
+      const {
+        result: { activityId },
+      } = (await response.json()) as { result: { activityId: string } };
+      const stream = ui.url + '/api/activity/' + activityId;
+      const reader = (await fetch(stream, { headers })).body?.getReader();
+      assert.ok(reader);
+      let frames = '';
+      while (!frames.includes('run-check')) {
+        const next = await reader.read();
+        assert.equal(next.done, false);
+        frames += new TextDecoder().decode(next.value);
+      }
+      if (detach) await reader.cancel();
+      check.resolve(undefined);
+      const replay = await (await fetch(stream, { headers })).text();
+      const events = replay
+        .split('\n')
+        .filter(line => line.startsWith('data:'))
+        .map(line => JSON.parse(line.slice(5)) as { stage: string; kind: string; observedAt: number; details?: { phase: string } });
+      assert.ok(events.every(event => Number.isSafeInteger(event.observedAt)));
+      assert.deepEqual(
+        events.filter(e => e.stage === 'tool').map(e => e.details?.phase),
+        ['start', 'end'],
+      );
+      if (!detach) await reader.cancel();
+      return { modelCalls, tokens, checks, terminal: events.at(-1)?.kind };
+    } finally {
+      check.resolve(undefined);
+      owner.closeAllConnections();
+      owner.close();
+      await ui.close();
+    }
+  }
+  const connected = await execute(false);
+  assert.deepEqual(connected, { modelCalls: 1, tokens: 120, checks: 1, terminal: 'completed' });
+  assert.deepEqual(await execute(true), connected);
+});

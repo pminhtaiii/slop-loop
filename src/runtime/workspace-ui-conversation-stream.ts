@@ -1,3 +1,5 @@
+import { ACTIVITY_MAX_EVENTS_PER_OP } from './workspace-ui-activity.ts';
+
 // Shared browser activity reader and reconnect lifecycle.
 export const CONVERSATION_STREAM = String.raw`
   function detachStream() {
@@ -31,8 +33,20 @@ export const CONVERSATION_STREAM = String.raw`
       rec = { events: [], lastSeq: 0, terminal: false, broken: false, unavailable: false };
       state.activities[activityId] = rec;
     }
-    if (ev.sequence <= rec.lastSeq) return "duplicate";
+    if (rec.terminal || ev.sequence <= rec.lastSeq) return "duplicate";
     if (ev.sequence !== rec.lastSeq + 1) return "gap";
+    if (state.workflow === "repair") {
+      var expected = state.repair.experimentId || rec.experimentId;
+      if (expected && ev.details?.experimentId && ev.details.experimentId !== expected) return "malformed";
+      if (isCommentaryEvent(ev) && ev.details?.eventId) {
+        rec.notices ??= new Set();
+        if (rec.notices.has(ev.details.eventId)) {
+          rec.lastSeq = ev.sequence;
+          return "duplicate";
+        }
+        rec.notices.add(ev.details.eventId);
+      }
+    }
     if (state.workflow === "repair" && ev.stage === "tool" && !recordTool(rec,ev)) {
       rec.lastSeq = ev.sequence;
       return "duplicate";
@@ -45,7 +59,9 @@ export const CONVERSATION_STREAM = String.raw`
       }
     }
     rec.events.push(ev);
-    rec.observedAt = Date.now();
+    var at = ev.observedAt;
+    rec.observedAt = Number.isSafeInteger(at) && at > 0 ? at : rec.replay ? null : Date.now();
+    rec.interrupted = false;
     rec.reconnecting = false;
     rec.lastSeq = ev.sequence;
     if (ev.kind === "completed" || ev.kind === "failed" || ev.kind === "waiting") {
@@ -117,6 +133,7 @@ export const CONVERSATION_STREAM = String.raw`
       var ctrl = typeof AbortController !== "undefined" ? new AbortController() : { abort: function () {}, signal: undefined };
       activeAbort = ctrl;
       var rec = state.activities[activityId];
+      if (state.workflow === "repair" && (rec.lastSeq || state.repair.experiment)) rec.replay = true;
       var hdrs = {};
       if (memToken) hdrs["x-operator-token"] = memToken;
       if (rec && rec.lastSeq > 0) hdrs["Last-Event-ID"] = String(rec.lastSeq);
@@ -138,6 +155,10 @@ export const CONVERSATION_STREAM = String.raw`
           failStream("Browser streaming unsupported.", true);
           return;
         }
+        if (rec.reconnecting && state.workflow === "repair") {
+          rec.reconnecting = false;
+          renderAll();
+        }
         var reader = res.body.getReader();
         var decoder = new TextDecoder("utf-8");
         var buffer = "";
@@ -154,10 +175,29 @@ export const CONVERSATION_STREAM = String.raw`
           try { obj = JSON.parse(rawText); } catch (_) { return "malformed"; }
           var valid = validateEventPayload(obj, activityId);
           if (!valid || String(valid.sequence) !== frameId) return "malformed";
-          var status = appendActivityEvent(activityId, valid);
-          if (status === "gap") return "gap";
-          if (status === "ok") {
-            if (handlers && handlers.onEvent) handlers.onEvent(valid);
+          if (state.workflow === "repair" && valid.sequence > rec.lastSeq + 1) {
+            // A reconnect batch may interleave earlier frames. Never advance the
+            // cursor over holes, including a terminal frame delivered early.
+            if (valid.sequence > ${ACTIVITY_MAX_EVENTS_PER_OP}) return "gap";
+            rec.pending ??= new Map();
+            if (!rec.pending.has(valid.sequence)) rec.pending.set(valid.sequence, valid);
+            if (!rec.partial) { rec.partial = true; renderAll(); }
+            return "ok";
+          }
+          var changed = false;
+          do {
+            var status = appendActivityEvent(activityId, valid);
+            if (status === "gap" || status === "malformed") return status;
+            if (status === "ok") {
+              changed = true;
+              if (handlers && handlers.onEvent) handlers.onEvent(valid);
+            }
+            valid = rec.pending?.get(rec.lastSeq + 1);
+            if (valid) rec.pending.delete(valid.sequence);
+          } while (valid && !rec.terminal);
+          var partial = !!rec.pending?.size;
+          if (changed || Boolean(rec.partial) !== partial) {
+            rec.partial = partial;
             renderAll();
           }
           return "ok";
@@ -165,7 +205,7 @@ export const CONVERSATION_STREAM = String.raw`
 
         for (;;) {
           var next = await reader.read();
-          if (myGen !== streamGeneration) { try { await reader.cancel(); } catch (_) {} return; }
+          if (myGen !== streamGeneration || ctrl !== activeAbort || ctrl.signal?.aborted) { try { await reader.cancel(); } catch (_) {} return; }
           if (next.done) {
             buffer += decoder.decode();
             break;
@@ -196,7 +236,13 @@ export const CONVERSATION_STREAM = String.raw`
                 return;
               }
             } else if (line.charAt(0) === ":") {
-              // Comment heartbeat refreshes silence timer only.
+              // A heartbeat after a gap ends the replay batch. Ask again from
+              // the contiguous cursor without ever accepting a displaced result.
+              if (rec.partial) {
+                void reader.cancel().catch(function(){});
+                scheduleReconnect();
+                return;
+              }
             } else if (line.indexOf("id:") === 0) {
               curId = line.slice(3).trim();
             } else if (line.indexOf("data:") === 0) {
