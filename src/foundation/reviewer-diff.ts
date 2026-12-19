@@ -34,7 +34,7 @@ export function parseUnifiedDiff(diff: string, strictBody = false): TrustedDiffL
       } else {
         const header = HUNK_HEADER.exec(line);
         if (!header) {
-          if (strictBody && sawHunk && line !== '' && line !== '\\ No newline at end of file' && !/^(?:diff --git |index )/u.test(line)) return null;
+          if (strictBody && sawHunk && line !== '' && line.replace(/\r$/u, '') !== '\\ No newline at end of file' && !/^(?:diff --git |index )/u.test(line)) return null;
           continue;
         }
         if (current === null) return null;

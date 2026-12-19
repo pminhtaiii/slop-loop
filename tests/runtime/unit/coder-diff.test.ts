@@ -33,6 +33,22 @@ test('Calculator patch reaches the receiver with exact counts and still checks s
   }
 });
 
+test('recount preserves line endings and a missing final newline through application', () => {
+  for (const eol of ['\n', '\r\n']) {
+    const expected = (diff + '\\ No newline at end of file\n').replaceAll('\n', eol);
+    for (const patch of [expected, expected.replace('-1,2', '-1,9')]) {
+      const result = parse(patch);
+      assert.ok(result.ok && result.value.kind === 'propose-patch');
+      assert.equal(result.value.diff, expected);
+      const section = parseSections(result.value.diff)?.[0];
+      assert.ok(section);
+      const input = source.trimEnd().replaceAll('\n', eol);
+      assert.equal(applyHunks(input, section.hunks), input.replace('        return', guard.replaceAll('\n', eol) + '        return'));
+    }
+    assert.equal(parse(expected.replace('No newline', 'Invalid')).ok, false);
+  }
+});
+
 test('a second hunk needs its own numeric header', () => {
   assert.ok(parse(diff + '@@ -6 +8 @@\n-old\n+new\n').ok);
   assert.equal(parse(diff + '@@ missing @@\n+ignored\n').ok, false);

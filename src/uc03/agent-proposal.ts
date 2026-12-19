@@ -211,7 +211,7 @@ function parsePlan(record: Record<string, unknown>, proposalId: string, errors: 
 // Only recount a single in-place hunk. Never infer paths, positions or missing source lines.
 function recountHunk(diff: string): string {
   const lines = diff.split('\n');
-  const header = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/u.exec(lines[2] ?? '');
+  const header = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*\r?)$/u.exec(lines[2] ?? '');
   const path = lines[0]?.slice(6);
   if (!header || !path || !lines[0]?.startsWith('--- a/') || lines[1] !== '+++ b/' + path || header[1] !== header[3] || Number(header[1]) < 1) return diff;
   const body = lines.slice(3);
@@ -220,6 +220,7 @@ function recountHunk(diff: string): string {
   let added = 0;
   let context = 0;
   for (const line of body) {
+    if (line.replace(/\r$/u, '') === '\\ No newline at end of file') continue;
     if (line.startsWith('--- ') || line.startsWith('+++ ')) return diff;
     if (line.startsWith(' ')) context++;
     else if (line.startsWith('-')) removed++;
