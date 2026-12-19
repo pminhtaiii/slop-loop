@@ -51,7 +51,7 @@ export function renderConversationUiHtml(
   <main class="conv-main">
     <header class="conv-topbar">
       <strong class="other-title">Conversational Studio</strong>
-      <strong class="rag-only" id="rag-project">${escape(questionRepo || 'Hỏi đáp mã nguồn')}</strong><span id="rag-title" class="rag-only"></span><span class="rag-only muted">Chỉ đọc</span>
+      <strong class="rag-only" id="rag-project">${escape(questionRepo || 'Hỏi đáp mã nguồn')}</strong><span id="rag-title" class="rag-only"></span><span class="rag-only muted question-only">Chỉ đọc</span>
       ${controlled ? '<span class="conv-badge">Controlled data</span>' : ''}
       <span class="conv-badge" id="conv-status-badge">Ready</span>
       <span class="grow"></span>
@@ -86,7 +86,7 @@ export function renderConversationUiHtml(
           <textarea id="conv-prompt-input" rows="2" aria-label="Conversation request" placeholder="Ask a repository question or describe the bug to repair..."></textarea>
           <button type="submit" class="primary" id="conv-submit-btn">Send</button>
         </div>
-        <div class="rag-only rag-meta"><span id="rag-repo"></span><span>${escape(questionModel)}</span></div>
+        <div class="rag-only rag-meta question-only"><span id="rag-repo"></span><span>${escape(questionModel)}</span></div>
       </form>
     </div>
   </main>

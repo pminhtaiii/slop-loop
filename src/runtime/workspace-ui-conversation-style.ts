@@ -99,4 +99,9 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, summary:focus
   .conv-topbar { position: static; }
 }
 ${RAG_STYLE}
+.repair-chat .question-only, .repair-chat #rag-project { display:none }
+.repair-chat .conv-thread > * { overflow-wrap:anywhere; min-width:0 }
+.repair-chat #approval-form { display:flex; align-items:end; flex-wrap:wrap; gap:12px }
+.repair-chat #approval-form label { flex:1; min-width:0 }
+.repair-chat .conv-thread button, .repair-chat summary { scroll-margin-block:90px 340px }
 `;
