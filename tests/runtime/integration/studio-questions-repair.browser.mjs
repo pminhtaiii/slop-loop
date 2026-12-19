@@ -243,7 +243,7 @@ try {
         assert.equal(reports, 2);
         await page.click('[data-conv-wf=questions]');
         assert.equal(await page.inputValue('#conv-prompt-input'), '');
-        await open('/conversation/questions');
+        await open(width === 1280 ? '/' : '/conversation/questions');
         for (let i = 1; i <= 2; i++) {
           await page.fill('#conv-prompt-input', 'Question ' + i);
           if (i === 1) {
@@ -275,14 +275,18 @@ try {
               }),
             );
           const ask = await layout();
-          for (const workflow of ['repair', 'approval']) {
+          for (const workflow of ['repair', 'approval', 'triage', 'recovery', 'review', 'questions']) {
             await page.locator('[data-conv-wf=' + workflow + ']').press('Enter');
-            assert.deepEqual(await layout(), ask);
-            assert.ok(await page.isVisible('#rag-new'));
-            assert.equal(await page.locator('.rag-answer, .rag-recent').count(), 0);
-            assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+            assert.deepEqual(await layout(), ask, workflow);
+            const task = workflow === 'recovery' || workflow === 'review';
+            assert.ok(await page.isVisible(task ? '#task-new' : '#rag-new'), workflow);
+            const composer = page.locator('.conv-composer:not(.hidden)');
+            assert.ok(await composer.getByRole('button', { name: /\S/ }).first().isVisible(), workflow);
+            if (workflow !== 'questions') assert.equal(await page.locator('.rag-answer, .rag-recent').count(), 0);
+            assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), workflow);
           }
-          await page.click('[data-conv-wf=questions]');
+          assert.deepEqual([turns, reports, starts, decisions, continued], [2, 2, 0, 0, 0]);
+          await page.getByText('Controlled answer 1').waitFor();
           assert.equal(await page.locator('.rag-answer').count(), 2);
         }
         await page.click('#rag-new');
