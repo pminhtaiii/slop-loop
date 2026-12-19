@@ -69,7 +69,7 @@ async function fixture(t: test.TestContext) {
   };
   await writeFile(join(dir, 'task.json'), JSON.stringify(state));
   await writeFile(join(dir, 'control.json'), JSON.stringify(control));
-  return { root, dir, state, control, host: createReviewHost({ storeRoot: root }) };
+  return { root, dir, state, control, observation, host: createReviewHost({ storeRoot: root }) };
 }
 
 test('durable completed owner exposes an acknowledged observation without modifying domain records', async t => {
@@ -126,6 +126,51 @@ test('a tampered receipt never becomes accepted evidence', async t => {
   assert.equal(await f.host.current(f.state.taskId), null);
 });
 
+test('persisted findings without the admitted source registry cannot grant evidence access', async t => {
+  const f = await fixture(t);
+  const records = join(f.root, 'review-evidence', 'records');
+  for (const name of await readdir(records)) await rm(join(records, name));
+  const observation = {
+    ...f.observation,
+    status: 'findings' as const,
+    reasonCode: 'FINDINGS' as const,
+    result: {
+      ...f.observation.result,
+      status: 'findings' as const,
+      findings: [{ file: 'src/calculator.py', line: 1, side: 'new' as const, severity: 'warning' as const, message: 'Check this line', evidenceRef: 'source-current' }],
+    },
+  };
+  const stored = await createDurableReviewEvidenceStore(f.root).persistObservation({
+    observation,
+    observationDigest: hash(observation),
+    expectedAuthority: observation.authority,
+    idempotencyKey: 'findings-without-registry',
+  });
+  assert.equal(stored.outcome, 'acknowledged');
+  assert.equal(await f.host.current(f.state.taskId), null);
+  const { outcome: _outcome, ...repair } = f.state;
+  void _outcome;
+  await writeFile(join(f.dir, 'task.json'), JSON.stringify({ ...repair, node: 'Repair' }));
+  assert.equal(await f.host.current(f.state.taskId), null);
+});
+
+test('a persisted failed review cannot turn an incomplete task into a verified result', async t => {
+  const f = await fixture(t);
+  const records = join(f.root, 'review-evidence', 'records');
+  for (const name of await readdir(records)) await rm(join(records, name));
+  const observation = { ...f.observation, status: 'invalid' as const, reasonCode: 'MODEL_OUTPUT_INVALID' as const, result: { ...f.observation.result, status: 'invalid' as const } };
+  const stored = await createDurableReviewEvidenceStore(f.root).persistObservation({
+    observation,
+    observationDigest: hash(observation),
+    expectedAuthority: observation.authority,
+    idempotencyKey: 'failed-without-verification',
+  });
+  assert.equal(stored.outcome, 'acknowledged');
+  assert.equal(await f.host.current(f.state.taskId), null);
+  await writeFile(join(f.dir, 'task.json'), JSON.stringify({ ...f.state, outcome: 'IMPLEMENTED_UNVERIFIED' }));
+  assert.equal(await f.host.current(f.state.taskId), null);
+});
+
 test('a nonregular control head cannot authorize review inspection', async t => {
   const f = await fixture(t);
   const controlPath = join(f.dir, 'control.json');
@@ -176,3 +221,36 @@ test('Studio HTTP uses the durable fallback, requires authentication and refuses
   ])
     assert.throws(() => parseWorkspaceUiArgs(args), /INVALID_STORE_ROOT/);
 });
+
+for (const status of ['findings', 'failed'] as const) {
+  test(`an injected ${status} host takes precedence over the default completed review`, async t => {
+    const f = await fixture(t);
+    const token = 'controlled-studio-token';
+    const version = 'controlled-v1';
+    const app = await startWorkspaceUiServer({
+      port: 0,
+      standalone: true,
+      token,
+      storeRoot: f.root,
+      studio: {
+        reviewHost: {
+          current: async taskId => ({
+            taskId,
+            version,
+            verified: true,
+            authorizedRefs: ['evidence-9'],
+            review: { taskId, version, status, evidenceRefs: ['evidence-9'], findings: status === 'findings' ? [{ severity: 'warning', line: 3, evidenceRef: 'evidence-9' }] : [] },
+          }),
+        },
+      },
+    });
+    t.after(() => app.close());
+    const headers = { 'content-type': 'application/json', 'x-operator-token': token };
+    const start = await fetch(app.url + '/api/studio', { method: 'POST', headers, body: JSON.stringify({ workflow: 'UC-06', action: 'review', taskId: f.state.taskId, version }) });
+    assert.equal(start.status, 202);
+    const { activityId } = (await start.json()) as { activityId: string };
+    await (await fetch(app.url + '/api/activity/' + activityId, { headers })).text();
+    const result = (await (await fetch(app.url + '/api/activity/' + activityId + '/result', { headers })).json()) as { summary: string };
+    assert.equal(result.summary, status === 'findings' ? 'Changes requested' : 'Review failed');
+  });
+}

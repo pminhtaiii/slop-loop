@@ -3,6 +3,7 @@ import test from 'node:test';
 import type { ProviderRequest } from '../../../src/contracts/foundation/uc03.ts';
 import { buildTransportPayload, executeTransport, type HostModelTransportPayload } from '../../../src/foundation/model.ts';
 import { GROQ_ENDPOINT } from '../../../src/foundation/groq.ts';
+import { GEMINI_ENDPOINT } from '../../../src/foundation/gemini.ts';
 import { DEEPSEEK_REVIEW_PROMPT, createDeepSeekTransport, type DeepSeekPricing } from '../../../src/foundation/deepseek-transport.ts';
 import { createRunUsageLimiter } from '../../../src/foundation/run-usage-limit.ts';
 import { parseUnifiedDiff } from '../../../src/foundation/reviewer.ts';
@@ -559,6 +560,33 @@ const GROQ_MODEL = 'openai/gpt-oss-120b';
 const GROQ_USAGE = { prompt_tokens: 120, completion_tokens: 40, total_tokens: 160 };
 const GROQ_LIMITS = { modelId: GROQ_MODEL, maxInputTokens: 8192, maxBillableTokens: 10240 };
 const GROQ_MESSAGE = { role: 'assistant', content: PROPOSAL_TEXT };
+
+test('Gemini accounts for thinking tokens once and preserves its pinned model identity', async () => {
+  const model = 'gemini-3.5-flash-lite';
+  const { fetchImpl, calls } = fakeFetch(() =>
+    jsonResponse({ model, choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: PROPOSAL_TEXT } }], usage: { prompt_tokens: 120, completion_tokens: 40, total_tokens: 200 } }),
+  );
+  const provider = createDeepSeekTransport({ endpoint: GEMINI_ENDPOINT, apiKey: KEY, pricing: PRICING, fetch: fetchImpl });
+  const result = await provider.execute(payloadFor({ ...GROQ_LIMITS, modelId: model }));
+  assert.ok('proposal' in result);
+  assert.ok(result.observedUsage);
+  assert.equal(result.observedUsage.inputTokens, 120);
+  assert.equal(result.observedUsage.outputTokens, 80);
+  assert.equal(result.observedUsage.billableTokens, 200);
+  assert.deepEqual(provider.lastModelIdentity, { requested: model, returned: model });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]?.url, GEMINI_ENDPOINT);
+});
+
+test('a Gemini HTTP refusal remains uncertain without replay or fabricated usage', async () => {
+  const { fetchImpl, calls } = fakeFetch(() => jsonResponse({ error: 'unavailable' }, 404));
+  const provider = createDeepSeekTransport({ endpoint: GEMINI_ENDPOINT, apiKey: KEY, pricing: PRICING, fetch: fetchImpl });
+  const result = await provider.execute(payloadFor({ ...GROQ_LIMITS, modelId: 'gemini-3.5-flash-lite' }));
+  assert.ok('outcome' in result && result.outcome === 'uncertain');
+  assert.match(result.reason, /PROVIDER_HTTP_ERROR: status 404/);
+  assert.equal(calls.length, 1);
+  assert.equal('observedUsage' in result, false);
+});
 
 function groqResponse(choices: unknown, usage: unknown = GROQ_USAGE): Response {
   return jsonResponse({ id: 'chatcmpl-1', model: GROQ_MODEL, choices, usage });

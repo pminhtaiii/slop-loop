@@ -315,185 +315,195 @@ test('T011 real-owner bound review: realTierReviewerAdmission binds reviewContex
   }
 });
 
-test('T011 real integrated review: live provider, durable owners and isolated Docker target complete Deliver', { timeout: 300_000 }, async t => {
-  const rawProfilePath = process.env['UC03_REAL_TIER_PROFILE'];
-  const apiKey = process.env['ANTHROPIC_API_KEY'];
-  if (process.env['UC06_RUN_REAL_INTEGRATION'] !== '1' || !rawProfilePath || !apiKey) {
-    t.skip('Real T011 requires UC06_RUN_REAL_INTEGRATION=1, UC03_REAL_TIER_PROFILE, ANTHROPIC_API_KEY, and running Docker daemon');
-    return;
-  }
+test(
+  'T011 real integrated review: live provider, durable owners and isolated Docker target complete Deliver',
+  { timeout: process.env['UC06_REAL_RETAIN_STATE'] === '1' ? 900_000 : 300_000 },
+  async t => {
+    const rawProfilePath = process.env['UC03_REAL_TIER_PROFILE'];
+    const apiKey = process.env['GEMINI_API_KEY'] ?? process.env['GOOGLE_API_KEY'] ?? process.env['ANTHROPIC_API_KEY'];
+    if (process.env['UC06_RUN_REAL_INTEGRATION'] !== '1' || !rawProfilePath || !apiKey) {
+      t.skip('Real T011 requires UC06_RUN_REAL_INTEGRATION=1, UC03_REAL_TIER_PROFILE, provider credentials, and running Docker daemon');
+      return;
+    }
 
-  const hostProfile = JSON.parse(readFileSync(rawProfilePath, 'utf8')) as Record<string, unknown>;
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'uc06-t011-real-')));
-  const compatFetch = createGroqCompatFetch();
-  let provisionedContainerId: string | undefined;
+    const hostProfile = JSON.parse(readFileSync(rawProfilePath, 'utf8')) as Record<string, unknown>;
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'uc06-t011-real-')));
+    const retainState = process.env['UC06_REAL_RETAIN_STATE'] === '1';
+    if (retainState && process.env['UC06_REAL_REPORT_OUT']) {
+      writeFileSync(process.env['UC06_REAL_REPORT_OUT'], JSON.stringify({ outcome: 'started', runRoot: dir, storeRoot: join(dir, 'state', 'store') }, null, 2));
+    }
+    const compatFetch = createGroqCompatFetch();
+    let provisionedContainerId: string | undefined;
 
-  try {
-    const caseId = 'T011-REAL';
-    const seeded = await seedPythonCase(dir, caseId);
-    const profilePath = join(dir, 'outside', 'profile.json');
-    let workspaceProvisioning: WorkspaceProvisioningCapability | undefined;
-    let workspaceLifecycle = hostProfile['workspaceLifecycle'] as Record<string, unknown> | undefined;
+    try {
+      const caseId = 'T011-REAL';
+      const seeded = await seedPythonCase(dir, caseId);
+      const profilePath = join(dir, 'outside', 'profile.json');
+      let workspaceProvisioning: WorkspaceProvisioningCapability | undefined;
+      let workspaceLifecycle = hostProfile['workspaceLifecycle'] as Record<string, unknown> | undefined;
 
-    if (process.env[HOST_OPERATOR_ENV]) {
-      const loaded = await loadOperatorProvisioning(process.env);
-      assert.equal(loaded.refusal, undefined, `Host operator provisioning refused: ${loaded.refusal}`);
-      workspaceProvisioning = loaded.workspaceProvisioning;
-    } else if (!workspaceLifecycle) {
-      const imageSpec = hostProfile['image'] as { readonly imageId?: string; readonly label?: string } | undefined;
-      const preparedImage = imageSpec?.imageId ?? execFileSync('docker', ['image', 'inspect', imageSpec?.label ?? 'uc03-pytest:real-tier', '--format', '{{.Id}}'], { encoding: 'utf8' }).trim();
-      const provisioningImage = execFileSync('docker', ['image', 'inspect', 'docker:29-dind', '--format', '{{index .RepoDigests 0}}'], { encoding: 'utf8' }).trim();
-      const preparedArchive = join(dir, 'prepared.tar');
-      execFileSync('docker', ['image', 'save', '--output', preparedArchive, preparedImage], { stdio: ['ignore', 'ignore', 'pipe'] });
-      const port = await new Promise<number>((resolve, reject) => {
-        const srv = createNetServer();
-        srv.on('error', reject);
-        srv.listen(0, '127.0.0.1', () => {
-          const addr = srv.address();
-          const chosen = typeof addr === 'object' && addr ? addr.port : 0;
-          srv.close(() => resolve(chosen));
+      if (process.env[HOST_OPERATOR_ENV]) {
+        const loaded = await loadOperatorProvisioning(process.env);
+        assert.equal(loaded.refusal, undefined, `Host operator provisioning refused: ${loaded.refusal}`);
+        workspaceProvisioning = loaded.workspaceProvisioning;
+      } else if (!workspaceLifecycle) {
+        const imageSpec = hostProfile['image'] as { readonly imageId?: string; readonly label?: string } | undefined;
+        const preparedImage = imageSpec?.imageId ?? execFileSync('docker', ['image', 'inspect', imageSpec?.label ?? 'uc03-pytest:real-tier', '--format', '{{.Id}}'], { encoding: 'utf8' }).trim();
+        const provisioningImage = execFileSync('docker', ['image', 'inspect', 'docker:29-dind', '--format', '{{index .RepoDigests 0}}'], { encoding: 'utf8' }).trim();
+        const preparedArchive = join(dir, 'prepared.tar');
+        execFileSync('docker', ['image', 'save', '--output', preparedArchive, preparedImage], { stdio: ['ignore', 'ignore', 'pipe'] });
+        const port = await new Promise<number>((resolve, reject) => {
+          const srv = createNetServer();
+          srv.on('error', reject);
+          srv.listen(0, '127.0.0.1', () => {
+            const addr = srv.address();
+            const chosen = typeof addr === 'object' && addr ? addr.port : 0;
+            srv.close(() => resolve(chosen));
+          });
         });
-      });
-      const opensslExecutable = ['C:\\Program Files\\Git\\usr\\bin\\openssl.exe', 'C:\\msys64\\ucrt64\\bin\\openssl.exe', '/usr/bin/openssl'].find(candidate => existsSync(candidate)) ?? 'openssl';
-      const authorityParent = join(dir, 'custody');
-      mkdirSync(authorityParent, { recursive: true });
-      if (process.platform === 'win32') {
-        const user = process.env['USERNAME'];
-        assert.ok(user);
-        execFileSync('icacls', [authorityParent, '/inheritance:r', '/grant:r', `${user}:(OI)(CI)F`, '/grant:r', '*S-1-5-18:(OI)(CI)F', '/grant:r', '*S-1-5-32-544:(OI)(CI)F'], { stdio: 'ignore' });
+        const opensslExecutable = ['C:\\Program Files\\Git\\usr\\bin\\openssl.exe', 'C:\\msys64\\ucrt64\\bin\\openssl.exe', '/usr/bin/openssl'].find(candidate => existsSync(candidate)) ?? 'openssl';
+        const authorityParent = join(dir, 'custody');
+        mkdirSync(authorityParent, { recursive: true });
+        if (process.platform === 'win32') {
+          const user = process.env['USERNAME'];
+          assert.ok(user);
+          execFileSync('icacls', [authorityParent, '/inheritance:r', '/grant:r', `${user}:(OI)(CI)F`, '/grant:r', '*S-1-5-18:(OI)(CI)F', '/grant:r', '*S-1-5-32-544:(OI)(CI)F'], { stdio: 'ignore' });
+        }
+        const opConfig = {
+          authorityRoot: join(authorityParent, 'authority'),
+          selectedStore: join(seeded.stateRoot, 'store'),
+          namespace: `uc06-t011-${Date.now().toString(36).slice(-8)}`,
+          outerEndpoint: process.env['DOCKER_HOST'] ?? (process.platform === 'win32' ? 'npipe:////./pipe/dockerDesktopLinuxEngine' : 'unix:///var/run/docker.sock'),
+          endpoint: `tcp://127.0.0.1:${port}`,
+          provisioningImage,
+          preparedImage,
+          preparedArchive,
+          opensslExecutable,
+          limits: { memoryBytes: 2_147_483_648, cpus: 2, pids: 512 },
+        };
+        mkdirSync(opConfig.selectedStore, { recursive: true });
+        const cap = await provisionWorkspace(createWorkspaceProvisioner(opConfig));
+        assert.ok('kind' in cap, `Ephemeral DinD workspace provisioning failed: ${JSON.stringify(cap)}`);
+        const section = await lifecycleSectionOf(cap, opConfig);
+        assert.ok(section, 'Expected verified lifecycle section after provisioning');
+        provisionedContainerId = section.provisioning?.containerId;
+        workspaceProvisioning = cap;
+        workspaceLifecycle = section as unknown as Record<string, unknown>;
       }
-      const opConfig = {
-        authorityRoot: join(authorityParent, 'authority'),
-        selectedStore: join(seeded.stateRoot, 'store'),
-        namespace: `uc06-t011-${Date.now().toString(36).slice(-8)}`,
-        outerEndpoint: process.env['DOCKER_HOST'] ?? (process.platform === 'win32' ? 'npipe:////./pipe/dockerDesktopLinuxEngine' : 'unix:///var/run/docker.sock'),
-        endpoint: `tcp://127.0.0.1:${port}`,
-        provisioningImage,
-        preparedImage,
-        preparedArchive,
-        opensslExecutable,
-        limits: { memoryBytes: 2_147_483_648, cpus: 2, pids: 512 },
-      };
-      mkdirSync(opConfig.selectedStore, { recursive: true });
-      const cap = await provisionWorkspace(createWorkspaceProvisioner(opConfig));
-      assert.ok('kind' in cap, `Ephemeral DinD workspace provisioning failed: ${JSON.stringify(cap)}`);
-      const section = await lifecycleSectionOf(cap, opConfig);
-      assert.ok(section, 'Expected verified lifecycle section after provisioning');
-      provisionedContainerId = section.provisioning?.containerId;
-      workspaceProvisioning = cap;
-      workspaceLifecycle = section as unknown as Record<string, unknown>;
-    }
 
-    writeFileSync(
-      profilePath,
-      JSON.stringify({
-        ...hostProfile,
-        stateRoot: seeded.stateRoot,
-        catalog: { path: seeded.catalogPath },
-        artifacts: { retainRoot: join(dir, 'artifacts'), retainRawStreams: false },
-        ...(workspaceLifecycle ? { workspaceLifecycle } : {}),
-      }),
-    );
-
-    const assembly = resolveRealTierAssembly({
-      env: { ...process.env, UC03_REAL_TIER_PROFILE: profilePath, ANTHROPIC_API_KEY: apiKey },
-      stateRoot: seeded.stateRoot,
-      revision: gitHead(process.cwd()),
-      fetch: compatFetch,
-      ...(workspaceProvisioning ? { workspaceProvisioning } : {}),
-    });
-    assert.equal(assembly.status, 'assembly-ready', JSON.stringify(assembly));
-    if (assembly.status !== 'assembly-ready') throw new Error('real assembly unavailable');
-
-    const readiness = await observeDockerReadiness(structuredSpawn, assembly.profile.image.imageId);
-    assert.equal(readiness.ok, true, `Real Docker readiness failed: ${JSON.stringify(readiness)}`);
-
-    const pins = { contractVersion: 'uc03-host-composition/2', revisions: Object.fromEntries(UC03_PRODUCTION_COMPONENTS_V02.map(c => [c, assembly.revision])) };
-    const identity = { profileId: 'uc06-t011-real', profileDigest: assembly.metadata.profileDigest, configDigest: seeded.initialRepoDigest, pricingDigest: seeded.initialRepoDigest };
-    const bound = await bindRealTierTask(assembly, { caseId, pins, identity, workingCopyRoot: seeded.workingCopyRoot, retainedRoot: seeded.retainedRoot });
-    assert.equal(bound.status, 'task-bound', JSON.stringify(bound));
-    if (bound.status !== 'task-bound') throw new Error('real task bind failed');
-
-    const owners = assembly.owners.taskOwners({ ...bound.ids, repositoryId: bound.task.repositoryId });
-    const evidenceStore = createDurableReviewEvidenceStore(assembly.owners.store.baseDir);
-    const baseConfig = {
-      ...bound.config,
-      generation: createHostCoderGeneration({
-        model: bound.ports.modelPort,
-        repository: bound.ports.repositoryPort,
-        guardedRead: bound.ports.guardedRead,
-        admissionContextForCheck: bound.config.trustedExpectedContext.admissionContextForCheck,
-        budget: { maxModelCalls: 12, maxActiveMs: 180000, maxRepairs: 2, maxReplans: 2 },
-      }),
-    };
-    const cfg = attachRealBoundReviewConfig({
-      assembly,
-      bound,
-      owners,
-      reviewEvidence: evidenceStore,
-      sourcePaths: ['src/calculator.py'],
-      baseConfig,
-      numberSourceLines: true,
-    });
-
-    let currentResult = await runUC03GraphV02(bound.task, bound.ports, cfg);
-    for (let step = 0; step < 6 && currentResult.outcome === 'pending-approval' && currentResult.state; step++) {
-      await approveConsole(owners.console, caseId);
-      currentResult = await runUC03GraphV02(bound.task, bound.ports, cfg, currentResult.state);
-    }
-
-    assert.equal(currentResult.outcome, 'COMPLETED', JSON.stringify({ outcome: currentResult.outcome, node: currentResult.state?.node, reasons: currentResult.reasons }));
-    assert.equal(currentResult.state?.node, 'Deliver');
-
-    const c16 = judgeC16Report(currentResult.finalReport);
-    assert.equal(c16.ok, true, c16.reasonCode);
-    assert.equal(c16.facts.isComplete, true);
-
-    const finalState = await owners.statePort.loadTask(bound.task.taskId);
-    assert.ok(finalState && finalState.node === 'Deliver');
-    const diffInfo = await bound.ports.repositoryPort.inspectDiff(bound.task.initialRevisionDigest);
-    const authority = await currentReviewAuthority(owners.statePort, bound.task, finalState);
-    assert.ok(authority);
-    const recovered = await evidenceStore.recoverObservation({
-      taskId: bound.task.taskId,
-      workspaceId: bound.ids.workspaceId,
-      repositoryId: bound.task.repositoryId,
-      headRevisionDigest: finalState.repositoryRevisionDigest,
-      diffDigest: diffInfo.diffDigest,
-      expectedAuthority: { ...authority, taskStateVersion: finalState.stateVersion - 1 },
-    });
-    assert.equal(recovered.outcome, 'found');
-    if (recovered.outcome === 'found') {
-      assert.equal(recovered.observation.evidenceTier, 'real-integration');
-      assert.ok(recovered.observation.providerRequestId?.startsWith('reviewer-'));
-    }
-    const tokenLedger = finalState.budgetLedgers?.find(l => l.scope === 'task' && l.kind === 'tokens');
-    assert.ok((tokenLedger?.consumed ?? 0) > 0, 'Expected real token usage recorded');
-
-    if (process.env['UC06_REAL_REPORT_OUT']) {
       writeFileSync(
-        process.env['UC06_REAL_REPORT_OUT'],
-        JSON.stringify(
-          {
-            profileDigest: assembly.metadata.profileDigest,
-            model: assembly.providerIdentity.modelId,
-            dockerImageId: assembly.profile.image.imageId,
-            dockerServerVersion: readiness.ok ? readiness.dockerServerVersion : null,
-            outcome: currentResult.outcome,
-            node: finalState.node,
-            c16ReportDigest: c16.facts.reportDigest,
-            tokensConsumed: tokenLedger?.consumed ?? 0,
-            reviewId: recovered.outcome === 'found' ? recovered.observation.reviewId : null,
-          },
-          null,
-          2,
-        ),
+        profilePath,
+        JSON.stringify({
+          ...hostProfile,
+          stateRoot: seeded.stateRoot,
+          catalog: { path: seeded.catalogPath },
+          artifacts: { retainRoot: join(dir, 'artifacts'), retainRawStreams: false },
+          ...(workspaceLifecycle ? { workspaceLifecycle } : {}),
+        }),
       );
+
+      const assembly = resolveRealTierAssembly({
+        env: { ...process.env, UC03_REAL_TIER_PROFILE: profilePath, ANTHROPIC_API_KEY: apiKey },
+        stateRoot: seeded.stateRoot,
+        revision: gitHead(process.cwd()),
+        fetch: compatFetch,
+        ...(workspaceProvisioning ? { workspaceProvisioning } : {}),
+      });
+      assert.equal(assembly.status, 'assembly-ready', JSON.stringify(assembly));
+      if (assembly.status !== 'assembly-ready') throw new Error('real assembly unavailable');
+
+      const readiness = await observeDockerReadiness(structuredSpawn, assembly.profile.image.imageId);
+      assert.equal(readiness.ok, true, `Real Docker readiness failed: ${JSON.stringify(readiness)}`);
+
+      const pins = { contractVersion: 'uc03-host-composition/2', revisions: Object.fromEntries(UC03_PRODUCTION_COMPONENTS_V02.map(c => [c, assembly.revision])) };
+      const identity = { profileId: 'uc06-t011-real', profileDigest: assembly.metadata.profileDigest, configDigest: seeded.initialRepoDigest, pricingDigest: seeded.initialRepoDigest };
+      const bound = await bindRealTierTask(assembly, { caseId, pins, identity, workingCopyRoot: seeded.workingCopyRoot, retainedRoot: seeded.retainedRoot });
+      assert.equal(bound.status, 'task-bound', JSON.stringify(bound));
+      if (bound.status !== 'task-bound') throw new Error('real task bind failed');
+
+      const owners = assembly.owners.taskOwners({ ...bound.ids, repositoryId: bound.task.repositoryId });
+      const evidenceStore = createDurableReviewEvidenceStore(assembly.owners.store.baseDir);
+      const baseConfig = {
+        ...bound.config,
+        generation: createHostCoderGeneration({
+          model: bound.ports.modelPort,
+          repository: bound.ports.repositoryPort,
+          guardedRead: bound.ports.guardedRead,
+          admissionContextForCheck: bound.config.trustedExpectedContext.admissionContextForCheck,
+          budget: { maxModelCalls: 12, maxActiveMs: 180000, maxRepairs: 2, maxReplans: 2 },
+        }),
+      };
+      const cfg = attachRealBoundReviewConfig({
+        assembly,
+        bound,
+        owners,
+        reviewEvidence: evidenceStore,
+        sourcePaths: ['src/calculator.py'],
+        baseConfig,
+        numberSourceLines: true,
+      });
+
+      let currentResult = await runUC03GraphV02(bound.task, bound.ports, cfg);
+      for (let step = 0; step < 6 && currentResult.outcome === 'pending-approval' && currentResult.state; step++) {
+        await approveConsole(owners.console, caseId);
+        currentResult = await runUC03GraphV02(bound.task, bound.ports, cfg, currentResult.state);
+      }
+
+      assert.equal(currentResult.outcome, 'COMPLETED', JSON.stringify({ outcome: currentResult.outcome, node: currentResult.state?.node, reasons: currentResult.reasons }));
+      assert.equal(currentResult.state?.node, 'Deliver');
+
+      const c16 = judgeC16Report(currentResult.finalReport);
+      assert.equal(c16.ok, true, c16.reasonCode);
+      assert.equal(c16.facts.isComplete, true);
+
+      const finalState = await owners.statePort.loadTask(bound.task.taskId);
+      assert.ok(finalState && finalState.node === 'Deliver');
+      const diffInfo = await bound.ports.repositoryPort.inspectDiff(bound.task.initialRevisionDigest);
+      const authority = await currentReviewAuthority(owners.statePort, bound.task, finalState);
+      assert.ok(authority);
+      const recovered = await evidenceStore.recoverObservation({
+        taskId: bound.task.taskId,
+        workspaceId: bound.ids.workspaceId,
+        repositoryId: bound.task.repositoryId,
+        headRevisionDigest: finalState.repositoryRevisionDigest,
+        diffDigest: diffInfo.diffDigest,
+        expectedAuthority: { ...authority, taskStateVersion: finalState.stateVersion - 1 },
+      });
+      assert.equal(recovered.outcome, 'found');
+      if (recovered.outcome === 'found') {
+        assert.equal(recovered.observation.evidenceTier, 'real-integration');
+        assert.ok(recovered.observation.providerRequestId?.startsWith('reviewer-'));
+      }
+      const tokenLedger = finalState.budgetLedgers?.find(l => l.scope === 'task' && l.kind === 'tokens');
+      assert.ok((tokenLedger?.consumed ?? 0) > 0, 'Expected real token usage recorded');
+
+      if (process.env['UC06_REAL_REPORT_OUT']) {
+        writeFileSync(
+          process.env['UC06_REAL_REPORT_OUT'],
+          JSON.stringify(
+            {
+              profileDigest: assembly.metadata.profileDigest,
+              runRoot: dir,
+              storeRoot: assembly.owners.store.baseDir,
+              model: assembly.providerIdentity.modelId,
+              dockerImageId: assembly.profile.image.imageId,
+              dockerServerVersion: readiness.ok ? readiness.dockerServerVersion : null,
+              outcome: currentResult.outcome,
+              node: finalState.node,
+              c16ReportDigest: c16.facts.reportDigest,
+              tokensConsumed: tokenLedger?.consumed ?? 0,
+              reviewId: recovered.outcome === 'found' ? recovered.observation.reviewId : null,
+            },
+            null,
+            2,
+          ),
+        );
+      }
+    } finally {
+      if (provisionedContainerId) {
+        execFileSync('docker', ['rm', '-f', provisionedContainerId], { stdio: 'ignore' });
+      }
+      if (!retainState) rmSync(dir, { recursive: true, force: true });
     }
-  } finally {
-    if (provisionedContainerId) {
-      execFileSync('docker', ['rm', '-f', provisionedContainerId], { stdio: 'ignore' });
-    }
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
+  },
+);

@@ -8,7 +8,7 @@ The default reader currently supports an owner-acknowledged `Deliver` task with 
 
 The displayed `evidence-<number>` aliases identify validated observation receipts. They grant no source-file access. Studio's version is an opaque digest returned by the reader, rather than a Git SHA or a numeric task-state version.
 
-The observation store does not retain the admitted source evidence registry or complete verification material. Consequently the default reader withholds `Review`/`Repair` findings, failed and incomplete tasks. A richer host must supply the existing `ReviewHost` interface using authenticated verification material, for example through `loadBoundReview` and its admitted context. Injected hosts retain accepted/findings/failed behavior. Creating a JSON record, copying a controlled fixture or calling the auxiliary Gemini diff-review endpoint cannot establish an admitted verified task.
+The observation store does not retain the admitted source evidence registry or complete verification material. `persistBoundReview` retains only the context digest and observation, while the graph keeps the prepared context in a request-local WeakMap. The persisted `ReviewFindingsRecord` deliberately omits source evidence references and marks its content as untrusted. Consequently the default reader withholds `Review`/`Repair` findings, failed and incomplete tasks. A richer host must supply the existing `ReviewHost` interface using authenticated verification material, for example through `loadBoundReview` and its admitted context. Injected hosts retain accepted/findings/failed behavior. Creating a JSON record, copying a controlled fixture or calling the auxiliary Gemini diff-review endpoint cannot establish an admitted verified task.
 
 ## Start the live UI
 
@@ -35,10 +35,16 @@ For a new real run, use the existing real-tier host provisioning, approved task,
 
 ```powershell
 $env:UC06_RUN_REAL_INTEGRATION = '1'
+$env:UC06_REAL_RETAIN_STATE = '1'
+$env:UC06_REAL_REPORT_OUT = Join-Path (Get-Location) 'uc06-real-report.json'
 # Configure UC03_REAL_TIER_PROFILE, UC03_REAL_TIER_HOST_OPERATOR and provider credentials
 # using the existing real-tier quickstart before running this check.
-node --experimental-strip-types --test tests/runtime/integration/uc06-review-real.test.ts
+node --experimental-strip-types --test --test-name-pattern='^T011 real integrated review:' tests/runtime/integration/uc06-review-real.test.ts
 ```
+
+Gemini profiles use the pinned Google chat endpoint and `GEMINI_API_KEY` or `GOOGLE_API_KEY`. The test process needs these variables explicitly. The Workspace UI loads `.env` during live startup. When no operator configuration or workspace lifecycle is supplied, the integration harness provisions its own isolated DinD host through the production provisioner.
+
+With retention enabled, the report records `runRoot` and `storeRoot` before admission and keeps those directories even if the test fails. The harness observation timeout increases from 300 to 900 seconds for retained demo runs, without changing task execution or accounting limits. A final `COMPLETED` report additionally includes model, image, review ID and metered token usage. A retained directory with an incomplete report is diagnostic evidence and does not establish a verified review. The harness still removes its temporary provisioning container when it can. Keep the retained state and report, then use `studio-review-status.mjs` before pointing Studio at that store.
 
 Do not seed `verified`, owner completion or evidence permissions to prepare a live demo. A successful fresh review requires the real host prerequisites. The status command is the readiness check for a retained run.
 
