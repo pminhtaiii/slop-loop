@@ -1,8 +1,8 @@
 /** Project confirmed owner milestones once per activity, including the diff summary and safe commentary. */
 import { bindCommentaryUpdate, isSpecialistRole, validateCommentaryField, type CommentaryTrigger, type SpecialistRole } from './specialist-commentary.ts';
 import { emitCommentaryActivity } from './repair-commentary.ts';
-import type { WorkspaceActivityRegistry } from './workspace-ui-activity.ts';
-import { isObj } from './workspace-ui-repair-request.ts';
+import type { ActivityKind, WorkspaceActivityRegistry } from './workspace-ui-activity.ts';
+import { codeOf, isObj } from './workspace-ui-repair-request.ts';
 
 type Obj = Record<string, unknown>;
 const STAGES: Readonly<Record<string, string>> = {
@@ -253,4 +253,11 @@ export function emitRepairOutcomeNotice(activity: WorkspaceActivityRegistry, aid
     fallbackText: text,
   });
   if (bound) emitCommentaryActivity(activity, aid, eid, bound);
+}
+
+type RepairEmitter = (id: string, kind: ActivityKind, stage: string, summary: string, eid?: string, code?: string, extra?: Obj) => ReturnType<WorkspaceActivityRegistry['emit']>;
+
+export function repairEmitter(activity: WorkspaceActivityRegistry): RepairEmitter {
+  return (id, kind, stage, summary, eid, code, extra) =>
+    activity.emit(id, { kind, stage, summary, ...(code ? { outcomeCode: codeOf(code) } : {}), ...(eid || extra ? { optionalFields: { ...(eid ? { experimentId: eid } : {}), ...extra } } : {}) });
 }

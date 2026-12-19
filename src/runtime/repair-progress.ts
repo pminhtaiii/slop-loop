@@ -1,3 +1,4 @@
+import { observeTools } from './repair-tools.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
@@ -10,20 +11,29 @@ const observers = new AsyncLocalStorage<{ send: (operation: Operation) => void; 
 export function withRepairProgress<T>(req: IncomingMessage, res: ServerResponse, run: (admit: (id: string) => void) => T, experiment?: string): T {
   if (req.headers['x-studio-progress'] !== '1') return run(() => undefined);
   let id = experiment;
-  function send(operation?: Operation) {
+  function send(operation?: Operation, tool?: string) {
     if (!id || res.destroyed || res.headersSent) return;
     try {
-      res.writeEarlyHints({ link: `</api/experiments/${encodeURIComponent(id)}>; rel="status"`, 'x-experiment-id': id, ...(operation ? { 'x-repair-operation': operation } : {}) });
+      res.writeEarlyHints({
+        link: `</api/experiments/${encodeURIComponent(id)}>; rel="status"`,
+        'x-experiment-id': id,
+        ...(tool ? { 'x-repair-tool': tool } : {}),
+        ...(operation ? { 'x-repair-operation': operation } : {}),
+      });
     } catch {
       // A closed or invalid progress channel must never change the repair outcome.
       id = undefined;
     }
   }
-  return observeOperations(send, () =>
-    run(value => {
-      id = value;
-      send();
-    }),
+  return observeTools(
+    tool => send(undefined, tool),
+    () =>
+      observeOperations(send, () =>
+        run(value => {
+          id = value;
+          send();
+        }),
+      ),
   );
 }
 /** Scope operation counters to one execution, including concurrent Studio requests. */

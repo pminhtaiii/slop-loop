@@ -1,5 +1,6 @@
 /** Conversational UC-03 repair & UC-05 approval HTTP/SSE route handler for Studio. */
-import { admitOperation, commentarySeenSet, emitRepairOutcomeNotice, emitRepairStartNotices, projectRepair } from './workspace-ui-repair-projection.ts';
+import { toolEvent } from './repair-tools.ts';
+import { admitOperation, commentarySeenSet, emitRepairOutcomeNotice, emitRepairStartNotices, projectRepair, repairEmitter } from './workspace-ui-repair-projection.ts';
 import { requestTargets, type StructuredSlot } from './studio-targets.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
@@ -22,7 +23,7 @@ import {
   parseAnswer,
   idOf,
 } from './workspace-ui-repair-request.ts';
-import { type ActivityKind, type WorkspaceActivityRegistry } from './workspace-ui-activity.ts';
+import { type WorkspaceActivityRegistry } from './workspace-ui-activity.ts';
 import { matchWorkspaceRoute } from './workspace-ui-routes.ts';
 
 const TIMEOUT_MS = 120_000;
@@ -47,8 +48,7 @@ function originOf(c: ConversationRepairContext) {
 type OnAdmission = (id: string, provisional: boolean) => void;
 
 function makeOps(ctx: ConversationRepairContext, o: string) {
-  const emit = (id: string, kind: ActivityKind, stage: string, summary: string, eid?: string, code?: string, extra?: Obj) =>
-    ctx.activity.emit(id, { kind, stage, summary, ...(code ? { outcomeCode: codeOf(code) } : {}), ...(eid || extra ? { optionalFields: { ...(eid ? { experimentId: eid } : {}), ...extra } } : {}) });
+  const emit = repairEmitter(ctx.activity);
   const fail = (id: string, code: string, msg: string, eid?: string) => emit(id, 'failed', 'failed', msg, eid, code);
 
   const operations = new Set<string>();
@@ -62,9 +62,14 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
       const body = JSON.stringify(b ?? {});
       const r =
         execution && (!ctx.fetch || ctx.fetch === globalThis.fetch)
-          ? await executeRepair(new URL(o + p), headers, body, signal, (hint, operation) => {
+          ? await executeRepair(new URL(o + p), headers, body, signal, (hint, operation, tool) => {
               const id = idOf(hint);
               if (!id || !aid) return;
+              if (tool !== undefined) {
+                const fields = toolEvent(tool);
+                if (fields && id === executionId && operation === undefined) emit(aid, 'progress', 'tool', 'Repository activity', id, undefined, fields);
+                return;
+              }
               if (operation !== undefined) {
                 if (id !== executionId) return;
                 const event = admitOperation(operations, operation, p !== '/api/experiments');

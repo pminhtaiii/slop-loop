@@ -1,7 +1,77 @@
 import { CONVERSATION_COMMENTARY } from './workspace-ui-conversation-commentary.ts';
+import { toolLabels } from './repair-tools.ts';
 /** Browser-side display of admitted repair activity. Timing is local to this view. */
 export const CONVERSATION_STEPS = String.raw`
 ${CONVERSATION_COMMENTARY}
+  var toolLabels = ${JSON.stringify(toolLabels)};
+  function recordTool(rec, event) {
+    var d = event.details;
+    if (!d || !["runtime","coder"].includes(d.role) || !Object.hasOwn(toolLabels,d.operation) || !Number.isSafeInteger(d.invocation) || d.invocation < 1 ||
+        !["start","end","error"].includes(d.phase) || !d.experimentId ||
+        (state.repair.experimentId && state.repair.experimentId !== d.experimentId)) return false;
+    if (!rec.tools) rec.tools = new Map();
+    var segment = rec.resumeSequence || 0;
+    var key = segment + ":" + d.invocation;
+    var call = rec.tools.get(key);
+    if (call && (call.phase !== "start" || d.phase === "start" || d.operation !== call.operation || d.role !== call.role.toLowerCase())) return false;
+    rec.tools.set(key,{segment:segment,experiment:d.experimentId, operation:d.operation,phase:d.phase,role:d.role==="coder"?"Coder":"Runtime",
+      since: d.phase==="start" && Number.isSafeInteger(d.at) && d.at>0 ? d.at : null});
+    return true;
+  }
+
+  function renderTools(group,rec,id,timing) {
+    var repair = state.repair;
+    if (repair.activityIds?.at(-1)!==id) return false;
+    var calls=[],partial=false;
+    repair.activityIds.forEach(function(aid){
+      var history=state.activities[aid];
+      if(!history || history.experimentId!==repair.experimentId)return;
+      var truncated=history.events.some(function(event){return event.stage==="tool_partial";});
+      if(truncated)partial=true;
+      history.tools?.forEach(function(call){
+        if(call.experiment===repair.experimentId) calls.push({call:call,live:!truncated && timing && aid===id && call.segment===(rec.resumeSequence || 0) && call.phase==="start"});
+      });
+    });
+    if(!calls.length && !partial)return false;
+    calls.reverse();
+    var running=calls.filter(function(entry){return entry.live;});
+    var current=running[0]?.call;
+    if(!repair.toolRow || repair.toolRowExperiment!==repair.experimentId) {
+      repair.toolRowExperiment=repair.experimentId;
+      var row=h("details","repair-step tool-history");
+      row.appendChild(h("summary"));
+      var list=h("ol");
+      list.style.maxHeight="12rem";
+      list.style.overflowY="auto";
+      list.style.paddingLeft="1.5rem";
+      row.appendChild(list);
+      repair.toolRow=row;
+    }
+    var details=repair.toolRow, items=details.lastElementChild;
+    var scroll=items.scrollTop;
+    clearEl(items);
+    calls.forEach(function(entry){
+      var op=entry.call.operation;
+      var role=entry.call.role;
+      var status=entry.live?"running":entry.call.phase==="start"?"last seen running":entry.call.phase==="error"?"error":"finished";
+      items.appendChild(h("li",null,role+" · "+toolLabels[op]+" · "+status));
+    });
+    group.appendChild(details);
+    items.scrollTop=scroll;
+    function tick(){
+      var label="Tool history";
+      if(current){
+        label=toolLabels[current.operation];
+        if(running.length>1)label+=" + "+(running.length-1)+" other active";
+        if(current.since!==null)label+=" · "+Math.max(0,Math.floor((Date.now()-current.since)/1000))+"s";
+      }else if(timing)label=waitText(rec.observedAt,Date.now());
+      details.firstElementChild.textContent=label+" · "+calls.length+(calls.length===1?" call":" calls")+(partial?" · Partial history":"");
+      if(timing)stepTimer=setTimeout(tick,1000);
+    }
+    tick();
+    return true;
+  }
+
   function waitText(since, now) {
     return "Waiting for an update · " + Math.max(0, Math.floor((now-since)/1000)) + "s since last update";
   }
@@ -37,6 +107,7 @@ ${CONVERSATION_COMMENTARY}
     var active = state.repair.pendingActivityId === id;
     var group = h("section","repair-steps");
     group.setAttribute("aria-label","Repair history");
+    var hasTools=renderTools(group,rec,id,active && !rec.terminal && !rec.interrupted && !rec.reconnecting && !state.streamBroken);
     if (active) {
       var interrupted = rec.interrupted || latest?.stage === "status_unknown";
       var uncertain = state.streamBroken || rec.reconnecting || (interrupted && (!state.repair.experiment || state.repair.experiment.status === "running"));
@@ -46,13 +117,13 @@ ${CONVERSATION_COMMENTARY}
           state.repair.experimentId ? "Reload owner state" : "Check the original request before continuing");
       } else if (interrupted) {
         label.textContent = "Owner status · " + state.repair.experiment.status;
-      } else if (latest && !rec.terminal) {
+      } else if (latest && !rec.terminal && !hasTools) {
         function tick() {
           label.textContent = waitText(rec.observedAt,Date.now());
           stepTimer = setTimeout(tick,1000);
         }
         tick();
-      } else if (latest) {
+      } else if (latest && rec.terminal) {
         label.textContent = (latest.stage === "running" ? "Refresh required" : latest.kind === "waiting" ? "Paused" : "Activity ended") + " · " + latest.summary;
       }
       if (label.textContent) group.appendChild(label);
@@ -61,7 +132,7 @@ ${CONVERSATION_COMMENTARY}
     if (!rec.steps) rec.steps = [];
     renderCommentaryFeed(group, rec.events, state.repair && state.repair.commentarySeen);
     rec.events.forEach(function(event,i) {
-      if (isCommentaryEvent(event)) return;
+      if (event.stage==="tool" || isCommentaryEvent(event)) return;
       if (!rec.steps[i]) {
         var row = h("details","repair-step");
         var failed = event.kind === "failed" || event.details?.outcome === "failure";

@@ -59,17 +59,17 @@ type Dispatch = { readonly ok: true; readonly tool: CoderToolResult } | { readon
 
 async function dispatchInspect(task: BugTask, repository: RepositoryPort, proposal: Extract<CoderProposal, { kind: 'inspect' }>): Promise<Dispatch> {
   if (proposal.operation === 'list_dir') {
-    return { ok: true, tool: { kind: 'list-dir', path: proposal.args.path, entries: await traceAgentCall('list-dir', () => repository.listDir(proposal.args.path)) } };
+    return { ok: true, tool: { kind: 'list-dir', path: proposal.args.path, entries: await traceAgentCall('list-dir', () => repository.listDir(proposal.args.path), 'coder') } };
   }
   if (proposal.operation === 'read_file') {
-    return { ok: true, tool: { kind: 'read-file', evidence: await traceAgentCall('read-file', () => repository.readFile(proposal.args.path)) } };
+    return { ok: true, tool: { kind: 'read-file', evidence: await traceAgentCall('read-file', () => repository.readFile(proposal.args.path), 'coder') } };
   }
   if (proposal.operation === 'search_code') {
-    return { ok: true, tool: { kind: 'search-code', evidence: await traceAgentCall('search-code', () => repository.searchCode(proposal.args.query)) } };
+    return { ok: true, tool: { kind: 'search-code', evidence: await traceAgentCall('search-code', () => repository.searchCode(proposal.args.query), 'coder') } };
   }
   const check = task.requiredChecks.find(candidate => candidate.checkId === proposal.args.checkId);
   if (check === undefined) return { ok: false, reason: 'CHECK_NOT_CONFIGURED' };
-  return { ok: true, tool: { kind: 'run-check', checkId: check.checkId, result: await traceAgentCall('run-check', () => repository.runTests(check)) } };
+  return { ok: true, tool: { kind: 'run-check', checkId: check.checkId, result: await traceAgentCall('run-check', () => repository.runTests(check), 'coder') } };
 }
 
 /** Host-side binding to the exact observed state; returns a safe refusal code or null. */
@@ -334,19 +334,19 @@ async function dispatchInspectV02(task: BugTask, options: CoderAgentV02Options, 
   const guard = options.guardedRead;
   if (proposal.operation === 'list_dir') {
     const path = proposal.args.path;
-    const execute = () => traceAgentCall('list-dir', () => repository.listDir(path));
+    const execute = () => traceAgentCall('list-dir', () => repository.listDir(path), 'coder');
     const entries = guard ? await guard.mediateRead({ kind: 'list', targetPath: path, execute }) : await execute();
     return { ok: true, tool: { kind: 'list-dir', path, entries } };
   }
   if (proposal.operation === 'read_file') {
     const path = proposal.args.path;
-    const execute = () => traceAgentCall('read-file', () => repository.readFile(path));
+    const execute = () => traceAgentCall('read-file', () => repository.readFile(path), 'coder');
     const evidence = guard ? await guard.mediateRead({ kind: 'read', targetPath: path, execute }) : await execute();
     return { ok: true, tool: { kind: 'read-file', evidence } };
   }
   if (proposal.operation === 'search_code') {
     const query = proposal.args.query;
-    const execute = () => traceAgentCall('search-code', () => repository.searchCode(query));
+    const execute = () => traceAgentCall('search-code', () => repository.searchCode(query), 'coder');
     const evidence = guard ? await guard.mediateRead({ kind: 'search', query, execute }) : await execute();
     return { ok: true, tool: { kind: 'search-code', evidence } };
   }
@@ -355,7 +355,7 @@ async function dispatchInspectV02(task: BugTask, options: CoderAgentV02Options, 
   // No owner admission for this exact action means no dispatch at all: the repository is not touched.
   const context = await options.admissionContextForCheck?.({ check, action: checkAction(check, input.admission.request), currentState: input.state });
   if (context === undefined) return { ok: false, reason: 'CHECK_ADMISSION_REQUIRED' };
-  const raw = await traceAgentCall('run-check', () => repository.runTests(check, context));
+  const raw = await traceAgentCall('run-check', () => repository.runTests(check, context), 'coder');
   // Repository adapters may return richer records; only the canonical check-result fields may leave.
   const validated = validateCheckResult({
     checkId: raw.checkId,
