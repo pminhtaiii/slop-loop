@@ -59,7 +59,7 @@ export const CONVERSATION_STEPS = String.raw`
         if(running.length>1)label+=" + "+(running.length-1)+" other active";
         if(current.since!==null)label+=" · "+Math.max(0,Math.floor((Date.now()-current.since)/1000))+"s";
       }else if(timing)label=waitText(rec.observedAt,Date.now());
-      details.firstElementChild.textContent=label+" · "+calls.length+(calls.length===1?" call":" calls")+(partial?" � Partial history":"");
+      details.firstElementChild.textContent=label+" · "+calls.length+(calls.length===1?" call":" calls")+(partial?" · Partial history":"");
       if(timing)stepTimer=setTimeout(tick,1000);
     }
     tick();

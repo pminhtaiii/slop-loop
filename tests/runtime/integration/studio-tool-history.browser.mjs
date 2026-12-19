@@ -117,7 +117,7 @@ try {
       });
       assert.match(await row.innerText(), /Reading file.*24 calls/);
       await page.evaluate(() => window.emit('tool_partial'));
-      assert.match(await row.innerText(), /partial/i);
+      assert.match(await row.innerText(), /· Partial history/);
       assert.doesNotMatch(await row.innerText(), /Reading file/);
       await page.evaluate(() => window.emit('deliver', {}, 'completed'));
       await row.click();
