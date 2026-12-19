@@ -1,3 +1,4 @@
+import { RAG_STYLE } from './studio-rag-style.ts';
 /** Conversational Studio Prototype A stylesheet with responsive 390px layout and scrollable artifacts. */
 export const CONVERSATION_UI_STYLE = `
 * { box-sizing: border-box; }
@@ -97,4 +98,5 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, summary:focus
   .conv-actions button { flex: 1 1 auto; }
   .conv-topbar { position: static; }
 }
+${RAG_STYLE}
 `;
