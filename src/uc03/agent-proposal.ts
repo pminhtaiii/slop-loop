@@ -239,7 +239,7 @@ function parsePatch(record: Record<string, unknown>, proposalId: string, errors:
   const approvedPlanRef = checkRef(record['approvedPlanRef'], 'approvedPlanRef', errors);
   if (diff === undefined || targetPaths === undefined || approvedPlanRef === undefined) return null;
   diff = recountHunk(diff);
-  if (parseUnifiedDiff(diff) === null) {
+  if (parseUnifiedDiff(diff, true) === null) {
     const code = /^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/mu.test(diff) ? 'DIFF_INVALID_BODY' : 'DIFF_NOT_UNIFIED';
     errors.push(fieldError('diff', 'must be a unified diff', code));
     return null;

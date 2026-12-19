@@ -33,6 +33,12 @@ test('Calculator patch reaches the receiver with exact counts and still checks s
   }
 });
 
+test('a second hunk needs its own numeric header', () => {
+  assert.ok(parse(diff + '@@ -6 +8 @@\n-old\n+new\n').ok);
+  assert.equal(parse(diff + '@@ missing @@\n+ignored\n').ok, false);
+  assert.equal(parse(diff + 'PRIVATE_MARKER\n').ok, false);
+});
+
 test('ambiguous patches fail with safe format guidance', () => {
   for (const bad of [diff.replace('@@ -1,2 +1,4 @@', '@@'), diff.replace('+        if', 'PRIVATE_MARKER'), diff.replace('-1,2', '-1,9') + diff]) {
     const result = parse(bad);
