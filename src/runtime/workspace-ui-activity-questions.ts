@@ -126,7 +126,7 @@ async function finishQuestion(r: Runner, actId: string, t: Tracked, sid: string,
   const st = str(op['status']) ?? 'failed';
   const ver = posInt(op['sessionVersion'], t.ver);
   const turnId = str(op['turnId']) ?? t.turnId;
-  const snap = buildSnap(sid, ver, false, taskId, turnId, st, rec(op['result']) ? op['result'] : null, r.ctx.operatorToken, t.selectedFetch ? undefined : r.ctx.excerpts);
+  const snap = buildSnap(sid, ver, false, taskId, turnId, st, rec(op['result']) ? op['result'] : null, r.ctx.operatorToken);
   Object.assign(t, { ver, taskId, turnId, expired: false, clarId: snap.clarification?.clarificationId ?? null });
   const fields = { sessionId: t.studioId ?? sid, taskId, ...(turnId ? { turnId } : {}), sessionVersion: ver };
   if (snap.kind === 'awaiting-clarification' || st === 'completed') {
@@ -245,7 +245,17 @@ async function handleGetSession(res: ServerResponse, rawId: string, scope: strin
   if (!expired && t.unknown) return err(res, 409, 'OUTCOME_UNKNOWN');
   const ver = rec(s) ? posInt(s['sessionVersion'], t.ver) : t.ver;
   const turnId = rec(s) && 'turnId' in s ? (str(s['turnId']) ?? null) : (str(op['turnId']) ?? t.turnId);
-  const snap = buildSnap(t.studioId ?? sid, ver, expired, taskId, turnId, expired ? 'expired' : (str(op['status']) ?? 'running'), rec(op['result']) ? op['result'] : null, r.ctx.operatorToken);
+  const snap = buildSnap(
+    t.studioId ?? sid,
+    ver,
+    expired,
+    taskId,
+    turnId,
+    expired ? 'expired' : (str(op['status']) ?? 'running'),
+    rec(op['result']) ? op['result'] : null,
+    r.ctx.operatorToken,
+    t.selectedFetch ? undefined : r.ctx.excerpts,
+  );
   Object.assign(t, { ver, turnId, expired, clarId: snap.clarification?.clarificationId ?? null });
   json(res, 200, { ok: true, result: { ...snap, activityId: t.activityId, submissionId: t.submissionId } });
   return true;

@@ -265,6 +265,10 @@ try {
         await page.keyboard.press('Escape');
         await page.click('#rag-new');
         assert.equal(await page.locator('.rag-answer').count(), 0);
+        await page.fill('#conv-prompt-input', 'Unsent draft');
+        await page.click('.rag-recent');
+        await page.click('#rag-new');
+        assert.equal(await page.inputValue('#conv-prompt-input'), 'Unsent draft');
         await page.click('.rag-recent');
         assert.equal(await page.locator('.rag-answer').count(), 2);
         assert.equal(turns, 2);

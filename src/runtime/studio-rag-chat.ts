@@ -166,8 +166,13 @@ export const RAG_CHAT = String.raw`
     document.body.classList.toggle("rag-chat",active);
     dismissSource(false);
     clearEl(history);
-    if(!active)return;
     var input=byId("conv-prompt-input"),fresh=byId("rag-new");
+    if(!active){
+      byId("rag-title").textContent="";
+      byId("rag-repo").textContent="";
+      fresh.onclick=null;
+      return;
+    }
     var title=q.turns[0]?.question||"";
     var repo=q.project||state.target?.name||byId("rag-project").textContent;
     if(q.sessionId&&!q.project)q.project=q.autoTarget||repo;
@@ -182,6 +187,7 @@ export const RAG_CHAT = String.raw`
     function selectChat(next){
       if(state.pendingSubmit||state.streamBroken||state.questions!==q||busy||state.workflow!=="questions")return;
       q.draft=input.value;
+      if(!q.turns.length)state.unsent=q.draft;
       state.questions=next;
       input.value=next.draft||"";
       state.error=null;
@@ -192,7 +198,12 @@ export const RAG_CHAT = String.raw`
     }
     q.statusLabel=state.statusLabel;
     fresh.disabled=Boolean(busy||!q.turns.length||q.expired);
-    fresh.onclick=function(){selectChat(initialState("questions").questions);};
+    fresh.onclick=function(){
+      var next=initialState("questions").questions;
+      next.draft=state.unsent||"";
+      state.unsent="";
+      selectChat(next);
+    };
     if(recent.length)history.appendChild(h("div","conv-label","Trong thẻ này"));
     recent.forEach(function(chat){
       var text=chat.turns[0]?.question;

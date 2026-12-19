@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createServer } from 'node:http';
+import { trackerFor } from '../../../src/runtime/studio-question-sessions.ts';
+import { createWorkspaceActivityRegistry } from '../../../src/runtime/workspace-ui-activity.ts';
+import { handleConversationQuestionsRoute } from '../../../src/runtime/workspace-ui-activity-questions.ts';
 import { createStudioExcerpts } from '../../../src/runtime/studio-question-excerpts.ts';
 import { buildSnap } from '../../../src/runtime/workspace-ui-question-snapshot.ts';
 import { renderConversationUiHtml } from '../../../src/runtime/workspace-ui-conversation-html.ts';
@@ -25,7 +29,7 @@ test('claim sources match both the issued ID and the exact cited range', () => {
   assert.doesNotMatch(JSON.stringify(snap), /hidden/);
 });
 
-test('live source previews are isolated by operation identity and cannot extend the admitted span', () => {
+test('live source previews are isolated by operation identity and cannot extend the admitted span', async () => {
   const digest = 'sha256:' + 'b'.repeat(64);
   const identity = {
     sessionId: 'session',
@@ -43,4 +47,35 @@ test('live source previews are isolated by operation identity and cannot extend 
   assert.equal(read({ ...identity, sessionId: 'other' }), undefined);
   assert.equal(read(identity, 'src/b.py'), undefined);
   assert.equal(read(identity, 'src/a.py', 9), undefined);
+
+  const activity = createWorkspaceActivityRegistry();
+  trackerFor(activity).set('session', { ownerScope: 'owner', uc02Id: 'session', ver: 1, taskId: 'task', turnId: 'turn', opId: 'op', expired: false, clarId: null });
+  const op = {
+    sessionId: 'session',
+    taskId: 'task',
+    operationId: 'op',
+    status: 'completed',
+    result: { identity, kind: 'answered', citations: [{ evidenceId: 'ev', path: 'src/a.py', range: { startLine: 11, endLine: 11 } }] },
+  };
+  const route = '/api/conversations/questions/session';
+  const server = createServer((req, res) => {
+    void handleConversationQuestionsRoute(req, res, route, 'owner', {
+      activity,
+      operatorToken: 'controlled-operator',
+      excerpts: cache,
+      getUc02TargetUrl: () => 'http://127.0.0.1',
+      fetch: async url => Response.json({ ok: true, result: String(url).endsWith('/op') ? op : { sessionId: 'session' } }),
+    });
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const addr = server.address();
+    assert.ok(addr && typeof addr === 'object');
+    const response = await fetch('http://127.0.0.1:' + addr.port + route);
+    assert.equal(response.status, 200);
+    assert.match(await response.text(), /"excerpt":"  two"/u);
+  } finally {
+    activity.closeAll();
+    server.close();
+  }
 });
