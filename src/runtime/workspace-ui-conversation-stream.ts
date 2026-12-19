@@ -37,6 +37,13 @@ export const CONVERSATION_STREAM = String.raw`
       rec.lastSeq = ev.sequence;
       return "duplicate";
     }
+    if (state.workflow === "repair" && ev.details?.experimentId) {
+      rec.experimentId ??= ev.details.experimentId;
+      // Invocation numbers restart on resume. Replayed sequences were rejected above.
+      if (ev.kind === "progress" && ev.stage === "resumed" && ev.details.experimentId === rec.experimentId) {
+        rec.resumeSequence = ev.sequence;
+      }
+    }
     rec.events.push(ev);
     rec.observedAt = Date.now();
     rec.reconnecting = false;

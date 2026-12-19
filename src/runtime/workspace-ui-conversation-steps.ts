@@ -8,9 +8,11 @@ export const CONVERSATION_STEPS = String.raw`
         !["start","end","error"].includes(d.phase) || !d.experimentId ||
         (state.repair.experimentId && state.repair.experimentId !== d.experimentId)) return false;
     if (!rec.tools) rec.tools = new Map();
-    var call = rec.tools.get(d.invocation);
+    var segment = rec.resumeSequence || 0;
+    var key = segment + ":" + d.invocation;
+    var call = rec.tools.get(key);
     if (call && (call.phase !== "start" || d.phase === "start" || d.operation !== call.operation || d.role !== call.role.toLowerCase())) return false;
-    rec.tools.set(d.invocation,{experiment:d.experimentId, operation:d.operation,phase:d.phase,role:d.role==="coder"?"Coder":"Runtime",
+    rec.tools.set(key,{segment:segment,experiment:d.experimentId, operation:d.operation,phase:d.phase,role:d.role==="coder"?"Coder":"Runtime",
       since: d.phase==="start" && Number.isSafeInteger(d.at) && d.at>0 ? d.at : null});
     return true;
   }
@@ -21,17 +23,19 @@ export const CONVERSATION_STEPS = String.raw`
     var calls=[],partial=false;
     repair.activityIds.forEach(function(aid){
       var history=state.activities[aid];
-      var truncated=history?.events.some(function(event){return event.stage==="tool_partial";});
+      if(!history || history.experimentId!==repair.experimentId)return;
+      var truncated=history.events.some(function(event){return event.stage==="tool_partial";});
       if(truncated)partial=true;
-      history?.tools?.forEach(function(call){
-        if(call.experiment===repair.experimentId) calls.push({call:call,live:!truncated && timing && aid===id && call.phase==="start"});
+      history.tools?.forEach(function(call){
+        if(call.experiment===repair.experimentId) calls.push({call:call,live:!truncated && timing && aid===id && call.segment===(rec.resumeSequence || 0) && call.phase==="start"});
       });
     });
     if(!calls.length && !partial)return false;
     calls.reverse();
     var running=calls.filter(function(entry){return entry.live;});
     var current=running[0]?.call;
-    if(!repair.toolRow) {
+    if(!repair.toolRow || repair.toolRowExperiment!==repair.experimentId) {
+      repair.toolRowExperiment=repair.experimentId;
       var row=h("details","repair-step tool-history");
       row.appendChild(h("summary"));
       var list=h("ol");
