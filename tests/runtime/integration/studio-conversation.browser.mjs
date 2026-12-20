@@ -109,7 +109,7 @@ const { chromium } = createRequire(import.meta.url)('playwright');
 const browser = await chromium.launch({ channel: 'chrome' });
 try {
   for (const width of [1280, 390]) {
-    const releaseCancellation=Promise.withResolvers();
+    const releaseCancellation = Promise.withResolvers();
     const cancelled = scripted('coder', 'I will prepare the patch.', 'I will check the change.');
     const interrupted = scripted('investigator', 'I will inspect the failure.', 'I will trace the cause.', true);
     const turns = [
@@ -460,7 +460,7 @@ try {
       const latePreview = await page.evaluate(() => window.previews.at(-1));
       await cancelled.abort();
       await draft.waitFor({ state: 'detached' });
-      await page.evaluate(frame => window.inject(frame),latePreview);
+      await page.evaluate(frame => window.inject(frame), latePreview);
       assert.equal(await draft.count(), 0);
       releaseCancellation.resolve();
       const wire = await page.evaluate(() => window.previews);
@@ -500,9 +500,7 @@ try {
       startOverlap.resolve();
       const current = groups.last().locator('summary');
       await groups.nth(6).waitFor();
-      assert.deepEqual(await groups.locator('summary').allTextContents(), [
-        ...initial, 'Coder · 2 reads, 1 search', 'Coder · 1 check', 'Coder · 1 check', 'Runtime · 1 read', 'Coder · 1 read',
-      ]);
+      assert.deepEqual(await groups.locator('summary').allTextContents(), [...initial, 'Coder · 2 reads, 1 search', 'Coder · 1 check', 'Coder · 1 check', 'Runtime · 1 read', 'Coder · 1 read']);
       await visible('Coder · Running command · running');
       const timer = page.locator('.tool-history summary');
       await page.waitForFunction(() => /Running command · [1-9]\d*s/.test(document.querySelector('.tool-history summary')?.textContent));

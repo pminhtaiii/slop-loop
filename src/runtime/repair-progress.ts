@@ -29,13 +29,16 @@ export function withRepairProgress<T>(req: IncomingMessage, res: ServerResponse,
   let id = experiment;
   const framed = req.headers['x-studio-milestones'] === '1';
   let streaming = false;
+  let blocked = false;
   function send(operation?: Operation, tool?: string, update?: RepairUpdate) {
     if (!id || res.destroyed || res.writableEnded || (res.headersSent && !streaming)) return;
     if (update && 'preview' in update && (req.headers['x-studio-previews'] !== '1' || (update.text && res.writableNeedDrain))) return;
     try {
       // Keep ordinary 103 hints until the first complete message. No prose in headers.
       if (streaming || update) {
-        const line = JSON.stringify({ id, operation, tool, update }) + '\n';
+        if (blocked) return;
+        // The tracker has already intersected these references with admitted evidence.
+        const line = JSON.stringify({ id, operation, tool, update, admittedRefs: update && 'evidenceRefs' in update ? update.evidenceRefs : undefined }) + '\n';
         if (Buffer.byteLength(line) > 4096) return;
         if (!streaming) {
           res.setHeader('content-type', REPAIR_PROGRESS_TYPE);
@@ -43,7 +46,12 @@ export function withRepairProgress<T>(req: IncomingMessage, res: ServerResponse,
           res.setHeader('x-content-type-options', 'nosniff');
           streaming = true;
         }
-        if (!res.write(line) && !(update && 'preview' in update)) res.destroy();
+        if (!res.write(line)) {
+          blocked = true;
+          res.once('drain', () => {
+            blocked = false;
+          });
+        }
         return;
       }
       res.writeEarlyHints({

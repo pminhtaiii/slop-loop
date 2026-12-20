@@ -61,16 +61,22 @@ export function commentarySeenSet(activity: WorkspaceActivityRegistry, experimen
 }
 
 // Only fixed runtime facts can cross the progress channel as confirmed transitions.
-const objectives = new Set([assignmentObjective('investigator', true), assignmentObjective('coder', true), assignmentObjective('coder', true, true), assignmentObjective('reviewer', true)]);
+const objectives = new Set([
+  assignmentObjective('investigator', true),
+  assignmentObjective('coder', true),
+  assignmentObjective('coder', true, true),
+  assignmentObjective('coder', true, false, true),
+  assignmentObjective('reviewer', true),
+]);
 
-type ProgressProjector = (aid: string, id: string, operation: unknown, tool: unknown, update: unknown, continuing: boolean) => void;
+type ProgressProjector = (aid: string, id: string, operation: unknown, tool: unknown, update: unknown, continuing: boolean, admittedRefs?: unknown) => void;
 
 /** Bind incremental messages to the admitted execution and reuse its deduplication set on final projection. */
 export function progressProjector(activity: WorkspaceActivityRegistry, origin: string, operations: Set<string>): ProgressProjector {
   let commentaryRun: string | undefined;
   let assignment: string | undefined;
   const emit = repairEmitter(activity);
-  return (aid, id, operation, tool, update, continuing) => {
+  return (aid, id, operation, tool, update, continuing, admittedRefs) => {
     if (update !== undefined) {
       if (tool !== undefined || operation !== undefined || !isObj(update)) return;
       const runId = idOf(update['runId']);
@@ -86,7 +92,9 @@ export function progressProjector(activity: WorkspaceActivityRegistry, origin: s
         if (transition === 'assignment_start' || transition === 'handoff') assignment = update['eventId'];
         if (transition === 'terminal' || transition === 'approval_hold' || transition === 'interrupted') assignment = undefined;
       }
-      projectHostCommentary(activity, aid, { runId, commentary: [update] }, id, commentarySeenSet(activity, `${origin}:${id}`));
+      // Older hosts omit reference context. Leave their event unseen until final projection.
+      if (Array.isArray(update['evidenceRefs']) && update['evidenceRefs'].length && !Array.isArray(admittedRefs)) return;
+      projectHostCommentary(activity, aid, { runId, commentary: [update], evidenceRefs: admittedRefs }, id, commentarySeenSet(activity, `${origin}:${id}`));
     } else if (tool !== undefined) {
       const fields = toolEvent(tool);
       if (fields && operation === undefined) emit(aid, 'progress', 'tool', 'Repository activity', id, undefined, fields);

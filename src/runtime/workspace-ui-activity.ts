@@ -442,6 +442,12 @@ export function createWorkspaceActivityRegistry(options: WorkspaceActivityRegist
       res.flushHeaders?.();
 
       const missed = entry.events.filter(ev => ev.sequence > lastEventId);
+      // A finished repair has a bounded snapshot and no live writer. Let HTTP flush it
+      // without mistaking a synchronous burst of retained frames for a stalled reader.
+      if (entry.workflow === 'repair' && entry.finishedAtMs !== null && req.headers['x-studio-preview']) {
+        res.end(missed.map(formatSseFrame).join(''));
+        return;
+      }
       let heartbeatHandle: ReturnType<typeof setInterval> | undefined;
       const onClose = (): void => {
         sub.cleanup();

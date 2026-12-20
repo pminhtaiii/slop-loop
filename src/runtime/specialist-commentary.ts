@@ -149,7 +149,8 @@ export function isSpecialistRole(value: unknown): value is SpecialistRole {
   return typeof value === 'string' && ALLOWED_ROLES.has(value as SpecialistRole);
 }
 
-export function assignmentObjective(role: SpecialistRole, handoff: boolean, revision = false): string {
+export function assignmentObjective(role: SpecialistRole, handoff: boolean, revision = false, replan = false): string {
+  if (role === 'coder' && replan) return `${handoff ? 'Handed off' : 'Assigned'} to ${SPEAKER_LABELS.coder}. Revise the plan.`;
   const objective =
     role === 'investigator' ? 'Investigate the reported bug and propose a fix.' : role === 'reviewer' ? 'Review the verified patch.' : revision ? 'Address the review findings.' : 'Prepare the patch.';
   return `${handoff ? 'Handed off' : 'Assigned'} to ${SPEAKER_LABELS[role]}. ${objective}`;
@@ -254,7 +255,7 @@ export interface CommentaryTracker {
   readonly nextTurn: number;
   readonly activeRole: SpecialistRole | undefined;
   introduce(text?: string, eventId?: string): BoundCommentaryUpdate | undefined;
-  assign(role: SpecialistRole, transition: 'assignment_start' | 'handoff', eventId?: string): BoundCommentaryUpdate | undefined;
+  assign(role: SpecialistRole, transition: 'assignment_start' | 'handoff', eventId?: string, purpose?: Parameters<typeof roleForPurpose>[0]): BoundCommentaryUpdate | undefined;
   confirmed(
     transition: 'unexpected_failure' | 'verification_failed' | 'revision_requested' | 'approval_hold' | 'interrupted' | 'terminal',
     detail?: string,
@@ -274,6 +275,7 @@ export interface CommentaryTracker {
 export interface CommentaryTrackerState {
   readonly announced: Set<string>;
   activeRole?: SpecialistRole | undefined;
+  replanning?: boolean;
   turn: number;
   assignmentSeq: number;
   eventSeq: number;
@@ -331,9 +333,11 @@ export function createCommentaryTracker(runId: string, emit: (update: BoundComme
         }),
       );
     },
-    assign(role, transition, eventId) {
+    assign(role, transition, eventId, purpose) {
       if (role === 'runtime' || role === 'assistant') return undefined;
-      if (state.activeRole === role && transition === 'assignment_start') return undefined;
+      const replan = purpose === 'propose-replan';
+      if (state.activeRole === role && Boolean(state.replanning) === replan && transition === 'assignment_start') return undefined;
+      state.replanning = replan;
       if (state.pendingRequired?.role !== role) state.pendingRequired = undefined;
       state.activeRole = role;
       state.assignmentSeq += 1;
@@ -348,7 +352,7 @@ export function createCommentaryTracker(runId: string, emit: (update: BoundComme
           transition: effectiveTransition,
           required: true,
           confirmedOutcome: true,
-          fallbackText: assignmentObjective(role, effectiveTransition === 'handoff', state.pendingRequired?.transition === 'revision_requested'),
+          fallbackText: assignmentObjective(role, effectiveTransition === 'handoff', state.pendingRequired?.transition === 'revision_requested', replan),
           alreadyAnnounced: announced,
         }),
       );

@@ -1666,9 +1666,8 @@ test('authorized previews bypass replay and cursor even with a stalled subscribe
     const slot = registry.allocate({ workflow: 'repair', ownerScope: 'owner', bindingKey: 'binding' });
     assert.ok(slot.ok);
     const aid = slot.activityId;
-    // Allow the healthy replay socket to buffer all 161 canonical frames in the synchronous snapshot.
     let evicted = false;
-    const server = createServer({ highWaterMark: 65536 }, (req, res) => {
+    const server = createServer((req, res) => {
       registry.stream(req, res, aid, req.url === '/foreign' ? 'other' : 'owner');
       if (req.url === '/slow') {
         res.cork();
@@ -1709,6 +1708,7 @@ test('authorized previews bypass replay and cursor even with a stalled subscribe
           send({ ...message, revision: 3, text: 'private' });
           await new Promise(resolve => setImmediate(resolve));
         }
+        if (!previews) await new Promise(resolve => setImmediate(resolve));
         registry.emit(aid, { kind: 'progress', stage: 'confirmed', summary: 'Retained ' + turn });
       }
       registry.emit(aid, { kind: 'completed', stage: 'done', summary: 'Terminal' });
