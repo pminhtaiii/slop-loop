@@ -239,7 +239,10 @@ test('Studio browser renders repair hierarchy, scrollable diff, missing-host ref
   assert.equal(uiMissing.ids.get('conv-slice-fields')?.classList.contains('hidden'), false);
   assert.equal(uiMissing.ids.get('conv-submit-btn')?.textContent, 'Gửi yêu cầu sửa lỗi');
   assert.equal(uiMissing.findAll(el => el.id === 'conv-repair-observed')[0]?.focused, true);
-  assert.deepEqual(uiMissing.findAll(el => el.tagName === 'option').map(el => el.value), ['', '']);
+  assert.deepEqual(
+    uiMissing.findAll(el => el.tagName === 'option').map(el => el.value),
+    ['', ''],
+  );
   uiMissing.setInput('conv-repair-observed', 'ZeroDivisionError');
   uiMissing.setInput('conv-repair-expected', 'Raise CalculationError');
   await uiMissing.submitForm();
@@ -429,7 +432,9 @@ test('inline repair distinguishes patch, checks, review, withheld outcome, clear
     const chunks: Buffer[] = [];
     for await (const c of req) chunks.push(Buffer.from(c));
     if (req.url === '/api/catalog') {
-      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ ok: true, result: { profileId: 'p1', repositoryIds: ['repo-a', 'repo-b'], checkSetIds: ['checks-a'], cases: [] } }));
+      res
+        .writeHead(200, { 'Content-Type': 'application/json' })
+        .end(JSON.stringify({ ok: true, result: { profileId: 'p1', repositoryIds: ['repo-a', 'repo-b'], checkSetIds: ['checks-a'], cases: [] } }));
       return;
     }
     if (req.url === '/api/experiments' && req.method === 'POST') {
@@ -578,7 +583,10 @@ test('inline repair distinguishes patch, checks, review, withheld outcome, clear
   const advanced = browser.findAll(el => el.tagName === 'details' && el.firstChild?.textContent === 'Nâng cao')[0];
   assert.ok(advanced);
   assert.equal(advanced.getAttribute('open'), null);
-  assert.equal(advanced.children.some(el => el.id === 'conv-repair-check'), true);
+  assert.equal(
+    advanced.children.some(el => el.id === 'conv-repair-check'),
+    true,
+  );
   browser.setInput('conv-repair-repo', 'repo-b');
   await browser.submitForm();
   await settle(25);
