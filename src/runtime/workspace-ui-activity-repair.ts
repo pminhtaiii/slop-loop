@@ -1,4 +1,5 @@
 /** Conversational UC-03 repair & UC-05 approval HTTP/SSE route handler for Studio. */
+import { projectPilotEvidence } from './workspace-ui-repair-evidence.ts';
 import { commentarySeenSet, emitRepairOutcomeNotice, emitRepairStartNotices, progressProjector, projectRepair, repairEmitter } from './workspace-ui-repair-projection.ts';
 import { requestTargets, type StructuredSlot } from './studio-targets.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -80,6 +81,7 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
       const t = await r.text();
       const result: unknown = t ? JSON.parse(t) : null;
       if (executionId && status < 300 && expOf(result)?.['id'] !== executionId) return { ok: false as const, status: 502, c: 'INVALID_EXPERIMENT_RESPONSE', m: 'Wrong experiment.' };
+      if (status >= 200 && status < 300) projectPilotEvidence(ctx.activity, result);
       return { ok: true as const, status, body: result };
     } catch (err) {
       if (err instanceof SyntaxError) return { ok: false as const, status: status >= 400 ? status : 502, c: 'UPSTREAM_INVALID_JSON', m: 'Non-JSON.' };
