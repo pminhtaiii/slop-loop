@@ -597,9 +597,9 @@ test('inline repair distinguishes patch, checks, review, withheld outcome, clear
   const pres = browser.findAll(el => el.tagName === 'pre' && el.textContent.includes('x'.repeat(180)));
   assert.equal(pres.length > 0, true);
   assert.match(postText, /Private grading withheld/u);
-  assert.match(postText, /Verification failed/u);
-  assert.doesNotMatch(postText, /Verification passed/u);
-  assert.doesNotMatch(postText, /Review completed/u);
+  assert.match(postText, /Xác minh thất bại/u);
+  assert.doesNotMatch(postText, /Xác minh đã đạt/u);
+  assert.doesNotMatch(postText, /Đánh giá đã xong/u);
 
   // Attempted SSE replay from old waiting activity cannot revive the superseded approval.
   assert.ok(staleStreamActivityId);
@@ -646,7 +646,7 @@ test('browser disables consent on every presentation/inspection/stream violation
       requestVersion: 5,
       presentationDigest: DIGEST,
       page: { pageCount: 1 },
-      elements: { action: 'Patch', necessity: 'Sửa lỗi', targets: ['a.py'], consequences: 'Low', verificationStatus: 'Pending' },
+      elements: { action: 'Patch', necessity: 'Sửa lỗi', targets: ['a.py'], consequences: 'Low', verificationStatus: 'Đang chờ' },
     },
     inspection: { presentationDigest: DIGEST, pages: ['exact-page-1'] },
   });
@@ -737,14 +737,14 @@ test('browser disables consent on every presentation/inspection/stream violation
   });
   assert.equal(getCount, 1);
   assert.match(clarifyUi.thread.textContent, /Which command reproduces the crash\?/u);
-  assert.match(clarifyUi.thread.textContent, /Cleared by newer patch/u);
+  assert.match(clarifyUi.thread.textContent, /Đã thay thế bằng bản vá mới/u);
   assert.match(clarifyUi.thread.textContent, /<script>alert\(1\)<\/script>/u);
-  const clarifyInputs = clarifyUi.findAll(el => el.tagName === 'input' && el.getAttribute('aria-label') === 'Clarification answer');
+  const clarifyInputs = clarifyUi.findAll(el => el.tagName === 'input' && el.getAttribute('aria-label') === 'Câu trả lời làm rõ');
   assert.equal(clarifyInputs.length, 1);
   const clarifyInput = clarifyInputs[0];
   assert.ok(clarifyInput);
   clarifyInput.value = 'pytest -k zero';
-  clarifyUi.button('Submit Answer').click();
+  clarifyUi.button('Gửi câu trả lời').click();
   await settle(20);
   // Zero periodic polling: only reloaded once after answer stream completed.
   assert.equal(getCount, 2);
@@ -826,7 +826,7 @@ test('replaying a stale waiting SSE frame cannot revive a superseded approval', 
   });
 
   // Confirm initial authoritative state is completed (no active approval buttons).
-  assert.match(browser.thread.textContent, /Final Outcome: completed/u);
+  assert.match(browser.thread.textContent, /Kết quả: Đã hoàn tất/u);
   assert.equal(browser.findAll(el => el.tagName === 'button' && el.textContent === 'Chấp thuận' && !el.disabled).length, 0);
 
   // Trigger replay stream and verify approval is NOT revived.
@@ -839,5 +839,5 @@ test('replaying a stale waiting SSE frame cannot revive a superseded approval', 
   await settle(20);
   assert.equal(postCount, 1);
   assert.equal(browser.findAll(el => el.tagName === 'button' && el.textContent === 'Chấp thuận' && !el.disabled).length, 0);
-  assert.match(browser.thread.textContent, /Final Outcome: completed/u);
+  assert.match(browser.thread.textContent, /Kết quả: Đã hoàn tất/u);
 });

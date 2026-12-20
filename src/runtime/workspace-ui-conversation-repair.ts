@@ -34,6 +34,18 @@ ${REPAIR_ACTIONS}
 ${REPAIR_OUTCOME}
 ${CONVERSATION_INTAKE}
 ${REPAIR_FIELDS}
+  var approvalMessages=new Map([
+    ["Stream broken or pending","Đang gửi quyết định hoặc mất kết nối."],
+    ["No pending approval","Không có yêu cầu chờ phê duyệt."],
+    ["No approval loaded","Chưa tải được yêu cầu phê duyệt."],
+    ["Control not waiting","Tác vụ hiện không chờ phê duyệt."],
+    ["Control versions disagree. Reload owner state.","Phiên bản điều khiển không khớp. Hãy tải lại trạng thái."],
+    ["Invalid digest","Mã kiểm tra nội dung không hợp lệ."],
+    ["Invalid request version","Phiên bản yêu cầu không hợp lệ."],
+    ["Invalid page count","Số trang đối chiếu không hợp lệ."],
+    ["Missing summary elements","Thiếu nội dung cần thiết để phê duyệt."],
+    ["Inspection missing or mismatched","Nội dung đối chiếu bị thiếu hoặc không khớp."]
+  ]);
   function renderApproval(thread,ctx,exp){
     var r=ctx.state.repair,app=r.approval,h=ctx.h,card=h("div","conv-card approval");
     add(card,[add(h("div","conv-actions"),[h("strong",null,"Phê duyệt và điều khiển"),btn(ctx,null,"Tải lại trạng thái",r.admitting||(r.busy&&!ctx.state.streamBroken),function(){void reloadState(ctx,r.experimentId);})])]);
@@ -54,7 +66,7 @@ ${REPAIR_FIELDS}
     var ins=app.inspection;
     if(ins&&Array.isArray(ins.pages)&&ins.pages.length){var det=mk("details","conv-artifact");det.appendChild(h("summary","conv-artifact-head","Xem hành động chính xác ("+ins.pages.length+" trang)"));ins.pages.forEach(function(pg,i){add(det,[h("div","conv-artifact-head","Trang "+(i+1)+" / "+ins.pages.length),h("pre",null,String(pg))]);});card.appendChild(det);}
     else card.appendChild(h("p","bad-text","Không có nội dung hành động để đối chiếu."));
-    var err=consentErr(ctx.state,app,exp);if(err)card.appendChild(h("p","bad-text","Chưa thể phê duyệt: "+err));
+    var err=consentErr(ctx.state,app,exp);if(err)card.appendChild(h("p","bad-text","Chưa thể phê duyệt: "+(approvalMessages.get(err)||"Hãy tải lại trạng thái.")));
     var acts=h("div","conv-actions");
     [["Chấp thuận","primary","approve"],["Từ chối","danger","reject"]].forEach(function(c){acts.appendChild(btn(ctx,c[1],c[0],Boolean(err),function(){if(ctx.state.workflow==="repair"&&r.approval===app&&r.experiment===exp&&!consentErr(ctx.state,app,exp))void postAct(ctx,"repairDecisionAsync",{id:r.experimentId},{presentationDigest:pres.presentationDigest,expectedVersion:pres.requestVersion,decision:c[2],idempotencyKey:key("dec")},"decisionSubmitting",true);}));});
     if(picker&&!err&&det){
