@@ -98,7 +98,7 @@ export const REPAIR_ACTIONS = String.raw`  async function reloadState(ctx,id){
     if(ctx.state.workflow==="repair")r.attach();
   }
   async function postAct(ctx,route,params,body,flag,relErr,bug){
-    var r=ctx.state.repair;if(ctx.state.streamBroken||r.busy||r.admitting)return false;++r.generation;r.admitting=true;r.busy=true;r[flag]=true;r.supersededAlert=null;ctx.state.error=null;ctx.setStatus("Đang gửi…");ctx.renderAll();
+    var r=ctx.state.repair;if(ctx.state.streamBroken||r.busy||r.admitting)return false;++r.generation;r.admitting=true;r.busy=true;r[flag]=true;r.supersededAlert=null;ctx.state.error=null;ctx.setStatus("Sending…");ctx.renderAll();
     try{if(route==="repairDecisionAsync")await confirmPresentation(ctx,params.id,r.approval);var res=await ctx.apiCall(route,params,body);if(!res||!hasT(res.activityId))throw new Error("Missing activity receipt.");r.admitting=false;if(route==="repairContinueAsync"){r.decisionRef=null;r.approval=null;}if(route==="repairDecisionAsync"){r.decisionRef=body.decision==="approve"&&res.decision&&res.decision.eventRef;r.approval=null;}if(picker&&bug)markIntake("");
       if (r!==ctx.state.repair || !ctx.state.workflow) return false;
       attachRepair(ctx,res.activityId,bug);
@@ -112,8 +112,8 @@ export const REPAIR_ACTIONS = String.raw`  async function reloadState(ctx,id){
   function renderIntake(thread,ctx,exp){
     var r=ctx.state.repair,h=ctx.h;
     var card=h("div","conv-card");
-    card.appendChild(h("p",null,"Tác vụ chưa bắt đầu. Kết thúc bước tiếp nhận, xem lại câu trả lời rồi gửi yêu cầu sửa lỗi mới."));
-    card.appendChild(btn(ctx,"primary","Kết thúc tiếp nhận và chỉnh sửa",r.busy||ctx.state.streamBroken,function(){
+    card.appendChild(h("p",null,"No task has started. End intake, review your answers, then submit a new repair request."));
+    card.appendChild(btn(ctx,"primary","End intake and edit",r.busy||ctx.state.streamBroken,function(){
       if(r.experiment!==exp)return;
       function fill(id,value,prop){
         var field=ctx.byId("conv-"+id);
@@ -133,7 +133,7 @@ export const REPAIR_ACTIONS = String.raw`  async function reloadState(ctx,id){
       fill("prompt-input",r.submittedBug?.goal);
       void postAct(ctx,"repairContinueAsync",{id:exp.id},{kind:"end",expectedTaskVersion:0,expectedControlVersion:0,idempotencyKey:key("end")},"decisionSubmitting",false);
     }));
-    card.appendChild(btn(ctx,null,"Tải lại trạng thái",r.busy&&!ctx.state.streamBroken,function(){void reloadState(ctx,exp.id);}));
+    card.appendChild(btn(ctx,null,"Reload owner state",r.busy&&!ctx.state.streamBroken,function(){void reloadState(ctx,exp.id);}));
     thread.appendChild(card);
   }
   function answered(exp,q){
@@ -157,10 +157,10 @@ export const REPAIR_ACTIONS = String.raw`  async function reloadState(ctx,id){
     var draftKey=JSON.stringify([exp.id,q.questionId,q.questionDigest]);
     if(!r.answers||r.draftDigest!==draftKey){r.draftDigest=draftKey;r.answers=[];}
     var card=ctx.h("div","conv-card approval");
-    card.appendChild(ctx.h("strong",null,"Cần làm rõ"));
+    card.appendChild(ctx.h("strong",null,"Clarification needed"));
     var inputs=questions.map(function(item,i){
       var field=mk("input","conv-input");
-      field.setAttribute("aria-label","Câu trả lời làm rõ"+(questions.length>1?" "+(i+1):""));
+      field.setAttribute("aria-label","Clarification answer"+(questions.length>1?" "+(i+1):""));
       field.value=r.answers[i]||"";
       field.addEventListener("input",function(){r.answers[i]=field.value;});
       add(card,[ctx.h("p",null,item.text),field]);
@@ -170,10 +170,10 @@ export const REPAIR_ACTIONS = String.raw`  async function reloadState(ctx,id){
     note.setAttribute("role","status");
     card.appendChild(note);
     var disabled=r.busy||r.answerSubmitting||ctx.state.streamBroken||!Number.isSafeInteger(exp.version)||exp.version<1;
-    card.appendChild(btn(ctx,"primary",r.answerSubmitting?"Đang gửi…":"Gửi câu trả lời",disabled,function(){
+    card.appendChild(btn(ctx,"primary",r.answerSubmitting?"Sending…":"Submit answer",disabled,function(){
       var answers=inputs.map(function(field){return field.value.trim();});
       if(!answers.every(hasT)){
-        note.textContent="Trả lời tất cả câu hỏi trước khi gửi.";
+        note.textContent="Answer every question before submitting.";
         inputs[answers.findIndex(function(value){return !value;})].focus();
         return;
       }
