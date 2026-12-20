@@ -34,7 +34,7 @@ test('successful investigation does not imply a passing baseline', () => {
     runInNewContext(REPAIR_OUTCOME + '\nbaselineLabel(ms)', {
       ms: [{ kind: 'investigation_completed', outcome: 'success', summary }],
     });
-  assert.equal(label('Investigation complete'), 'Baseline evidence unavailable');
-  assert.equal(label('Baseline reproduced and test protection digest computed'), 'Baseline failed · Baseline reproduced and test protection digest computed');
-  assert.equal(label('No failing check observed'), 'Baseline passed');
+  assert.equal(label('Investigation complete'), 'Chưa có bằng chứng kiểm thử ban đầu');
+  assert.equal(label('Baseline reproduced and test protection digest computed'), 'Kiểm thử ban đầu thất bại · Baseline reproduced and test protection digest computed');
+  assert.equal(label('No failing check observed'), 'Kiểm thử ban đầu đã đạt');
 });

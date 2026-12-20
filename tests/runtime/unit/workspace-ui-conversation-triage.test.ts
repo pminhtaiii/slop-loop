@@ -174,3 +174,185 @@ for (const width of [1280, 390])
         await Promise.all([new Promise<void>(resolve => server.close(() => resolve())), new Promise<void>(resolve => owner.close(() => resolve()))]);
       }
     });
+
+test('triage renders Vietnamese fields, hides fixed repo ID in details, separates outcome cards, and guards missing code links', async () => {
+  const { runInNewContext } = await import('node:vm');
+  class Node {
+    tagName: string;
+    id = '';
+    className = '';
+    textContent = '';
+    value = '';
+    placeholder = '';
+    required = false;
+    readOnly = false;
+    disabled = false;
+    htmlFor = '';
+    style: Record<string, string> = {};
+    attrs = new Map<string, string>();
+    children: Node[] = [];
+    listeners = new Map<string, (() => void)[]>();
+    oninput: (() => void) | null = null;
+    constructor(tag: string) {
+      this.tagName = tag.toLowerCase();
+    }
+    classList = {
+      add: (c: string) => {
+        if (!this.className.split(/\s+/u).includes(c)) this.className = `${this.className} ${c}`.trim();
+      },
+      remove: (c: string) => {
+        this.className = this.className
+          .split(/\s+/u)
+          .filter(x => x && x !== c)
+          .join(' ');
+      },
+    };
+    appendChild(child: Node): Node {
+      this.children.push(child);
+      return child;
+    }
+    replaceChildren(): void {
+      this.children.length = 0;
+    }
+    setAttribute(k: string, v: string): void {
+      this.attrs.set(k, String(v));
+    }
+    getAttribute(k: string): string | null {
+      return this.attrs.get(k) ?? null;
+    }
+    removeAttribute(k: string): void {
+      this.attrs.delete(k);
+    }
+    addEventListener(k: string, fn: () => void): void {
+      this.listeners.set(k, [...(this.listeners.get(k) ?? []), fn]);
+    }
+    focus(): void {
+      /* noop */
+    }
+    querySelectorAll(sel: string): Node[] {
+      const out: Node[] = [];
+      const wanted = sel.split(',').map(s => s.trim());
+      const walk = (n: Node) => {
+        for (const c of n.children) {
+          if (wanted.includes(c.tagName)) out.push(c);
+          walk(c);
+        }
+      };
+      walk(this);
+      return out;
+    }
+    findById(id: string): Node | null {
+      if (this.id === id) return this;
+      for (const c of this.children) {
+        const hit = c.findById(id);
+        if (hit) return hit;
+      }
+      return null;
+    }
+    allText(): string {
+      return this.textContent + this.children.map(c => c.allText()).join(' ');
+    }
+  }
+  const fields = new Node('div');
+  const thread = new Node('section');
+  const prompt = new Node('textarea');
+  prompt.id = 'conv-prompt-input';
+  const submitBtn = new Node('button');
+  submitBtn.id = 'conv-submit-btn';
+  const byId = (id: string) => (id === 'conv-slice-fields' ? fields : id === 'conv-prompt-input' ? prompt : id === 'conv-submit-btn' ? submitBtn : fields.findById(id));
+  const state = { workflow: 'triage', activities: {}, pendingSubmit: false, streamBroken: false, error: null as string | null, triage: null as unknown };
+  const ctx = {
+    state,
+    byId,
+    clearEl: (n: Node) => n.replaceChildren(),
+    h: (tag: string, cls: string | null, txt?: string) => {
+      const n = new Node(tag);
+      if (cls) n.className = cls;
+      if (txt !== undefined) n.textContent = txt;
+      return n;
+    },
+    apiCall: async () => {
+      const err = Object.assign(new Error('Refused'), { status: 400 });
+      throw err;
+    },
+    connectActivityStream: () => undefined,
+    renderActivityDetails: () => undefined,
+    renderAll: () => undefined,
+    setStatus: () => undefined,
+  };
+  const body = {
+    getAttribute: (name: string) => (name === 'data-repository-name' ? 'Booking Service' : null),
+  };
+  const res = runInNewContext(
+    `var sliceHandlers = {};
+     ${CONVERSATION_TRIAGE_SCRIPT}
+     sliceHandlers.triage.configureRepository('booking-internal');
+     sliceHandlers.triage.render(thread, ctx);
+     var initialTitle = byId('triage-title').placeholder;
+     var fixedText = fields.allText();
+     var repoDet = fields.querySelectorAll('details')[0];
+     var hasIntro = thread.children.length > 0;
+     // Draft preserved on missing fields
+     state.triage.draft = 'Keep draft';
+     prompt.value = '';
+     sliceHandlers.triage.submit(ctx);
+     var missingErr = state.error;
+     // Separated cards + missing repo citation guard
+     state.triage.entries.push({
+       text: 'Bug report',
+       result: {
+         triageId: 't1',
+         status: 'assessed',
+         classification: { value: 'defect' },
+         destination: { value: 'uc03-repair', rationale: ['Matches bug'] },
+         severity: { value: 'P2', functionality: { known: true, summary: 'Partial' }, affectedUsers: { known: false, summary: 'Unknown' }, workaround: { known: true, summary: 'Retry' } },
+         assertions: [{ basis: 'observation', text: 'Fails on edge', evidenceIds: [] }],
+         uncertainties: ['Needs trace'],
+         questions: [],
+         citations: [{ id: 'rep-1', kind: 'reporter' }, { id: 'bad-repo', kind: 'repository', repository: { path: '', startLine: 1, endLine: 2 } }],
+       },
+     });
+     thread.replaceChildren();
+     sliceHandlers.triage.render(thread, ctx);
+     ({
+       initialTitle,
+       fixedText,
+       hasRepoDet: Boolean(repoDet),
+       repoReadOnly: byId('triage-repository').readOnly,
+       hasIntro,
+       submitLabel: submitBtn.textContent,
+       missingErr,
+       draftKept: state.triage.draft,
+       threadText: thread.allText(),
+       artifactDetails: thread.querySelectorAll('details').length,
+       workflowAfter: state.workflow,
+     })`,
+    {
+      thread,
+      ctx,
+      fields,
+      prompt,
+      submitBtn,
+      byId,
+      state,
+      document: { body, activeElement: null, querySelector: () => null },
+      crypto: { randomUUID: () => 'u1' },
+    },
+  ) as Record<string, unknown>;
+
+  assert.equal(res['hasIntro'], false, 'Redundant guide card must be removed');
+  assert.match(String(res['fixedText']), /Dự án đã nhận: Booking Service/u);
+  assert.equal(res['hasRepoDet'], true, 'Fixed repository ID must live inside details');
+  assert.equal(res['repoReadOnly'], true);
+  assert.equal(res['submitLabel'], 'Phân tích vấn đề');
+  assert.match(String(res['initialTitle']), /Ví dụ:/u);
+  assert.match(String(res['missingErr']), /mã kho, tiêu đề và mô tả/u);
+  assert.equal(res['draftKept'], 'Keep draft');
+  assert.match(String(res['threadText']), /Kết luận phân tích/u);
+  assert.match(String(res['threadText']), /Mức ưu tiên và tác động/u);
+  assert.match(String(res['threadText']), /Chưa có bằng chứng kèm theo/u);
+  assert.match(String(res['threadText']), /Bước tiếp theo/u);
+  assert.match(String(res['threadText']), /không tự chuyển sang Sửa lỗi/u);
+  assert.equal(res['artifactDetails'], 0, 'Invalid/non-repository citations must not expose openable code excerpts');
+  assert.equal(res['workflowAfter'], 'triage', 'Triage must never auto-switch to repair');
+});
