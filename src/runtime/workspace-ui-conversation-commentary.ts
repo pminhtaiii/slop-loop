@@ -4,11 +4,11 @@
  */
 export const CONVERSATION_COMMENTARY = String.raw`
   var ALLOWED_SPEAKER_ROLES = {
-    assistant: "Trợ lý",
-    investigator: "Điều tra viên",
-    coder: "Kỹ sư mã nguồn",
-    reviewer: "Người đánh giá",
-    runtime: "Hệ thống"
+    assistant: "Assistant",
+    investigator: "Investigator",
+    coder: "Coder",
+    reviewer: "Reviewer",
+    runtime: "System"
   };
 
   function isCommentaryEvent(ev) {
@@ -36,8 +36,8 @@ export const CONVERSATION_COMMENTARY = String.raw`
     if (typeof d.transition === "string" && d.transition) card.setAttribute("data-transition", d.transition);
     var head = h("div", "conv-commentary-head");
     head.appendChild(h("strong", null, speaker));
-    head.appendChild(h("span", isConfirmed ? "conv-tag confirmed" : "conv-tag commentary", isConfirmed ? "Đã xác nhận" : "Ghi chú chuyên môn"));
-    if (!isConfirmed && d.fallback === true) head.appendChild(h("span", "conv-tag", "Cập nhật"));
+    head.appendChild(h("span", isConfirmed ? "conv-tag confirmed" : "conv-tag commentary", isConfirmed ? "Confirmed" : "Specialist note"));
+    if (!isConfirmed && d.fallback === true) head.appendChild(h("span", "conv-tag", "Update"));
     card.appendChild(head);
     card.appendChild(h("p", "conv-commentary-text", ev.summary));
     container.appendChild(card);

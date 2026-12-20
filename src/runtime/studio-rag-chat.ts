@@ -15,7 +15,7 @@ export const RAG_CHAT = String.raw`
         await navigator.clipboard.writeText(text);
         this.textContent="✓";
       } catch {
-        this.textContent="Không thể sao chép";
+        this.textContent="Unable to copy";
       }
     });
   }
@@ -37,19 +37,19 @@ export const RAG_CHAT = String.raw`
     panel.hidden=false;
     panel.trigger=trigger;
     document.body.classList.add("rag-reading");
-    var top=h("div","rag-bar","Nguồn tham chiếu");
-    var close=ragButton("Đóng nguồn","×",function(){dismissSource(true);});
+    var top=h("div","rag-bar","Source references");
+    var close=ragButton("Close source","×",function(){dismissSource(true);});
     top.appendChild(close);
     panel.appendChild(top);
     var tabs=h("div","rag-tabs");
     result.citations.forEach(function(item,i){
-      var tab=ragButton(item.path+":"+item.startLine+"-"+item.endLine,(i+1)+" · Dòng "+item.startLine+"–"+item.endLine,function(){showSource(result,i,trigger);});
+      var tab=ragButton(item.path+":"+item.startLine+"-"+item.endLine,(i+1)+" · Line "+item.startLine+"–"+item.endLine,function(){showSource(result,i,trigger);});
       tab.setAttribute("aria-pressed",String(index===i));
       tabs.appendChild(tab);
     });
     panel.appendChild(tabs);
     var title=h("div","rag-bar",cit.path);
-    if(cit.excerpt)title.appendChild(ragCopy("Sao chép mã",cit.excerpt));
+    if(cit.excerpt)title.appendChild(ragCopy("Copy code",cit.excerpt));
     panel.appendChild(title);
     if(cit.symbol)panel.appendChild(h("code",null,cit.symbol));
     if(cit.excerpt){
@@ -65,7 +65,7 @@ export const RAG_CHAT = String.raw`
         pre.appendChild(row);
       });
       panel.appendChild(pre);
-    }else panel.appendChild(h("p","muted","Chỉ có vị trí trích dẫn. Không có bản xem trước cho đoạn mã này."));
+    }else panel.appendChild(h("p","muted","The citation location is available. No preview is available for this excerpt."));
     result.claims.forEach(function(cl){
       if(cl.sources?.includes(index))panel.appendChild(h("p",null,cl.text));
     });
@@ -74,7 +74,7 @@ export const RAG_CHAT = String.raw`
 
   function renderRagClaim(card,cl,result){
     var p=h("p","rag-claim");
-    if(cl.kind==="inference")p.appendChild(h("strong",null,"Suy luận · "));
+    if(cl.kind==="inference")p.appendChild(h("strong",null,"Reasoning · "));
     var parts=cl.text.split(/(\x60[^\x60\n]+\x60|\*\*[^*\n]+\*\*|\b[A-Za-z]\w*_\w+\b)/gu);
     parts.forEach(function(part,i){
       if(!part)return;
@@ -83,7 +83,7 @@ export const RAG_CHAT = String.raw`
     });
     var links=h("span","rag-links");
     (cl.sources||[]).forEach(function(i){
-      if(result.citations[i])links.appendChild(ragButton("Trích dẫn "+(i+1),i+1,function(){showSource(result,i,this);},"rag-ref"));
+      if(result.citations[i])links.appendChild(ragButton("Citation "+(i+1),i+1,function(){showSource(result,i,this);},"rag-ref"));
     });
     // A structured list in the answer can be read as a table without inventing parameter meanings.
     var rows=Array.from(cl.text.matchAll(/([A-Za-z_]\w*)\s+\((?:([^(),]{1,60}) )?(?:từ|from)\s+([^()]+(?:\(\))?)\)/gu));
@@ -93,12 +93,12 @@ export const RAG_CHAT = String.raw`
       return;
     }
     var raw=h("details","rag-original");
-    raw.appendChild(h("summary",null,"Xem giải thích đầy đủ"));
+    raw.appendChild(h("summary",null,"View full explanation"));
     raw.appendChild(p);
     var table=h("table");
     var heading=h("tr");
     var meanings = rows.every(function(r){return r[2];});
-    (meanings?["Tham số","Mô tả","Nguồn dữ liệu"]:["Tham số","Nguồn dữ liệu"]).forEach(function(t){heading.appendChild(h("th",null,t));});
+    (meanings?["Parameter","Description","Data source"]:["Parameter","Data source"]).forEach(function(t){heading.appendChild(h("th",null,t));});
     table.appendChild(heading);
     rows.forEach(function(r){
       var row=h("tr");
@@ -113,11 +113,11 @@ export const RAG_CHAT = String.raw`
   function ragActions(card,result,turn){
     var bar=h("div","rag-tools"), refs=(result.kind==="insufficient-evidence"&&!result.citations?.length)?[]:(result.citations||[]);
     if(refs.length){
-      bar.appendChild(ragButton("Mở nguồn",refs.length+" trích dẫn ›",function(){showSource(result,0,this);},"rag-sources"));
+      bar.appendChild(ragButton("Open source",refs.length+" citations ›",function(){showSource(result,0,this);},"rag-sources"));
     }
-    if(result.answer)bar.appendChild(ragCopy("Sao chép câu trả lời",result.answer));
-    ["Hữu ích","Chưa hữu ích"].forEach(function(label,i){
-      var btn=ragButton(label+" (chỉ trong thẻ này)",i?"↓":"↑",function(){
+    if(result.answer)bar.appendChild(ragCopy("Copy answer",result.answer));
+    ["Helpful","Not helpful"].forEach(function(label,i){
+      var btn=ragButton(label+" (this tab only)",i?"↓":"↑",function(){
         turn.rating=turn.rating===label?null:label;
         bar.querySelectorAll("[data-vote]").forEach(function(el){el.setAttribute("aria-pressed",String(el.dataset.vote===turn.rating));});
       });
@@ -131,7 +131,7 @@ export const RAG_CHAT = String.raw`
     var list=card;
     if(refs.length>1){
       list=h("details","rag-files");
-      list.appendChild(h("summary",null,"Vị trí trong mã nguồn"));
+      list.appendChild(h("summary",null,"Source locations"));
       card.appendChild(list);
     }
     refs.forEach(function(cit,i){
@@ -142,7 +142,7 @@ export const RAG_CHAT = String.raw`
         showSource(result,i,sum);
       });
       det.appendChild(sum);
-      det.appendChild(h("pre",null,Array.from((cit.excerpt||"Không có bản xem trước").split("\n"),function(line,n){return (cit.startLine+n)+"  "+line;}).join("\n")));
+      det.appendChild(h("pre",null,Array.from((cit.excerpt||"Preview unavailable").split("\n"),function(line,n){return (cit.startLine+n)+"  "+line;}).join("\n")));
       list.appendChild(det);
     });
   }
@@ -161,7 +161,7 @@ export const RAG_CHAT = String.raw`
 
   function repairHistory(history,fresh){
     var r=state.repair, workflow=state.workflow, inspecting=workflow==="approval"||r.inspectOnly;
-    var title=inspecting?"Phê duyệt":"Sửa lỗi";
+    var title=inspecting?"Inspect approval":"Fix bug";
     var list=inspecting?(state.inspections ||= []):(state.repairs ||= []);
     var current=state.workflow==="repair"?r.experimentId:null;
     var target=inspecting?null:picker?r.selectionAtSend||state.target?.selection:r.submittedBug?.repositoryId||r.targetRepo;
@@ -243,7 +243,7 @@ export const RAG_CHAT = String.raw`
       state.unsent="";
       selectChat(next);
     };
-    if(recent.length)history.appendChild(h("div","conv-label","Trong thẻ này"));
+    if(recent.length)history.appendChild(h("div","conv-label","In this tab"));
     recent.forEach(function(chat){
       var text=chat.turns[0]?.question;
       if(!text)return;

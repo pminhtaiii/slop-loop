@@ -23,6 +23,25 @@ function removeOnlyMaxItems(value: unknown): unknown {
   );
 }
 
+test('Studio English prose guidance goes in the Gemini system instruction without rewriting the question', () => {
+  const serialized = JSON.stringify({
+    schemaVersion: 'repository-question/1',
+    providerId: GEMINI_PROVIDER_ID,
+    modelId: DEFAULT_GEMINI_MODEL_ID,
+    maxOutputTokens: 2000,
+    question: 'Hàm này làm gì?',
+    system: 'Answer only the repository question.',
+  });
+  const english = buildGeminiWireRequest(serialized, DEFAULT_GEMINI_MODEL_ID, 'en');
+  const defaultWire = buildGeminiWireRequest(serialized, DEFAULT_GEMINI_MODEL_ID);
+  assert.match(english.systemInstruction.parts[0]?.text ?? '', /response language is English only/u);
+  assert.doesNotMatch(defaultWire.systemInstruction.parts[0]?.text ?? '', /response language is English only/u);
+  assert.deepEqual(english.contents, defaultWire.contents);
+  assert.deepEqual(english.generationConfig, defaultWire.generationConfig);
+  const rewrite = buildGeminiWireRequest(JSON.stringify({ ...(JSON.parse(serialized) as object), phase: 'rewrite' }), DEFAULT_GEMINI_MODEL_ID, 'en');
+  assert.deepEqual(rewrite.systemInstruction, defaultWire.systemInstruction, 'The search rewrite retains its original language policy');
+});
+
 for (const allowAbsence of [false, true]) {
   test('Gemini grammar avoids bounded-array expansion while the canonical contract retains maxima: ' + allowAbsence, () => {
     const wire = buildGeminiWireRequest(

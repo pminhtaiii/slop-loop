@@ -47,6 +47,7 @@ export async function createLiveConsoleUpstream(options: {
   const uc01 = createUc01HttpService({
     repositoryId: options.target?.id ?? 'workspace',
     gemini: resolveLiveGeminiConfig({ ...env, GEMINI_MODEL_ID: env['GEMINI_MODEL_ID']?.trim() || env['GEMINI_MODEL'] }),
+    responseLanguage: 'en',
     repoRoot: options.target?.root ?? options.repoRoot,
     storeRoot,
     env,

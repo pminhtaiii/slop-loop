@@ -110,6 +110,7 @@ function promptFor(payload: HostModelTransportPayload, request: ProviderRequest)
   const plan = payload.state.plan;
   const reporterClarification = reporterClarificationFor(payload.state.clarification);
   return JSON.stringify({
+    responseLanguage: 'English',
     task: {
       taskId: payload.state.taskId,
       runId: payload.state.runId,

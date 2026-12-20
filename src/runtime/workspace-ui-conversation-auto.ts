@@ -25,14 +25,14 @@ export const CONVERSATION_AUTO = String.raw`
     var blocked=r.intake||r.busy||r.admitting||r.blocked||["waiting-approval","waiting-info","running"].includes(r.experiment?.status);
     auto.disabled=Boolean(q.autoKey||blocked);
     if(blocked)auto.checked=false;
-    if(auto.checked)byId("conv-prompt-input").placeholder="Đặt câu hỏi về mã nguồn hoặc mô tả lỗi cần sửa…";
+    if(auto.checked)byId("conv-prompt-input").placeholder="Ask a repository question or describe the bug…";
     if(q.autoKey){
       byId("conv-submit-btn").disabled=true;
-      var check=h("button",null,q.routing?"Hủy định tuyến":"Kiểm tra trạng thái tự động");
+      var check=h("button",null,q.routing?"Cancel routing":"Check Auto status");
       check.type="button";
       check.disabled=!memToken;
       check.onclick=function(){void submitAuto(q.routing?"cancel":"status");};
-      thread.appendChild(h("p",null,q.routing?"Đang kiểm tra yêu cầu…":"Chưa rõ kết quả. Hãy kiểm tra trạng thái hoặc liên hệ người vận hành để đối chiếu."));
+      thread.appendChild(h("p",null,q.routing?"Checking request…":"Outcome unknown. Check status or contact the operator."));
       thread.appendChild(check);
     }
   }
@@ -65,7 +65,7 @@ export const CONVERSATION_AUTO = String.raw`
     if(result?.state==="manual"||result?.state==="cancelled"){
       clearAuto(q);
       if(state.workflow==="questions"){
-        if(result.state==="manual")state.error=result.suggestion==="repair"?"Vui lòng chọn Sửa lỗi để mô tả chi tiết hoặc dùng biểu mẫu có cấu trúc. Chưa có tác vụ nào được khởi chạy.":"Chưa có câu hỏi nào được khởi chạy. Hãy chọn luồng thủ công hoặc viết lại yêu cầu.";
+        if(result.state==="manual")state.error=result.suggestion==="repair"?"Select Fix bug and supply more detail. No task has started.":"No question started. Choose a workflow or revise the request.";
         input.focus();
       }
     }else if(result?.suggestion==="repair"&&result.activityId&&["clarify","started","unknown"].includes(result.state)){
@@ -80,7 +80,7 @@ export const CONVERSATION_AUTO = String.raw`
       return receiveAutoRepair(ctx,key,result,action,edited===null?"":null);
     }else if(result?.state==="started"&&result.activityId&&result.sessionId&&state.workflow==="questions"){
       q.autoTarget=result.target;
-      return sliceHandlers.questions.submit(ctx,{...result,original:original,text:action?"Câu hỏi đã khôi phục":text});
+      return sliceHandlers.questions.submit(ctx,{...result,original:original,text:action?"Question recovered":text});
     }
     renderAll();
   }

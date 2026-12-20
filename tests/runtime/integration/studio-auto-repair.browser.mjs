@@ -2,33 +2,9 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { repairFixture, positive, high, vetoes, low, unsupported, extract } from './studio-auto-repair-fixture.ts';
 import { clear, question } from './studio-auto-fixture.ts';
-import { repairUsesVietnamese, token } from './studio-intake-fixture.ts';
+import { token } from './studio-intake-fixture.ts';
 const { chromium } = createRequire(import.meta.url)('playwright');
 const browser = await chromium.launch({ channel: 'chrome' });
-const repairLabels = new Map([
-  ['Auto selected Fix bug for Calculator', 'Tự động chọn Sửa lỗi cho Calculator'],
-  ['Final Outcome: completed', 'Kết quả: Đã hoàn tất'],
-  ['Final Outcome: failed', 'Kết quả: Thất bại'],
-  ['Checks: Verification passed', 'Kiểm thử: Xác minh đã đạt'],
-  ['Checks: Verification failed', 'Kiểm thử: Xác minh thất bại'],
-  ['Edit your description', 'Sửa mô tả hoặc gửi nguyên văn để bắt đầu.'],
-  ['Please provide expected behavior', 'Vui lòng bổ sung kết quả mong đợi.'],
-  ['Send uses Groq', 'Mô tả mục tiêu, kết quả thực tế và kết quả mong đợi. Groq có thể trích thông tin và bắt đầu lượt sửa ngay.'],
-  ['Cancel draft', 'Hủy bản nháp'],
-  ['Inspect exact action', /^Xem hành động chính xác \(\d+ trang\)$/u],
-  ['Page 2 of 2', 'Trang 2 / 2'],
-  ['Approve Action', 'Chấp thuận'],
-  ['Reject', 'Từ chối'],
-  ['Resume task', 'Tiếp tục tác vụ'],
-  ['Reload owner state', 'Tải lại trạng thái'],
-  ['Reopen experiment', /^Mở lại lượt sửa /u],
-  ['Inspection missing', 'Nội dung đối chiếu bị thiếu hoặc không khớp.'],
-  ['Rejected .* held', 'Đã từ chối. Tác vụ chờ chỉ dẫn.'],
-  ['Cleared by newer patch', 'Đã thay thế bằng bản vá mới'],
-  ['Failing check: Subtraction failed', 'Kiểm thử thất bại: Subtraction failed'],
-  ['Outcome unknown', 'Chưa rõ kết quả. Kiểm tra trạng thái hoặc liên hệ người vận hành.'],
-  ['Check status', 'Kiểm tra trạng thái'],
-]);
 try {
   for (const width of [390, 1280]) {
     const { ui, policy, counts, options, actions, questions } = await repairFixture();
@@ -40,11 +16,18 @@ try {
       const prompt = page.locator('#conv-prompt-input'),
         submit = page.locator('#conv-submit-btn'),
         auto = page.locator('#auto-mode');
-      await page.goto(ui.url + '/conversation/repair');
-      const localized = repairUsesVietnamese(await prompt.getAttribute('aria-label'));
-      const label = pattern => (localized ? (repairLabels.get(pattern instanceof RegExp ? pattern.source : pattern) ?? pattern) : pattern);
-      const button = name => page.getByRole('button', { name: label(name), exact: true });
-      const visible = pattern => page.getByText(label(pattern)).filter({ visible: true }).first().waitFor();
+      const button = name => page.getByRole('button', { name, exact: true });
+      const visible = async pattern => {
+        await page
+          .getByText(pattern)
+          .filter({ visible: true })
+          .first()
+          .waitFor()
+          .catch(async error => {
+            console.error(await page.locator('#conv-thread').innerText());
+            throw error;
+          });
+      };
       const authorize = async () => {
         if (!(await page.locator('#conv-token-input').isVisible())) await page.locator('#conv-operator summary').click();
         await page.fill('#conv-token-input', token);
@@ -54,9 +37,9 @@ try {
         await page.goto(ui.url + '/conversation');
         await authorize();
         await page.selectOption('#python-target', { label: 'Calculator' });
-        await visible(/Controlled data|Dữ liệu kiểm soát/u);
+        await visible(/Controlled data/u);
         await auto.press('Space');
-        await visible(/Gemini.*Groq.*(?:immediately|ngay)/u);
+        await visible(/Gemini.*Groq.*immediately/u);
       };
       const send = async text => {
         await prompt.fill(text);
@@ -69,14 +52,14 @@ try {
       await page.route(
         '**/api/activity/*',
         async route => {
-          selectedBeforeProgress = await page.getByText(label('Auto selected Fix bug for Calculator'), { exact: true }).isVisible();
+          selectedBeforeProgress = await page.getByText('Auto selected Fix bug for Calculator', { exact: true }).isVisible();
           await route.continue();
         },
         { times: 1 },
       );
       await send(positive);
       await visible('Auto selected Fix bug for Calculator');
-      await visible('Final Outcome: completed');
+      await visible('Result: Completed');
       assert.ok(selectedBeforeProgress);
       assert.deepEqual(counts(), [1, 1, 1]);
       assert.deepEqual(actions, []);
@@ -92,27 +75,27 @@ try {
       for (const text of vetoes.slice(0, 3)) {
         before = counts();
         await send(text);
-        await visible(/Choose Fix bug|chọn Sửa lỗi/);
+        await visible(/Select Fix bug/);
         assert.ok(await prompt.evaluate(el => el === document.activeElement));
         check(before, [1, 0, 0], text);
         await auto.press('Space');
       }
       policy.decision = unsupported;
       await send('Deploy the site');
-      await visible(/Choose a workflow manually|chọn luồng thủ công/);
+      await visible(/Choose a workflow or revise the request/);
       policy.decision = clear;
       await page.selectOption('#python-target', { label: 'Other' });
       await auto.press('Space');
       await send(question);
       await visible(/calculator.py:3/);
-      await visible(/Auto selected Ask codebase for Other|Chế độ tự động đã chọn Hỏi về mã nguồn cho Other/);
+      await visible(/Auto selected Ask codebase for Other/);
       assert.equal(questions.length, 1);
       check(before, [3, 0, 0], 'veto, unsupported and cited question');
       for (const changeTarget of [false, true]) {
         await open();
-        await button(/Fix bug|Sửa lỗi/u).click();
+        await button(/Fix bug/u).click();
         await prompt.fill('Unsent old repair');
-        await button(/Ask codebase|Hỏi về mã nguồn/u).click();
+        await button(/Ask codebase/u).click();
         await auto.check();
         policy.decision = low;
         await send(positive);
@@ -128,29 +111,29 @@ try {
         before = counts();
         policy.decision = partial ? high : low;
         await send(partial ? 'Fix subtraction. Five minus three gives eight' : positive);
-        await visible(partial ? /Please provide expected behavior/ : /Edit your description/);
+        await visible(partial ? /Please provide the expected behavior/ : /Edit your description/);
         assert.ok(await prompt.evaluate(el => el === document.activeElement));
         assert.equal(await prompt.inputValue(), partial ? '' : positive);
         check(before, [1, 1, 0], partial ? 'missing' : 'editable');
         await layout();
         if (partial) await prompt.fill('two');
         await submit.press('Enter');
-        await visible('Final Outcome: completed');
+        await visible('Result: Completed');
         check(before, [1, partial ? 2 : 1, 1], partial ? 'reply' : 'unchanged');
       }
       await open();
       before = counts();
       await send('Fix subtraction. Five minus three gives eight');
-      await visible(/Please provide expected behavior/);
+      await visible(/Please provide the expected behavior/);
       await send('unclear');
-      await visible(/Send a fresh description|gửi mô tả mới/);
+      await visible(/Send a fresh description/);
       check(before, [1, 2, 0], 'unresolved');
       await open();
       before = counts();
       const pendingDraft = page.waitForRequest(req => req.url().endsWith('/conversations/intake'));
       await send('Fix subtraction. Five minus three gives eight');
       const stale = (await pendingDraft).postDataJSON();
-      await visible(/Please provide expected behavior/);
+      await visible(/Please provide the expected behavior/);
       await page.selectOption('#python-target', { label: 'Other' });
       await visible(/Send uses Groq/);
       const staleResponse = await page.request.post(ui.url + '/api/conversations/intake', { headers: { 'x-operator-token': token }, data: { ...stale, text: 'two', version: 2 } });
@@ -162,7 +145,7 @@ try {
       };
       before = counts();
       await send(positive);
-      await visible(/Choose Fix bug|chọn Sửa lỗi/);
+      await visible(/Select Fix bug/);
       await page.locator('[data-conv-wf="repair"]').press('Enter');
       await visible(/Send uses Groq/);
       assert.equal(await page.locator('#conv-slice-fields input').count(), 0);
@@ -185,7 +168,7 @@ try {
       check(before, [1, 1, 0], 'double Send and target switch');
       await open();
       for (const manual of [true, false]) {
-        if (manual) await button(/Fix bug|Sửa lỗi/u).press('Enter');
+        if (manual) await button(/Fix bug/u).press('Enter');
         const extracting = Promise.withResolvers(),
           resume = Promise.withResolvers();
         options.extract = async input => {
@@ -224,7 +207,7 @@ try {
       };
       before = counts();
       await send(positive);
-      await visible(/Choose Fix bug|chọn Sửa lỗi/);
+      await visible(/Select Fix bug/);
       check(before, [1, 1, 0], 'timeout');
       options.timeoutMs = 5000;
       options.extract = async input => extract(input);
@@ -247,9 +230,9 @@ try {
       assert.ok(lost);
       assert.ok(await submit.isDisabled());
       const inspect = async () => {
-        await page.getByText(label(/Inspect exact action/)).press('Enter');
-        await visible('Page 2 of 2');
-        await page.getByRole('button', { name: label('Approve Action'), exact: true, disabled: false }).waitFor();
+        await page.getByText(/Inspect exact action/).press('Enter');
+        await visible('Page 2 / 2');
+        await page.getByRole('button', { name: 'Approve Action', exact: true, disabled: false }).waitFor();
       };
       const approve = button('Approve Action');
       assert.ok(await approve.isDisabled());
@@ -258,7 +241,7 @@ try {
       await inspect();
       options.changed = true;
       await approve.press('Enter');
-      await visible(/Approval changed|Thông tin phê duyệt đã thay đổi/);
+      await visible(/Approval changed/);
       assert.deepEqual(actions, []);
       options.changed = false;
       await button('Reload owner state').press('Enter');
@@ -284,13 +267,13 @@ try {
           await visible(/return a-b/);
         }
       }
-      await visible('Final Outcome: completed');
+      await visible('Result: Completed');
       await visible('Checks: Verification passed');
       assert.ok(disconnected);
       assert.deepEqual(actions, ['approve', 'resume', 'continue', 'approve', 'resume', 'continue']);
-      await page.getByRole('link', { name: label(/Reopen experiment/) }).press('Enter');
+      await page.getByRole('link', { name: /Reopen experiment/ }).press('Enter');
       await authorize();
-      await visible('Final Outcome: completed');
+      await visible('Result: Completed');
       check(before, [1, 1, 1], 'lost response, stale inspection, two holds, reconnect and reopen');
       await open();
       options.phase = 1;
@@ -302,7 +285,7 @@ try {
       await button('Reload owner state').press('Enter');
       await inspect();
       await button('Reject').press('Enter');
-      await visible(/Rejected .* held/);
+      await visible('Rejected. The task is waiting for direction.');
       assert.equal(actions.at(-1), 'reject');
       assert.equal(await button('Resume task').count(), 0);
       await open();
@@ -318,23 +301,23 @@ try {
       await visible(/Cleared by newer patch/);
       await page.locator('.repair-result .conv-artifact summary').press('Enter');
       await visible(/corrected subtraction/);
-      await visible('Final Outcome: failed');
+      await visible('Result: Failed');
       await open();
       options.experiment.milestones.splice(2, 0, { kind: 'verification_completed', outcome: 'failure', summary: 'Subtraction failed' });
       await send(positive);
       await visible(/Failing check: Subtraction failed/);
       await visible('Checks: Verification failed');
-      await visible('Final Outcome: failed');
+      await visible('Result: Failed');
       console.log(width, 'rejection, current diff, cleared checks and failed verification despite failed delivery');
       await open();
       before = counts();
       options.lose = true;
       await send(positive);
-      await visible(/Outcome unknown|Chưa rõ kết quả/);
+      await visible(/Outcome unknown/);
       await page.reload();
       await authorize();
       await button('Check status').press('Enter');
-      await visible(/Outcome unknown|Chưa rõ kết quả/);
+      await visible(/Outcome unknown/);
       await page.selectOption('#python-target', { label: 'Calculator' });
       assert.equal(await page.isVisible('#conv-repair-observed'), false);
       await prompt.fill('Fix subtraction');
@@ -349,7 +332,7 @@ try {
         await page.locator('[data-conv-wf="repair"]').press('Enter');
         await page.selectOption('#python-target', { label: 'Calculator' });
         await send(positive);
-        await visible('Final Outcome: completed');
+        await visible('Result: Completed');
         assert.deepEqual(manual.counts(), [0, 1, 1]);
         console.log(width, 'Auto disabled manual calculator', manual.counts());
       } finally {
