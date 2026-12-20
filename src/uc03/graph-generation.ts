@@ -89,7 +89,7 @@ export async function generate(config: UC03GraphConfig, task: BugTask, state: Ta
 
   const generation = config.generation;
   if (!generation) return { ok: false, reason: 'REAL_PROFILE_GENERATION_UNWIRED: generation is not configured for this route' };
-  currentCommentaryTracker()?.assign(roleForPurpose(purpose), 'assignment_start');
+  currentCommentaryTracker()?.assign(roleForPurpose(purpose), 'assignment_start', undefined, purpose);
   const turn: CoderTurnResult = await generation.agent.turn(task, state, evidence, admission.request);
   if (turn.outcome === 'proposal') {
     currentCommentaryTracker()?.onProposal({
@@ -143,7 +143,7 @@ async function generateObservedPlan(
       return { ok: false, reason: 'HOST_CODER_UNAVAILABLE: selected agent is invalid' };
     }
     const beforeCalls = agent.counters.modelCalls;
-    currentCommentaryTracker()?.assign(roleForPurpose(purpose), 'assignment_start');
+    currentCommentaryTracker()?.assign(roleForPurpose(purpose), 'assignment_start', undefined, purpose);
     const result = await generateV02(agent, input);
     if (!result.ok) return result;
     const refs = new Set([...state.evidenceRefs, ...observed.map(item => item.path)]);

@@ -6,7 +6,7 @@ import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { text } from 'node:stream/consumers';
 
-type RepairHint = (id: unknown, operation: unknown, tool?: unknown, update?: unknown) => void;
+type RepairHint = (id: unknown, operation: unknown, tool?: unknown, update?: unknown, admittedRefs?: unknown) => void;
 interface RepairResponse {
   readonly status: number;
   text(): Promise<string>;
@@ -31,7 +31,7 @@ async function readProgress(res: IncomingMessage, admitted: RepairHint): Promise
       }
       const frame: unknown = JSON.parse(line);
       if (!isObj(frame)) throw new Error('Invalid repair progress');
-      admitted(frame['id'], frame['operation'], frame['tool'], frame['update']);
+      admitted(frame['id'], frame['operation'], frame['tool'], frame['update'], frame['admittedRefs']);
     }
   }
   if (!status) throw new Error('Missing repair result');

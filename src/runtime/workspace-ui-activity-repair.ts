@@ -62,11 +62,11 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
       const body = JSON.stringify(b ?? {});
       const r =
         execution && (!ctx.fetch || ctx.fetch === globalThis.fetch)
-          ? await executeRepair(new URL(o + p), headers, body, signal, (hint, operation, tool, update) => {
+          ? await executeRepair(new URL(o + p), headers, body, signal, (hint, operation, tool, update, admittedRefs) => {
               const id = idOf(hint);
               if (!id || !aid) return;
               if (update !== undefined || tool !== undefined || operation !== undefined) {
-                if (id === executionId) progress(aid, id, operation, tool, update, p !== '/api/experiments');
+                if (id === executionId) progress(aid, id, operation, tool, update, p !== '/api/experiments', admittedRefs);
                 return;
               }
               if (p === '/api/experiments' && !executionId) {
