@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** in-progress
 
 - [ ] Pause before the first provider byte. Show one objective and one advancing clock before release. A heartbeat leaves the start unchanged. Approval stops timing.
 - [ ] Drive Investigator, Coder, Reviewer and Coder again. Observe ordered handoffs, a finding, a failed check followed by changed direction and a confirmed conclusion. Twenty routine reads add no narration.
