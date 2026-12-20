@@ -230,7 +230,10 @@ try {
       assert.ok(lost);
       assert.ok(await submit.isDisabled());
       const inspect = async () => {
-        await page.locator('summary').filter({ hasText: /Review plan|Inspect exact action/ }).press('Enter');
+        await page
+          .locator('summary')
+          .filter({ hasText: /Review plan|Inspect exact action/ })
+          .press('Enter');
         await visible('Page 2 / 2');
         await page.getByRole('button', { name: 'Approve Action', exact: true, disabled: false }).waitFor();
       };
