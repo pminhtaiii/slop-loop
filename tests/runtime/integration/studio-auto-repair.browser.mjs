@@ -18,10 +18,15 @@ try {
         auto = page.locator('#auto-mode');
       const button = name => page.getByRole('button', { name, exact: true });
       const visible = async pattern => {
-        await page.getByText(pattern).filter({ visible: true }).first().waitFor().catch(async error => {
-          console.error(await page.locator('#conv-thread').innerText());
-          throw error;
-        });
+        await page
+          .getByText(pattern)
+          .filter({ visible: true })
+          .first()
+          .waitFor()
+          .catch(async error => {
+            console.error(await page.locator('#conv-thread').innerText());
+            throw error;
+          });
       };
       const authorize = async () => {
         if (!(await page.locator('#conv-token-input').isVisible())) await page.locator('#conv-operator summary').click();
