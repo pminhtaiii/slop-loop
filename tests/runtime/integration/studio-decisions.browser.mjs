@@ -188,7 +188,7 @@ try {
           { times: 1 },
         );
         try {
-          await page.getByRole('button', { name: 'Open approval' }).click();
+          await page.getByRole('button', { name: /^(Open approval|Mở phê duyệt)$/u }).click();
           await read;
           await page.click('[data-conv-wf=questions]');
           await page.fill('#conv-prompt-input', 'Unrelated draft');
