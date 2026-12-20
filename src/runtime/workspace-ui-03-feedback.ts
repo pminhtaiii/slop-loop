@@ -102,6 +102,8 @@ export const CONVERSATION_FEEDBACK_VI = String.raw`
     "Choose an admitted repository.": "Choose an admitted repository.",
     "Choose an admitted check set.": "Choose an admitted check set.",
     "Project selection unavailable. Choose a project again, review your description and Send.": "Project selection unavailable. Choose a project again, review your description and Send.",
+    "Select Fix bug and supply more detail. No task has started.": "Select Fix bug and supply more detail. No task has started.",
+    "No question started. Choose a workflow or revise the request.": "No question started. Choose a workflow or revise the request.",
     "No repair started. Send a fresh description with the goal, actual and expected behavior. Remove sensitive details or ask the operator to check extraction.": "No repair started. Send a fresh description with the goal, actual and expected behavior. Remove sensitive details or ask the operator to check extraction.",
     "Draft cancelled. Send a fresh description to try again.": "Draft cancelled. Send a fresh description to try again.",
     "Approval changed. Reload and inspect the current action.": "Approval changed. Reload and inspect the current action.",

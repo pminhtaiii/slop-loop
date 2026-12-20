@@ -36,7 +36,7 @@ export const CONVERSATION_INTAKE = String.raw`
         Object.keys(fields).forEach(function(k){if(d.facts[k])card.appendChild(mk("p",null,fields[k]+": "+d.facts[k]));});
         if(d.confirmText)card.appendChild(mk("p",null,d.version===1?"Edit your description or send it unchanged to start.":"Send unchanged to start, or cancel to edit further."));
         else if(d.mode==="repair"&&d.facts.goal&&d.facts.observedBehavior&&!d.facts.expectedBehavior)card.appendChild(mk("p",null,"What did you expect?"));
-        else card.appendChild(mk("p",null,"Please provide"+Object.keys(fields).filter(function(k){return !d.facts[k];}).map(function(k){return fields[k];}).join(", ")+"."));
+        else card.appendChild(mk("p",null,"Please provide the "+Object.keys(fields).filter(function(k){return !d.facts[k];}).map(function(k){return fields[k];}).join(", ")+"."));
       }else card.appendChild(mk("p",null,d.state==="unknown"?"Outcome unknown. Check status or contact the operator.":"Checking description…"));
       if(d.state==="unknown")card.appendChild(btn(ctx,null,"Check status",false,function(){void submitDescription(ctx,"status");}));
       else card.appendChild(btn(ctx,null,"Cancel draft",false,function(){void submitDescription(ctx,"cancel");}));
