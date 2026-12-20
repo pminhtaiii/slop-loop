@@ -18,7 +18,9 @@ export function recommend(text: string, comments: readonly string[], s: Decision
     return 'assessment';
   if (!s.scope.answer) return s.answer === 'other' && !uncertain(report) && !/\b(explain|why|how)\b/iu.test(report) ? 'unsupported' : 'assessment';
   if (!s.complete.answer) return 'assessment';
-  if (s.answer === 'question' && s.complete.probability >= 0.7 && !uncertain(report) && !changeRequest.test(report.replace(/^how (?:do|can|should) (?:i|we) add\b/iu, ''))) return 'question';
+  // A usage question can name an action. Still inspect every subsequent clause.
+  const remainder = report.replace(/^how\s+(?:do|can|should)\s+(?:i|we)\s+(\w+)\b/iu, (phrase: string, verb: string) => (changeRequest.test(verb) ? '' : phrase));
+  if (s.answer === 'question' && s.complete.probability >= 0.7 && !uncertain(remainder) && !changeRequest.test(remainder)) return 'question';
   if (s.answer === 'repair' && s.complete.probability >= 0.9 && explicitRepair(report) && !changeRequest.test(report) && !/\b(why|describe|how|what|where)\b/iu.test(report)) return 'repair-candidate';
   return 'assessment';
 }

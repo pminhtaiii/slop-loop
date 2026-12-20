@@ -20,7 +20,13 @@ test('pilot shows last proven milestone without starting another repair', async 
   };
   const proof = { experimentDigest: '', requiredApprovals: 'approved', targeted: 'pass', requiredRegressions: 'pass', review: 'accepted' } as const;
   let overrides: Record<string, string> = {};
-  enablePilotRepairEvidence(activityRegistry, () => ({ ...proof, experimentDigest: computeCanonicalSha256(state), ...overrides }));
+  let lookups = 0,
+    offline = false;
+  enablePilotRepairEvidence(activityRegistry, () => {
+    lookups++;
+    if (offline) throw Error('sensitive backend details');
+    return { ...proof, experimentDigest: computeCanonicalSha256(state), ...overrides };
+  });
   const methods: string[] = [];
   const host = createServer((req, res) => {
     methods.push(req.method ?? '');
@@ -108,4 +114,30 @@ test('pilot shows last proven milestone without starting another repair', async 
     assert.equal(res.status, 200);
     assert.equal(((await res.json()) as { result: { status: string } }).result.status, status);
   }
+  overrides = {};
+  lookups = 0;
+  const answer = await fetch(url + '/exp/answers', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ questionId: 'q', questionDigest: 'a'.repeat(64), expectedVersion: state.version, answers: ['pytest'] }),
+  });
+  assert.equal(answer.status, 202);
+  const { result } = (await answer.json()) as { result: { activityId: string; experiment: { status: string } } };
+  assert.equal(result.experiment.status, 'completed');
+  const events = await (await fetch(registered.url + '/api/activity/' + result.activityId, { headers })).text();
+  assert.match(events, /deliver/);
+  assert.equal(lookups, 1);
+  offline = true;
+  const unavailable = await fetch(url + '/exp', { headers });
+  assert.equal(unavailable.status, 200);
+  const body = await unavailable.text();
+  assert.match(body, /incomplete/);
+  assert.match(body, /Receipt unavailable/);
+  assert.doesNotMatch(body, /sensitive backend details/);
+  const start = await fetch(url, { method: 'POST', headers, body: JSON.stringify({ idempotencyKey: 'offline', source: { kind: 'catalog', caseIds: ['C01'] } }) });
+  assert.equal(start.status, 202);
+  const { result: started } = (await start.json()) as { result: { activityId: string } };
+  const failed = await (await fetch(registered.url + '/api/activity/' + started.activityId, { headers })).text();
+  assert.match(failed, /INCOMPLETE/);
+  assert.doesNotMatch(failed, /sensitive backend details/);
 });

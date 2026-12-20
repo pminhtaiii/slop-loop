@@ -102,7 +102,7 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
     return undefined;
   }
 
-  async function projectResult(aid: string, init: Obj, priorCount = 0, remember?: OnAdmission) {
+  async function projectResult(aid: string, init: Obj, priorCount = 0, remember?: OnAdmission, view = init) {
     const tr = {
       idx: priorCount,
       patches: [...operations].filter(op => op.startsWith('patch_')).length,
@@ -113,10 +113,10 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
     const id = String(init['id']);
     const stale = () => emit(aid, 'waiting', 'status_unknown', 'Stale experiment state. Reload before continuing.', id);
     const version = intOf(init['version'], 0);
-    const accepted = admitView(ctx.activity, init, ctx.acceptVersion);
+    const accepted = view !== init || admitView(ctx.activity, init, ctx.acceptVersion);
     remember?.(id, !accepted);
     if (!accepted) return void stale();
-    let cur = init;
+    let cur = view;
     projectRepair(ctx.activity, aid, cur, tr);
     if (cur['status'] === 'running') {
       const b = await callOk(aid, 'GET', `/api/experiments/${encodeURIComponent(String(cur['id']))}`);
@@ -200,7 +200,7 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
       await projectResult(aid, exp, 0, remember);
       return;
     }
-    // Only a definitive refusal without an earlier admission hint permits cleanup and retry.
+    // Retry only definitive refusals before admission.
     if (!executionId && up.ok && refusedStart(up.status, up.body)) {
       await release?.();
       const error = upErr(up);
@@ -299,7 +299,7 @@ export async function handleConversationRepairRoute(req: IncomingMessage, res: S
       const exp = expOf(up.body);
       if (up.status < 200 || up.status >= 300 || exp?.['id'] !== rawId || !admitView(ctx.activity, exp, acceptVersion))
         return (sendErr(res, 502, 'INVALID_EXPERIMENT_RESPONSE', 'Invalid or stale experiment.'), true);
-      // Only the local caller-scoped registry may supply a stream identity.
+      // Only local stream identities are trusted.
       const payload = unwrap(up.body);
       if (payload && 'liveActivityId' in payload) delete payload['liveActivityId'];
       const live = ctx.activity.liveRepair?.(callerScope, rawId, exp['status'] !== 'running');
@@ -371,7 +371,7 @@ export async function handleConversationRepairRoute(req: IncomingMessage, res: S
     if (!view) return rej(op.id, 502, 'INVALID_EXPERIMENT_RESPONSE', 'Stale state.');
     okRes(res, { activityId: op.id, experiment: view });
     ops.emit(op.id, 'progress', 'answers_recorded', 'Answers recorded.', rawId);
-    await ops.projectResult(op.id, exp);
+    await ops.projectResult(op.id, exp, 0, undefined, view);
     return true;
   }
   return false;

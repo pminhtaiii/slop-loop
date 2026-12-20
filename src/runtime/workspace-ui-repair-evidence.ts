@@ -82,7 +82,12 @@ function explanation(exp: OwnerView, lookup: Lookup, digest: string): string {
   }
   if (exp['status'] === 'waiting-approval') return 'Approval pending. Inspect the exact action before continuing. ' + reason;
   if (!delivered || exp['status'] !== 'completed') return reason;
-  const receipt = lookup(String(exp['id']));
+  let receipt: PilotReceipt | undefined;
+  try {
+    receipt = lookup(String(exp['id']));
+  } catch {
+    return 'Receipt unavailable. Reload owner state before continuing.';
+  }
   const source = exp['submission'];
   if (
     !receipt ||
@@ -102,7 +107,7 @@ function explanation(exp: OwnerView, lookup: Lookup, digest: string): string {
 
 type Accept = (id: string, version: number | undefined, exp: OwnerView) => boolean;
 
-/** Pilot answers need a separate display copy before activity consumes the raw response. */
+/** A distinct copy signals that both HTTP and activity can use one admitted pilot answer. */
 export function answerView(activity: WorkspaceActivityRegistry, exp: OwnerView, accept?: Accept): OwnerView | undefined {
   if (!pilots.has(activity)) return exp;
   const view = { ...exp };
