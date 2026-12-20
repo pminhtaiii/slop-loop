@@ -108,7 +108,19 @@ try {
     };
     const inspect = async () => {
       const summary = page.locator('summary').filter({ hasText: label('Inspect exact action') });
+      const inline = page.locator('.inline-approval');
+      await inline.getByText('Edit code', { exact: true }).waitFor();
+      assert.ok(await inline.getByText('a.py', { exact: true }).isVisible());
+      assert.ok(await inline.getByText('Change', { exact: true }).isVisible());
+      assert.equal(await inline.locator('button.primary:visible').count(), 0);
+      const beforeReview = writes.length;
       await summary.press('Enter');
+      assert.equal(writes.length, beforeReview);
+      assert.ok(await inline.locator('button.primary').isVisible());
+      assert.equal(await inline.locator('.conv-kv').isVisible(), false);
+      await inline.locator('.approval-meta > summary').click();
+      assert.ok(await inline.locator('.conv-kv').isVisible());
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       await page.getByText('second page', { exact: true }).waitFor();
     };
     const twice = async locator =>
@@ -194,7 +206,7 @@ try {
       await page.getByText('Fix calculation', { exact: true }).waitFor();
       pages[1] = 'changed page';
       await approve.click();
-      await page.getByText(/Approval changed/).waitFor();
+      await page.getByText(/Approval changed|Thông tin phê duyệt đã thay đổi/).waitFor();
       assert.equal(writes.length, 1);
       assert.ok(await approve.isDisabled());
       pages[1] = 'second page';
@@ -220,7 +232,7 @@ try {
       );
       await twice(approve);
       await page
-        .getByText(/Outcome unknown/)
+        .getByText(/Outcome unknown|Chưa rõ kết quả/)
         .first()
         .waitFor();
       assert.ok(await approve.isDisabled());
@@ -234,7 +246,7 @@ try {
       await resume.waitFor();
       taskVersion = 0;
       await open();
-      await page.getByText(/Control versions unavailable/).waitFor();
+      await page.getByText(/Control versions unavailable|Phiên bản điều khiển không có hoặc đã thay đổi/).waitFor();
       assert.equal(await resume.count(), 0);
       taskVersion = 1;
       await open();

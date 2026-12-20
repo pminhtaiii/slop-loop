@@ -15,7 +15,7 @@ const repairLabels = new Map([
   ['Please provide expected behavior', 'Vui lòng bổ sung kết quả mong đợi.'],
   ['Send uses Groq', 'Mô tả mục tiêu, kết quả thực tế và kết quả mong đợi. Groq có thể trích thông tin và bắt đầu lượt sửa ngay.'],
   ['Cancel draft', 'Hủy bản nháp'],
-  ['Inspect exact action', /^Xem hành động chính xác \(\d+ trang\)$/u],
+  ['Inspect exact action', /^Xem (?:kế hoạch|hành động chính xác \(\d+ trang\))$/u],
   ['Page 2 of 2', 'Trang 2 / 2'],
   ['Approve Action', 'Chấp thuận'],
   ['Reject', 'Từ chối'],
@@ -247,12 +247,16 @@ try {
       assert.ok(lost);
       assert.ok(await submit.isDisabled());
       const inspect = async () => {
-        await page.getByText(label(/Inspect exact action/)).press('Enter');
+        await page
+          .locator('summary')
+          .filter({ hasText: label(/Inspect exact action/) })
+          .press('Enter');
         await visible('Page 2 of 2');
         await page.getByRole('button', { name: label('Approve Action'), exact: true, disabled: false }).waitFor();
       };
       const approve = button('Approve Action');
-      assert.ok(await approve.isDisabled());
+      assert.equal(await approve.count(), 0);
+      assert.ok(await page.locator('.approval-review button.primary').isDisabled());
       await prompt.fill('yes');
       await page.locator('#conv-composer-form').evaluate(form => form.requestSubmit());
       await inspect();

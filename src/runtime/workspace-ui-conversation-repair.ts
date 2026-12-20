@@ -48,7 +48,8 @@ ${REPAIR_FIELDS}
   ]);
   function renderApproval(thread,ctx,exp){
     var r=ctx.state.repair,app=r.approval,h=ctx.h,card=h("div","conv-card approval");
-    add(card,[add(h("div","conv-actions"),[h("strong",null,"Phê duyệt và điều khiển"),btn(ctx,null,"Tải lại trạng thái",r.admitting||(r.busy&&!ctx.state.streamBroken),function(){void reloadState(ctx,r.experimentId);})])]);
+    var header=add(h("div","conv-actions"),[h("strong",null,"Phê duyệt và điều khiển"),btn(ctx,null,"Tải lại trạng thái",r.admitting||(r.busy&&!ctx.state.streamBroken),function(){void reloadState(ctx,r.experimentId);})]);
+    card.appendChild(header);
     if(r.supersededAlert){var sup=h("div","conv-card error");sup.setAttribute("role","alert");card.appendChild(add(sup,[h("p",null,r.supersededAlert)]));}
     var ctrl=app&&app.control;
     if(ctrl&&exp&&exp.control&&
@@ -60,20 +61,42 @@ ${REPAIR_FIELDS}
     }
     var pres=app&&app.presentation;
     if(!pres||!ctrl||ctrl.mode!=="waiting"||(exp&&exp.status!=="waiting-approval"))return void thread.appendChild(add(card,[h("p","muted",(!exp||(exp.status==="waiting-approval"&&(!ctrl||ctrl.mode==="waiting"))?"Chưa có chi tiết phê duyệt. Hãy tải lại trạng thái.":"Không có yêu cầu chờ phê duyệt.")+(ctrl&&ctrl.mode?" Trạng thái điều khiển: "+ctrl.mode:"")),add(h("div","conv-actions"),[btn(ctx,"primary","Chấp thuận",true),btn(ctx,"danger","Từ chối",true)])]));
-    var el=pres.elements||{},grid=h("div","conv-kv");
-    [["Hành động",el.action],["Lý do",el.necessity],["Phạm vi",Array.isArray(el.targets)?el.targets.join(", "):el.targets],["Hệ quả và rủi ro",el.consequences],["Xác minh",el.verificationStatus],["Mã kiểm tra nội dung",pres.presentationDigest],["Phiên bản yêu cầu / điều khiển",String(pres.requestVersion||"?")+" / "+String(ctrl.version)]].forEach(function(p){kv(grid,ctx,p[0],String(p[1]||"Chưa có"));});
-    card.appendChild(grid);
-    var ins=app.inspection;
-    if(ins&&Array.isArray(ins.pages)&&ins.pages.length){var det=mk("details","conv-artifact");det.appendChild(h("summary","conv-artifact-head","Xem hành động chính xác ("+ins.pages.length+" trang)"));ins.pages.forEach(function(pg,i){add(det,[h("div","conv-artifact-head","Trang "+(i+1)+" / "+ins.pages.length),h("pre",null,String(pg))]);});card.appendChild(det);}
-    else card.appendChild(h("p","bad-text","Không có nội dung hành động để đối chiếu."));
-    var err=consentErr(ctx.state,app,exp);if(err)card.appendChild(h("p","bad-text","Chưa thể phê duyệt: "+(approvalMessages.get(err)||"Hãy tải lại trạng thái.")));
+    var el=pres.elements||{},grid=h("div","conv-kv"),ins=app.inspection;
+    var err=consentErr(ctx.state,app,exp),inline=!r.inspectOnly&&!err;
+    var targets=Array.isArray(el.targets)?el.targets.join(", "):el.targets;
+    var fields=[["Hành động",el.action],["Lý do",el.necessity],["Phạm vi",targets],["Hệ quả và rủi ro",el.consequences],["Xác minh",el.verificationStatus]];
+    var metadata=[["Mã kiểm tra nội dung",pres.presentationDigest],["Phiên bản yêu cầu / điều khiển",String(pres.requestVersion||"?")+" / "+String(ctrl.version)]];
+    var det;
+    if(inline){
+      card.removeChild(header);
+      card.className="approval inline-approval";
+      add(card,[h("strong",null,el.action),h("code",null,targets),h("p",null,el.consequences),h("p","muted",el.verificationStatus)]);
+      det=mk("details","approval-review");
+      var plan=exp.milestones?.at(-1)?.kind==="plan_proposed";
+      add(det,[h("summary",null,plan?"Xem kế hoạch":"Xem hành động chính xác ("+ins.pages.length+" trang)"),h("p",null,el.necessity)]);
+      var tech=mk("details","approval-meta");
+      add(tech,[h("summary",null,"Chi tiết kỹ thuật"),grid]);
+      add(det,[tech,h("p","muted","Sau khi chấp thuận, bạn cần bấm Tiếp tục tác vụ để chạy tiếp.")]);
+      card.appendChild(det);
+      tech.appendChild(header);
+    }else card.appendChild(grid);
+    (inline?metadata:fields.concat(metadata)).forEach(function(p){kv(grid,ctx,p[0],String(p[1]||"Chưa có"));});
+    if(ins&&Array.isArray(ins.pages)&&ins.pages.length){
+      var pages=mk(inline?"div":"details","conv-artifact");
+      if(!inline||plan)pages.appendChild(h(inline?"strong":"summary","conv-artifact-head","Xem hành động chính xác ("+ins.pages.length+" trang)"));
+      ins.pages.forEach(function(pg,i){add(pages,[h("div","conv-artifact-head","Trang "+(i+1)+" / "+ins.pages.length),h("pre",null,String(pg))]);});
+      if(inline)det.appendChild(pages);
+      else {det=pages;card.appendChild(det);}
+    }else card.appendChild(h("p","bad-text","Không có nội dung hành động để đối chiếu."));
+    if(err)card.appendChild(h("p","bad-text","Chưa thể phê duyệt: "+(approvalMessages.get(err)||"Hãy tải lại trạng thái.")));
     var acts=h("div","conv-actions");
     [["Chấp thuận","primary","approve"],["Từ chối","danger","reject"]].forEach(function(c){acts.appendChild(btn(ctx,c[1],c[0],Boolean(err),function(){if(ctx.state.workflow==="repair"&&r.approval===app&&r.experiment===exp&&!consentErr(ctx.state,app,exp))void postAct(ctx,"repairDecisionAsync",{id:r.experimentId},{presentationDigest:pres.presentationDigest,expectedVersion:pres.requestVersion,decision:c[2],idempotencyKey:key("dec")},"decisionSubmitting",true);}));});
     if(picker&&!err&&det){
       for(var action of acts.children)action.disabled=true;
       det.addEventListener("toggle",function(){if(det.open)for(var action of acts.children)action.disabled=false;});
     }
-    thread.appendChild(add(card,[acts]));
+    (inline?det:card).appendChild(acts);
+    thread.appendChild(card);
   }
   sliceHandlers.repair={
     cancelDescription:function(ctx){
@@ -104,7 +127,9 @@ ${REPAIR_FIELDS}
         var tools=h("div","rag-tools");
         tools.appendChild(ragCopy("Sao chép mã lượt sửa",exp.id));
         answer.appendChild(tools);
-        thread.appendChild(answer);
+        var fold=exp.status==="waiting-approval"&&!r.inspectOnly&&!consentErr(ctx.state,r.approval,exp)&&
+          !exp.diff&&!exp.workflowReport?.diff&&!st.d[3]&&!st.f[3]&&!st.f[4]&&!st.f[5]&&!exp.workflowReport?.limitations?.length&&!exp.workflowReport?.safeNextAction;
+        thread.appendChild(fold?add(mk("details","conv-activity"),[h("summary",null,"Tiến trình sửa lỗi"),answer]):answer);
         if(st.ms.length){var md=mk("details","conv-activity");md.appendChild(h("summary",null,"Các mốc đã ghi ("+st.ms.length+")"));st.ms.forEach(function(m){if(m)md.appendChild(h("div","conv-event",(m.kind||"event")+": "+(m.summary||m.outcome||"")));});thread.appendChild(md);}
         if(exp.status==="waiting-info")renderClarification(thread,ctx,exp);
       }

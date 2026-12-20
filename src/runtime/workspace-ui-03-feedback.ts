@@ -97,6 +97,7 @@ export const CONVERSATION_FEEDBACK_VI = String.raw`
     "Describe bug goal.": "Vui lòng mô tả mục tiêu sửa lỗi.",
     "Provide observed behavior.": "Vui lòng nhập hành vi thực tế đang gặp.",
     "Provide expected behavior.": "Vui lòng nhập hành vi mong đợi.",
+    "Control versions unavailable or changed. Reload owner state.": "Phiên bản điều khiển không có hoặc đã thay đổi. Hãy tải lại trạng thái.",
     "Control versions unavailable; reload first.": "Chưa có thông tin phiên bản điều khiển; vui lòng tải lại trạng thái trước.",
     "Repository choices unavailable. Apply an operator token and check the repair host.": "Chưa tải được danh sách kho mã. Hãy áp dụng mã truy cập và kiểm tra máy chủ sửa lỗi.",
     "Choose an admitted repository.": "Vui lòng chọn kho mã nguồn đã được cấp phép.",
