@@ -4,9 +4,9 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** in-progress
+**Status:** done
 
 See story 3 and the implementation and testing decisions in ../spec.md. Apply ../contracts/decisions.md.
 
-- [ ] Compare available authorized sanitized evidence for the reported failure to controlled HTTP histories. If absent, record unknown cause. Distinguish no baseline, failed reproduction, patch only, failed checks, missing review, approval hold and lost receipt. Show next safe action without a new start.
-- [ ] Only a matching terminal owner result with reproduced defect, passing targeted and required regression checks, required approvals and accepted current review displays completed. Reopen and replace the patch in browser tests. Stale checks or contradictory receipts cannot restore completion.
+- [x] Compare available authorized sanitized evidence for the reported failure to controlled HTTP histories. If absent, record unknown cause. Distinguish no baseline, failed reproduction, patch only, failed checks, missing review, approval hold and lost receipt. Show next safe action without a new start.
+- [x] Only a matching terminal owner result with reproduced defect, passing targeted and required regression checks, required approvals and accepted current review displays completed. Reopen and replace the patch in browser tests. Stale checks or contradictory receipts cannot restore completion.
