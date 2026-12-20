@@ -143,6 +143,8 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
         emitRepairOutcomeNotice(ctx.activity, aid, eid, 'failed');
         fail(aid, 'VERIFICATION_FAILED', 'Verification failed.', eid);
       } else {
+        const runId = idOf(cur['runId']);
+        if (ctx.activity.completedAnswer && runId) await ctx.activity.completedAnswer(aid, eid, runId, isObj(latest) && latest['kind'] === 'verification_completed' && latest['outcome'] === 'success');
         emitRepairOutcomeNotice(ctx.activity, aid, eid, 'completed');
         emit(aid, 'completed', 'deliver', 'Completed.', eid, code, d);
       }

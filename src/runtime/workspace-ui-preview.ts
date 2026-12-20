@@ -5,14 +5,14 @@ interface Preview {
   readonly runId: string;
   readonly experimentId: string;
   readonly eventId: string;
-  readonly role: PreviewRole;
+  readonly role: PreviewRole | 'assistant';
   readonly assignment: number;
   readonly turn: number;
   readonly revision: number;
   readonly text: string;
 }
 
-export function previewOf(update: Record<string, unknown>, experimentId: string, runId: string): Preview | undefined {
+export function previewOf(update: Record<string, unknown>, experimentId: string, runId: string): (Preview & { role: PreviewRole }) | undefined {
   const { role, assignment, turn, revision, eventId, text } = update;
   if (role !== 'investigator' && role !== 'coder' && role !== 'reviewer') return;
   if (typeof text !== 'string' || (text && !publicSnapshot(role, text))) return;
@@ -49,7 +49,8 @@ export function deliverPreview(entry: Channel | undefined, value: Preview): void
     prior &&
     (prior.runId !== value.runId ||
       prior.experimentId !== value.experimentId ||
-      prior.turn > value.turn ||
+      (prior.role === 'assistant' && value.role !== 'assistant') ||
+      (value.role !== 'assistant' && prior.turn > value.turn) ||
       (prior.turn === value.turn && (prior.eventId !== value.eventId || prior.revision >= value.revision || prior.closed)))
   )
     return;
@@ -58,7 +59,8 @@ export function deliverPreview(entry: Channel | undefined, value: Preview): void
   for (const sub of entry.subscribers) {
     const { res, nonce } = sub;
     if (!nonce || sub.blocked === value.eventId || res.destroyed || res.writableEnded || res.writableNeedDrain) continue;
-    const frame = 'event: preview\ndata: ' + JSON.stringify({ ...value, kind: 'specialist', nonce, activityId: entry.activityId, cursor: entry.events.length }) + '\n\n';
+    const frame =
+      'event: preview\ndata: ' + JSON.stringify({ ...value, kind: value.role === 'assistant' ? 'answer' : 'specialist', nonce, activityId: entry.activityId, cursor: entry.events.length }) + '\n\n';
     if (Buffer.byteLength(frame) > 4096) continue;
     const scheduled = !!sub.pending;
     sub.pending = frame;
@@ -75,5 +77,45 @@ export function deliverPreview(entry: Channel | undefined, value: Preview): void
         }
         res.write(latest);
       });
+  }
+}
+
+export const completionClause = 'The repair is complete.';
+export const verificationClause = 'Verification succeeded.';
+
+export interface ControlledAnswer {
+  readonly signal?: AbortSignal;
+  readonly timeoutMs?: number;
+  produce(write: (clause: string) => void): Promise<void>;
+}
+
+/** Controlled host only. A failed or interrupted producer always yields to the canonical notice. */
+export async function previewCompletion(entry: Channel | undefined, producer: ControlledAnswer, experimentId: string, runId: string, verified: boolean): Promise<void> {
+  if (!entry || entry.workflow !== 'repair' || entry.finishedAtMs !== null) return;
+  const prior = current.get(entry);
+  if (prior && (prior.role === 'assistant' || prior.runId !== runId || prior.experimentId !== experimentId)) return;
+  const deadline = AbortSignal.timeout(producer.timeoutMs ?? 5000);
+  const signal = producer.signal ? AbortSignal.any([producer.signal, deadline]) : deadline;
+  if (signal.aborted) return;
+  const stop = Promise.withResolvers<undefined>();
+  const abort = () => stop.resolve(undefined);
+  signal.addEventListener('abort', abort, { once: true });
+  let open = true,
+    revision = 0;
+  try {
+    await Promise.race([
+      stop.promise,
+      producer.produce(clause => {
+        if (!open || signal.aborted) return;
+        if (revision === 0 ? clause !== completionClause : revision !== 1 || !verified || clause !== verificationClause) return;
+        const text = revision === 0 ? clause : completionClause + ' ' + clause;
+        deliverPreview(entry, { experimentId, runId, role: 'assistant', assignment: 0, turn: 0, eventId: experimentId + ':outcome:completed', revision: ++revision, text });
+      }),
+    ]);
+  } catch {
+    // A controlled stream failure cannot replace the confirmed repair result.
+  } finally {
+    open = false;
+    signal.removeEventListener('abort', abort);
   }
 }

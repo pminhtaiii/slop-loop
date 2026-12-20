@@ -4,7 +4,7 @@
  * atomic snapshot+live subscription, Last-Event-ID replay, 15s heartbeats, and slow-reader eviction.
  */
 
-import { interruptedTurn, deliverPreview, type previewOf } from './workspace-ui-preview.ts';
+import { previewCompletion, type ControlledAnswer, interruptedTurn, deliverPreview, type previewOf } from './workspace-ui-preview.ts';
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
@@ -72,6 +72,7 @@ export type ActivityAllocationResult =
   { readonly ok: true; readonly activityId: string } | { readonly ok: false; readonly status: number; readonly code: 'ACTIVITY_CAPACITY_EXHAUSTED' | 'INVALID_ACTIVITY_SCOPE' };
 
 export interface WorkspaceActivityRegistryOptions {
+  readonly controlledAnswer?: ControlledAnswer;
   readonly now?: () => number;
   readonly ids?: () => string;
   readonly setIntervalFn?: (cb: () => void, ms: number) => ReturnType<typeof setInterval>;
@@ -100,6 +101,7 @@ export interface WorkspaceActivityRegistry {
   allocate(input: ActivityAllocationInput): ActivityAllocationResult;
   /** Resolve a reserved default slot once, before its first event. */
   bindIntake(activityId: string, workflow: 'repair' | 'questions'): boolean;
+  completedAnswer?(activityId: string, experimentId: string, runId: string, verified: boolean): Promise<void>;
   preview?(activityId: string, value: NonNullable<ReturnType<typeof previewOf>>): void;
   emit(activityId: string, event: ActivityEventInput): ActivityEventPayload | null;
   stream(req: IncomingMessage, res: ServerResponse, activityId: string, callerScope: string): void;
@@ -281,6 +283,7 @@ export function createWorkspaceActivityRegistry(options: WorkspaceActivityRegist
     return true;
   }
 
+  const producer = options.controlledAnswer;
   return {
     allocate(input: ActivityAllocationInput): ActivityAllocationResult {
       if (!input.ownerScope || !input.bindingKey) {
@@ -324,6 +327,7 @@ export function createWorkspaceActivityRegistry(options: WorkspaceActivityRegist
       return true;
     },
 
+    ...(producer && { completedAnswer: (id: string, eid: string, runId: string, verified: boolean) => previewCompletion(ops.get(id), producer, eid, runId, verified) }),
     preview(id, value) {
       deliverPreview(ops.get(id), value);
     },
