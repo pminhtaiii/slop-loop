@@ -143,7 +143,7 @@ try {
       await send('Fix subtraction. Five minus three gives eight');
       await visible(/Please provide expected behavior/);
       await send('unclear');
-      await visible(/Send a fresh description/);
+      await visible(/Send a fresh description|gửi mô tả mới/);
       check(before, [1, 2, 0], 'unresolved');
       await open();
       before = counts();
@@ -162,7 +162,7 @@ try {
       };
       before = counts();
       await send(positive);
-      await visible(/Choose Fix bug/);
+      await visible(/Choose Fix bug|chọn Sửa lỗi/);
       await page.locator('[data-conv-wf="repair"]').press('Enter');
       await visible(/Send uses Groq/);
       assert.equal(await page.locator('#conv-slice-fields input').count(), 0);
@@ -224,7 +224,7 @@ try {
       };
       before = counts();
       await send(positive);
-      await visible(/Choose Fix bug/);
+      await visible(/Choose Fix bug|chọn Sửa lỗi/);
       check(before, [1, 1, 0], 'timeout');
       options.timeoutMs = 5000;
       options.extract = async input => extract(input);
@@ -258,7 +258,7 @@ try {
       await inspect();
       options.changed = true;
       await approve.press('Enter');
-      await visible(/Approval changed/);
+      await visible(/Approval changed|Thông tin phê duyệt đã thay đổi/);
       assert.deepEqual(actions, []);
       options.changed = false;
       await button('Reload owner state').press('Enter');
