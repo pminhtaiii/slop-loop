@@ -142,8 +142,11 @@ export const CONVERSATION_STREAM = String.raw`
       var rec = state.activities[activityId];
       if (state.workflow === "repair" && (rec.lastSeq || state.repair.experiment)) rec.replay = true;
       var hdrs = {};
-      var nonce=crypto.randomUUID();
-      if(state.workflow==="repair")hdrs["x-studio-preview"]=nonce;
+      var nonce = null;
+      if (state.workflow === "repair" && typeof globalThis.crypto?.randomUUID === "function") {
+        nonce = globalThis.crypto.randomUUID();
+        hdrs["x-studio-preview"] = nonce;
+      }
       if (memToken) hdrs["x-operator-token"] = memToken;
       if (rec && rec.lastSeq > 0) hdrs["Last-Event-ID"] = String(rec.lastSeq);
       try {
@@ -185,7 +188,7 @@ export const CONVERSATION_STREAM = String.raw`
           var obj = null;
           try { obj = JSON.parse(rawText); } catch (_) { return "malformed"; }
           if (ephemeral) {
-            if(frameId!==null || !obj) return "ok";
+            if(!nonce || frameId!==null || !obj) return "ok";
             if(ephemeral==="repair-run") {
               if(!boundRun && obj.activityId===activityId && obj.nonce===nonce && obj.cursor===rec.lastSeq &&
                  obj.experimentId===rec.experimentId && typeof obj.runId==="string" && obj.runId &&
