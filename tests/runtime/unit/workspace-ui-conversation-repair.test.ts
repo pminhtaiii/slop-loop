@@ -144,7 +144,7 @@ async function mountRepairBrowser(options: {
   assert.doesNotThrow(() => new Script(script), 'conversation repair UI script must parse cleanly');
 
   const ids = new Map<string, DomElement>();
-  for (const match of html.matchAll(/<(textarea|input|button|div|section|details|span|header|main|aside|form)\b[^>]*\bid="([^"]+)"/gu)) {
+  for (const match of html.matchAll(/<(textarea|input|button|div|section|details|span|strong|header|main|aside|form)\b[^>]*\bid="([^"]+)"/gu)) {
     const tag = match[1] ?? 'div';
     const id = match[2] ?? '';
     ids.set(id, new DomElement(tag));
@@ -152,6 +152,14 @@ async function mountRepairBrowser(options: {
   const body = new DomElement('body');
   body.setAttribute('data-initial-wf', 'repair');
   for (const el of ids.values()) body.appendChild(el);
+  for (const [, workflow, label] of html.matchAll(/<button[^>]*data-conv-wf="([^"]+)"[^>]*>([^<]+)<\/button>/gu)) {
+    const nav = new DomElement('button');
+    nav.setAttribute('data-conv-wf', required(workflow));
+    nav.textContent = required(label);
+    body.appendChild(nav);
+  }
+  const submit = required(ids.get('conv-submit-btn'));
+  submit.textContent = required(/<button[^>]*id="conv-submit-btn"[^>]*>([^<]+)<\/button>/u.exec(html)?.[1]);
 
   const findById = (id: string): DomElement | null => {
     const direct = ids.get(id);
@@ -232,7 +240,25 @@ test('Studio browser renders repair hierarchy, scrollable diff, missing-host ref
 
   const uiMissing = await mountRepairBrowser({ baseUrl: uiStandalone.url, innerWidth: 390 });
   assert.match(uiMissing.thread.textContent, /REAL_REPAIR_HOST_REQUIRED|Repair host/u);
+  assert.equal(uiMissing.ids.get('conv-prompt-input')?.placeholder, 'Bạn muốn sửa lỗi gì?');
+  assert.equal(uiMissing.ids.get('conv-slice-fields')?.classList.contains('hidden'), true);
+  uiMissing.button('Ask codebase').click();
+  assert.match(uiMissing.ids.get('conv-submit-btn')?.textContent ?? '', /^(Send|Gửi)$/u);
+  uiMissing.button('Fix bug').click();
   uiMissing.setInput('conv-prompt-input', 'Fix divide by zero');
+  await uiMissing.submitForm();
+  assert.equal(uiMissing.ids.get('conv-slice-fields')?.classList.contains('hidden'), false);
+  assert.equal(uiMissing.ids.get('conv-submit-btn')?.textContent, 'Gửi yêu cầu sửa lỗi');
+  assert.equal(uiMissing.findAll(el => el.id === 'conv-repair-observed')[0]?.focused, true);
+  assert.deepEqual(
+    uiMissing.findAll(el => el.tagName === 'option').map(el => el.value),
+    ['', ''],
+  );
+  uiMissing.button('Ask codebase').click();
+  assert.match(uiMissing.ids.get('conv-submit-btn')?.textContent ?? '', /^(Send|Gửi)$/u);
+  assert.equal(uiMissing.ids.get('conv-slice-fields')?.classList.contains('hidden'), true);
+  uiMissing.button('Fix bug').click();
+  assert.equal(uiMissing.ids.get('conv-submit-btn')?.textContent, 'Gửi yêu cầu sửa lỗi');
   uiMissing.setInput('conv-repair-observed', 'ZeroDivisionError');
   uiMissing.setInput('conv-repair-expected', 'Raise CalculationError');
   await uiMissing.submitForm();
@@ -375,10 +401,10 @@ test('direct UC-05 entry renders all 5 summary elements, every exact page, disab
   assert.match(text, /src\/calc\.py/u);
   assert.match(text, /Scoped workspace repair only/u);
   assert.match(text, /Failing check observed before patch/u);
-  assert.match(text, /Inspect exact action/u);
+  assert.match(text, /Xem hành động chính xác/u);
   assert.match(text, /"executable":"pytest"/u);
-  assert.equal(direct.button('Approve Action').disabled, false);
-  assert.equal(direct.button('Reject').disabled, false);
+  assert.equal(direct.button('Chấp thuận').disabled, false);
+  assert.equal(direct.button('Từ chối').disabled, false);
 
   // Tampered inspection digest disables consent buttons.
   const tampered = await mountRepairBrowser({
@@ -394,37 +420,41 @@ test('direct UC-05 entry renders all 5 summary elements, every exact page, disab
       return res;
     },
   });
-  assert.equal(tampered.button('Approve Action').disabled, true);
-  assert.equal(tampered.button('Reject').disabled, true);
+  assert.equal(tampered.button('Chấp thuận').disabled, true);
+  assert.equal(tampered.button('Từ chối').disabled, true);
 
   // Reject records rejection, never resumes, shows Resume/Revise task, and owner refusal keeps task stopped.
-  direct.button('Reject').click();
+  direct.button('Từ chối').click();
   // The decision event can arrive before the owner reload renders the direction controls.
-  for (let i = 0; i < 250 && !direct.thread.textContent.includes('Revise task'); i++) await settle(1);
-  assert.match(direct.thread.textContent, /Rejected/u);
-  assert.equal(direct.button('Revise task').disabled, false);
-  direct.button('Revise task').click();
+  for (let i = 0; i < 250 && !direct.thread.textContent.includes('Điều chỉnh tác vụ'); i++) await settle(1);
+  assert.match(direct.thread.textContent, /Đã từ chối/u);
+  assert.equal(direct.button('Điều chỉnh tác vụ').disabled, false);
+  direct.button('Điều chỉnh tác vụ').click();
   await settle(20);
   assert.match(direct.thread.textContent, /REVISION_DIRECTION_UNAVAILABLE/u);
   // Reload reads current owner state (rejected).
-  direct.button('Reload owner state').click();
+  direct.button('Tải lại trạng thái').click();
   await settle(20);
-  assert.match(direct.thread.textContent, /Rejected/u);
+  assert.match(direct.thread.textContent, /Đã từ chối/u);
 });
 
 test('inline repair distinguishes patch, checks, review, withheld outcome, clears prior verify/review on new patch, and blocks SSE replay revival', async t => {
   const longDiff = `--- a/src/calc.py\n+++ b/src/calc.py\n@@ -1,2 +1,4 @@\n+${'x'.repeat(180)}\n-old\n+new`;
   let phase: 'waiting' | 'patched_unverified' | 'completed' = 'waiting';
   let staleStreamActivityId = '';
+  const startRequests: unknown[] = [];
 
   const upstream = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
     for await (const c of req) chunks.push(Buffer.from(c));
     if (req.url === '/api/catalog') {
-      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ ok: true, result: { profileId: 'p1', repositoryIds: ['repo-a'], checkSetIds: ['checks-a'], cases: [] } }));
+      res
+        .writeHead(200, { 'Content-Type': 'application/json' })
+        .end(JSON.stringify({ ok: true, result: { profileId: 'p1', repositoryIds: ['repo-a', 'repo-b'], checkSetIds: ['checks-a'], cases: [] } }));
       return;
     }
     if (req.url === '/api/experiments' && req.method === 'POST') {
+      startRequests.push(JSON.parse(Buffer.concat(chunks).toString()));
       res.writeHead(200, { 'Content-Type': 'application/json' }).end(
         JSON.stringify({
           ok: true,
@@ -558,17 +588,32 @@ test('inline repair distinguishes patch, checks, review, withheld outcome, clear
     },
   });
   browser.setInput('conv-prompt-input', 'Fix divide by zero');
+  await browser.submitForm();
+  assert.deepEqual(startRequests, []);
   browser.setInput('conv-repair-observed', 'ZeroDivisionError');
   browser.setInput('conv-repair-expected', 'Raise CalculationError');
   await browser.submitForm();
+  assert.deepEqual(startRequests, []);
+  assert.equal(browser.findAll(el => el.id === 'conv-repair-repo')[0]?.focused, true);
+  assert.equal(browser.findAll(el => el.id === 'conv-repair-checkset')[0]?.value, 'checks-a');
+  const advanced = browser.findAll(el => el.tagName === 'details' && el.firstChild?.textContent === 'Nâng cao')[0];
+  assert.ok(advanced);
+  assert.equal(advanced.getAttribute('open'), null);
+  assert.equal(
+    advanced.children.some(el => el.id === 'conv-repair-check'),
+    true,
+  );
+  browser.setInput('conv-repair-repo', 'repo-b');
+  await browser.submitForm();
   await settle(25);
+  assert.equal(startRequests.length, 1);
 
   // Shows absence of failing check, proposed plan, and multi-page inspection before approval.
   assert.match(browser.thread.textContent, /No failing check observed/iu);
   assert.match(browser.thread.textContent, /page-one-content/u);
   assert.match(browser.thread.textContent, /page-two-content/u);
 
-  browser.button('Approve Action').click();
+  browser.button('Chấp thuận').click();
   await settle(30);
 
   const postText = browser.thread.textContent;
@@ -576,17 +621,17 @@ test('inline repair distinguishes patch, checks, review, withheld outcome, clear
   const pres = browser.findAll(el => el.tagName === 'pre' && el.textContent.includes('x'.repeat(180)));
   assert.equal(pres.length > 0, true);
   assert.match(postText, /Private grading withheld/u);
-  assert.match(postText, /Verification failed/u);
-  assert.doesNotMatch(postText, /Verification passed/u);
-  assert.doesNotMatch(postText, /Review completed/u);
+  assert.match(postText, /Xác minh thất bại/u);
+  assert.doesNotMatch(postText, /Xác minh đã đạt/u);
+  assert.doesNotMatch(postText, /Đánh giá đã xong/u);
 
   // Attempted SSE replay from old waiting activity cannot revive the superseded approval.
   assert.ok(staleStreamActivityId);
   const replay = await fetch(`${ui.url}/api/activity/${staleStreamActivityId}`, { headers: { 'x-operator-token': TOKEN, origin: ui.url } });
   assert.equal(replay.status, 200);
-  browser.button('Reload owner state').click();
+  browser.button('Tải lại trạng thái').click();
   await settle(20);
-  assert.equal(browser.findAll(el => el.tagName === 'button' && el.textContent === 'Approve Action' && !el.disabled).length, 0);
+  assert.equal(browser.findAll(el => el.tagName === 'button' && el.textContent === 'Chấp thuận' && !el.disabled).length, 0);
 });
 
 test('browser disables consent on every presentation/inspection/stream violation, clears verify/review immediately on new patch, and supports waiting-info clarification', async t => {
@@ -625,7 +670,7 @@ test('browser disables consent on every presentation/inspection/stream violation
       requestVersion: 5,
       presentationDigest: DIGEST,
       page: { pageCount: 1 },
-      elements: { action: 'Patch', necessity: 'Fix bug', targets: ['a.py'], consequences: 'Low', verificationStatus: 'Pending' },
+      elements: { action: 'Patch', necessity: 'Sửa lỗi', targets: ['a.py'], consequences: 'Low', verificationStatus: 'Đang chờ' },
     },
     inspection: { presentationDigest: DIGEST, pages: ['exact-page-1'] },
   });
@@ -700,8 +745,8 @@ test('browser disables consent on every presentation/inspection/stream violation
         return fetch(new URL(url, ui.url).toString(), init);
       },
     });
-    assert.equal(browser.findAll(el => el.tagName === 'button' && el.textContent === 'Approve Action' && !el.disabled).length, 0, hc.label);
-    assert.equal(browser.findAll(el => el.tagName === 'button' && el.textContent === 'Reject' && !el.disabled).length, 0, hc.label);
+    assert.equal(browser.findAll(el => el.tagName === 'button' && el.textContent === 'Chấp thuận' && !el.disabled).length, 0, hc.label);
+    assert.equal(browser.findAll(el => el.tagName === 'button' && el.textContent === 'Từ chối' && !el.disabled).length, 0, hc.label);
   }
 
   // Clarification flow + immediate clearing of Verify & Review after Patch 2 without any subsequent check.
@@ -716,14 +761,14 @@ test('browser disables consent on every presentation/inspection/stream violation
   });
   assert.equal(getCount, 1);
   assert.match(clarifyUi.thread.textContent, /Which command reproduces the crash\?/u);
-  assert.match(clarifyUi.thread.textContent, /Cleared by newer patch/u);
+  assert.match(clarifyUi.thread.textContent, /Đã thay thế bằng bản vá mới/u);
   assert.match(clarifyUi.thread.textContent, /<script>alert\(1\)<\/script>/u);
-  const clarifyInputs = clarifyUi.findAll(el => el.tagName === 'input' && el.getAttribute('aria-label') === 'Clarification answer');
+  const clarifyInputs = clarifyUi.findAll(el => el.tagName === 'input' && el.getAttribute('aria-label') === 'Câu trả lời làm rõ');
   assert.equal(clarifyInputs.length, 1);
   const clarifyInput = clarifyInputs[0];
   assert.ok(clarifyInput);
   clarifyInput.value = 'pytest -k zero';
-  clarifyUi.button('Submit Answer').click();
+  clarifyUi.button('Gửi câu trả lời').click();
   await settle(20);
   // Zero periodic polling: only reloaded once after answer stream completed.
   assert.equal(getCount, 2);
@@ -745,11 +790,11 @@ test('browser disables consent on every presentation/inspection/stream violation
       return fetch(new URL(url, ui.url).toString(), init);
     },
   });
-  assert.equal(brokenUi.button('Approve Action').disabled, false);
-  brokenUi.button('Approve Action').click();
+  assert.equal(brokenUi.button('Chấp thuận').disabled, false);
+  brokenUi.button('Chấp thuận').click();
   await settle(20);
   assert.match(brokenUi.thread.textContent, /Malformed activity event|Sự kiện hoạt động không hợp lệ/u);
-  assert.equal(brokenUi.button('Approve Action').disabled, true);
+  assert.equal(brokenUi.button('Chấp thuận').disabled, true);
 });
 
 test('replaying a stale waiting SSE frame cannot revive a superseded approval', async t => {
@@ -805,8 +850,8 @@ test('replaying a stale waiting SSE frame cannot revive a superseded approval', 
   });
 
   // Confirm initial authoritative state is completed (no active approval buttons).
-  assert.match(browser.thread.textContent, /Final Outcome: completed/u);
-  assert.equal(browser.findAll(el => el.tagName === 'button' && el.textContent === 'Approve Action' && !el.disabled).length, 0);
+  assert.match(browser.thread.textContent, /Kết quả: Đã hoàn tất/u);
+  assert.equal(browser.findAll(el => el.tagName === 'button' && el.textContent === 'Chấp thuận' && !el.disabled).length, 0);
 
   // Trigger replay stream and verify approval is NOT revived.
   browser.setInput('conv-prompt-input', 'Replay check');
@@ -817,6 +862,6 @@ test('replaying a stale waiting SSE frame cannot revive a superseded approval', 
   await browser.submitForm();
   await settle(20);
   assert.equal(postCount, 1);
-  assert.equal(browser.findAll(el => el.tagName === 'button' && el.textContent === 'Approve Action' && !el.disabled).length, 0);
-  assert.match(browser.thread.textContent, /Final Outcome: completed/u);
+  assert.equal(browser.findAll(el => el.tagName === 'button' && el.textContent === 'Chấp thuận' && !el.disabled).length, 0);
+  assert.match(browser.thread.textContent, /Kết quả: Đã hoàn tất/u);
 });

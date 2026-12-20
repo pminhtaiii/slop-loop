@@ -15,6 +15,7 @@ export const CONVERSATION_FEEDBACK_VI = String.raw`
     "Waiting Approval": "Đang chờ phê duyệt",
     "waiting-approval": "Đang chờ phê duyệt",
     "Submitting...": "Đang gửi yêu cầu…",
+    "Đang gửi…": "Đang gửi…",
     "Submitted": "Đã tiếp nhận yêu cầu",
     "Still running": "Đang xử lý",
     "Accounting pending": "Đang chờ ghi nhận chi phí",
