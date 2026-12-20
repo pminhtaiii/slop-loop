@@ -836,9 +836,11 @@ test('questions welcome omits suggestions, separates outcome kinds, isolates sou
      escapeKey();
      var focusRestored = srcBtn.focused;
 
-     // Outcome kinds: insufficient-evidence, budget-exhausted, blocked, failed must not report Answered
-     var kinds = ['insufficient-evidence', 'budget-exhausted', 'blocked', 'failed'].map(function (k) {
-       state.questions.turns = [{ question: 'Q', activityId: 'a-' + k, result: { kind: k, status: 'completed', claims: [], citations: [], limitations: [] } }];
+     // Unanswered outcomes must not report Answered.
+     var kinds = ['insufficient-evidence', 'budget-exhausted', 'blocked', 'failed', 'not-found'].map(function (k) {
+       var result = { kind: k, status: 'completed', claims: [], citations: [], limitations: [] };
+       if (k === 'not-found') result.message = 'không tìm thấy trong repo';
+       state.questions.turns = [{ question: 'Q', activityId: 'a-' + k, result: result }];
        thread.replaceChildren();
        sliceHandlers.questions.render(thread, ctx);
        return {
@@ -906,6 +908,10 @@ test('questions welcome omits suggestions, separates outcome kinds, isolates sou
     assert.equal(row.hasSources, false, `${row.kind} must not show fake citations`);
     assert.doesNotMatch(row.text, /\bAnswered\b/u, `${row.kind} must not report Answered`);
   }
+  const absent = result.kinds.find(row => row.kind === 'not-found');
+  assert.ok(absent);
+  assert.match(absent.text, /Not found in the repository\./u);
+  assert.doesNotMatch(absent.text, /không tìm thấy trong repo/u);
 
   // Default static workflow heading in #rag-project must not be labeled as a project name.
   const noRepoNodes: Record<string, QEl> = {

@@ -11,6 +11,7 @@ export const CONVERSATION_QUESTIONS_SCRIPT = String.raw`
       if (!result || typeof result !== "object") return { label: "Unknown", status: "Outcome unknown", blocked: true };
       if (result.expired) return { label: "Session Expired", status: "Session Expired", blocked: true };
       if (result.kind === "insufficient-evidence") return { label: "Insufficient Evidence", status: "Insufficient Evidence", blocked: false, noSource: true };
+      if (result.kind === "not-found") return { label: "Not Found", status: "Not Found", blocked: false };
       if (result.kind === "budget-exhausted") return { label: "Budget Exhausted", status: "Budget Exhausted", blocked: true };
       if (result.kind === "blocked") return { label: "Blocked", status: "Blocked", blocked: true };
       if (result.kind === "failed") return { label: "Failed", status: "Failed", blocked: true };
@@ -30,6 +31,9 @@ export const CONVERSATION_QUESTIONS_SCRIPT = String.raw`
             : "Unable to finish the question. Refresh the session state or start a new question.";
         card.appendChild(ctx.h("p", "bad-text", blockMsg));
         if (result.explanation || result.message) card.appendChild(ctx.h("p", "muted", result.explanation || result.message));
+      } else if (result.kind === "not-found") {
+        card.appendChild(ctx.h("p", null, "Not found in the repository."));
+        if (result.explanation) card.appendChild(ctx.h("p", "muted", result.explanation));
       } else if (noEvidence) {
         card.appendChild(ctx.h("p", null, "The repository does not provide enough evidence to answer this question."));
         if (result.explanation || result.message) card.appendChild(ctx.h("p", "muted", result.explanation || result.message));

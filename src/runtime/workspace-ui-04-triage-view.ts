@@ -1,5 +1,5 @@
 /**
- * Display-only Vietnamese labels, project-name lookup, and assessment rendering helpers for UI-04 triage.
+ * English labels, project-name lookup, and assessment rendering helpers for UI-04 triage.
  * Embedded directly into CONVERSATION_TRIAGE_SCRIPT so standalone shells keep full behavior.
  */
 export const TRIAGE_VIEW_HELPERS = String.raw`

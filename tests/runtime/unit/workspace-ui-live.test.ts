@@ -107,6 +107,7 @@ describe('workspace-ui --live mode', () => {
       geminiKeySeen = headers.get('x-goog-api-key');
       assert.match(String(input), /generativelanguage\.googleapis\.com/u);
       const reqBody = typeof init?.body === 'string' ? init.body : '';
+      if (reqBody.includes('UC-01 triage')) assert.match(reqBody, /Write all generated assessment prose in English/u);
       const evMatch = /([A-Za-z0-9-]+:ev-report)/u.exec(reqBody);
       const evId = evMatch?.[1] ?? 'ev-report';
       const replyObj = reqBody.includes('UC-01 triage')
