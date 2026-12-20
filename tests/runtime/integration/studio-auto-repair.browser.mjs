@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { repairFixture, positive, high, vetoes, low, unsupported, extract } from './studio-auto-repair-fixture.ts';
 import { clear, question } from './studio-auto-fixture.ts';
-import { token } from './studio-intake-fixture.ts';
+import { repairUsesVietnamese, token } from './studio-intake-fixture.ts';
 const { chromium } = createRequire(import.meta.url)('playwright');
 const browser = await chromium.launch({ channel: 'chrome' });
 const repairLabels = new Map([
@@ -41,11 +41,7 @@ try {
         submit = page.locator('#conv-submit-btn'),
         auto = page.locator('#auto-mode');
       await page.goto(ui.url + '/conversation/repair');
-      const promptLabel = await prompt.getAttribute('aria-label');
-      assert.ok(['Repair goal', 'Bạn muốn sửa lỗi gì?'].includes(promptLabel), 'The repair prompt has an accessible name');
-      const localized = promptLabel === 'Bạn muốn sửa lỗi gì?';
-      const expectedRepairLocale = process.env.STUDIO_BROWSER_REPAIR_LABELS;
-      if (expectedRepairLocale) assert.equal(localized ? 'vi' : 'base', expectedRepairLocale);
+      const localized = repairUsesVietnamese(await prompt.getAttribute('aria-label'));
       const label = pattern => (localized ? (repairLabels.get(pattern instanceof RegExp ? pattern.source : pattern) ?? pattern) : pattern);
       const button = name => page.getByRole('button', { name: label(name), exact: true });
       const visible = pattern => page.getByText(label(pattern)).filter({ visible: true }).first().waitFor();

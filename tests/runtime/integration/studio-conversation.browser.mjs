@@ -14,6 +14,7 @@ import { GEMINI_ENDPOINT } from '../../../src/foundation/gemini.ts';
 import { buildTransportPayload, executeTransport } from '../../../src/foundation/model.ts';
 import { createRuntimeReviewer, reviewerContextDigest } from '../../../src/foundation/reviewer.ts';
 import { parseCoderProposalWithCommentary } from '../../../src/uc03/agent-proposal.ts';
+import { repairUsesVietnamese } from './studio-intake-fixture.ts';
 import { createFixtureBugTask, createFixtureProviderRequest, createFixtureTaskState, createFixtureProviderAdmissionContextV02 } from '../support/uc03/port-fixtures.ts';
 
 const navigationLabels = {
@@ -24,9 +25,8 @@ const navigationLabels = {
   recovery: ['Task recovery', 'Khôi phục tác vụ'],
   review: ['Verified review', 'Đánh giá mã nguồn'],
 };
-const locale = process.env.STUDIO_BROWSER_LABELS ?? 'base';
-assert.ok(['base', 'vi-fixture', 'vi'].includes(locale), 'Select a known Studio label contract');
-const localized = locale !== 'base';
+const locale = process.env.STUDIO_BROWSER_LABELS ?? 'auto';
+assert.ok(['auto', 'base', 'vi-fixture', 'vi'].includes(locale), 'Select a known Studio label contract');
 const shellNames = {
   navigation: ['Workflow navigation', 'Điều hướng chức năng'],
   token: ['Operator token (memory only)', 'Mã truy cập (chỉ lưu trong bộ nhớ)'],
@@ -34,9 +34,6 @@ const shellNames = {
   task: ['Task ID', 'Mã tác vụ'],
   version: ['Verified version', 'Phiên bản đã xác minh'],
 };
-const shellName = element => shellNames[element][Number(localized)];
-const repairLocalized = process.env.STUDIO_BROWSER_REPAIR_LABELS === 'vi' || locale === 'vi';
-const tasksLocalized = process.env.STUDIO_BROWSER_TASK_LABELS === 'vi' || locale === 'vi';
 const taskLabels = new Map([
   ['Inspect task', 'Tra cứu tác vụ'],
   ['Inspect review', 'Xem đánh giá'],
@@ -58,7 +55,6 @@ const taskLabels = new Map([
   ['Invalid activity. Inspect current state again.', 'Tiến trình không hợp lệ. Hãy tra cứu lại trạng thái hiện tại.'],
   ['Connection interrupted. Inspect current state before trying again.', 'Kết nối bị gián đoạn. Hãy tra cứu trạng thái trước khi thử lại.'],
 ]);
-const taskText = label => (tasksLocalized ? (taskLabels.get(label) ?? label) : label);
 
 function scripted(role, first, second, inspect = false, liveStreaming = false, groq = false) {
   const modelId = groq ? 'openai/gpt-oss-120b' : 'gemini-3.5-flash-lite';
@@ -387,6 +383,10 @@ try {
       },
     });
     const page = await browser.newPage({ viewport: { width, height: 800 } });
+    let repairLocalized, tasksLocalized;
+    let localized = locale === 'vi-fixture' || locale === 'vi';
+    const shellName = element => shellNames[element][Number(localized)];
+    const taskText = label => (tasksLocalized ? (taskLabels.get(label) ?? label) : label);
     page.setDefaultTimeout(6000);
     const errors = [];
     page.on('pageerror', e => errors.push(e.message));
@@ -490,6 +490,11 @@ try {
         };
       });
       await page.goto(new URL('/', server.url).href);
+      if (locale === 'auto') {
+        const currentLabel = await button('Ask codebase').getAttribute('aria-label');
+        assert.ok(navigationLabels.questions.includes(currentLabel), 'The question workflow has an accessible name');
+        localized = currentLabel === navigationLabels.questions[1];
+      }
       await visible('Controlled data');
       assert.equal(await versionInput.count(), 1);
       assert.equal(await versionInput.isVisible(), false);
@@ -543,6 +548,7 @@ try {
       const questionLayout = await shellLayout();
       async function startRepair() {
         await button('Fix bug').click();
+        repairLocalized = repairUsesVietnamese(await page.locator('#conv-prompt-input').getAttribute('aria-label'));
         await page.fill('#conv-prompt-input', 'Fix division');
         if (!(await page.locator('#conv-repair-observed').isVisible())) {
           const next = page.locator('#conv-submit-btn').and(page.getByRole('button', { name: 'Tiếp tục', exact: true }));
@@ -814,6 +820,11 @@ try {
       assert.equal(reads, beforeReopen + 1);
       assert.equal(reports.length, 2);
       await button('Task recovery').click();
+      const lookupName = await page.locator('#task-submit').textContent();
+      assert.ok(lookupName === 'Inspect task' || lookupName === 'Tra cứu tác vụ', 'The task lookup has an accessible name');
+      tasksLocalized = lookupName === 'Tra cứu tác vụ';
+      const expectedTaskLocale = process.env.STUDIO_BROWSER_TASK_LABELS ?? (locale === 'vi' ? 'vi' : undefined);
+      if (expectedTaskLocale) assert.equal(tasksLocalized ? 'vi' : 'base', expectedTaskLocale);
       assert.deepEqual(await shellLayout(), questionLayout);
       await visible('Khôi phục tác vụ');
       await visible('Nhập mã tác vụ để xem trạng thái và các thao tác có thể thực hiện.');

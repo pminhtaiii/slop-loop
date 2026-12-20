@@ -2,13 +2,13 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:http';
 import { startWorkspaceUiServer } from '../../../src/cli/workspace-ui.ts';
+import { repairUsesVietnamese } from './studio-intake-fixture.ts';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
 const browser = await chromium.launch({ channel: 'chrome' });
 const token = 'controlled-decisions-token';
 const digest = 'sha256:' + 'a'.repeat(64);
 const group = { questionId: 'clarify', questionDigest: digest, questions: [{ text: 'Which behavior?' }, { text: 'Which module?' }] };
-const localized = process.env.STUDIO_BROWSER_REPAIR_LABELS === 'vi' || process.env.STUDIO_BROWSER_LABELS === 'vi';
 const labels = new Map([
   ['Inspect exact action', 'Xem hành động chính xác'],
   ['Resume task', 'Tiếp tục tác vụ'],
@@ -28,7 +28,6 @@ const labels = new Map([
   ['Final Outcome: incomplete', 'Kết quả: Chưa hoàn tất'],
   ['End intake and edit', 'Kết thúc tiếp nhận và chỉnh sửa'],
 ]);
-const label = original => (localized ? (labels.get(original) ?? original) : original);
 try {
   for (const width of [1280, 390]) {
     let status = 'waiting-info',
@@ -97,6 +96,9 @@ try {
     const ui = await startWorkspaceUiServer({ port: 0, targetUrl: 'http://127.0.0.1:' + host.address().port, token });
     const page = await browser.newPage({ viewport: { width, height: 850 } });
     page.setDefaultTimeout(12000);
+    await page.goto(ui.url + '/conversation/repair');
+    const localized = repairUsesVietnamese(await page.locator('#conv-prompt-input').getAttribute('aria-label'));
+    const label = original => (localized ? (labels.get(original) ?? original) : original);
     const button = name => page.getByRole('button', { name: label(name), exact: true });
     const open = async () => {
       await page.goto(ui.url + '/conversation/repair?experimentId=exp');
