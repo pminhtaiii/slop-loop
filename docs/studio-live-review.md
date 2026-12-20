@@ -21,6 +21,16 @@ node --experimental-strip-types src/cli/workspace-ui.ts --live --port 4178 --sto
 
 Open `http://127.0.0.1:4178/conversation`, enter the operator token and select Task recovery or Verified review. `--live` enables live upstreams, but does not grant review authority or launch Docker work on inspection.
 
+### Use a Python repository with Ask Codebase
+
+Pass the absolute path of a readable repository when starting Studio. The Ask Codebase thread uses the repository selected at startup. For local demos, a clean checkout avoids generated files, dependency folders and restricted directories in the source scan.
+
+```powershell
+node --experimental-strip-types src/cli/workspace-ui.ts --live --port 4178 --repo-root 'D:\demo\python-repo'
+```
+
+The Fix bug repository and check set come from the repair host catalog. To run repairs locally, start Docker and add `--host <host.json>` for an admitted real-tier host. Use the provider and operator configuration from the [real-tier quickstart](../specs/007-runtime-evaluation-integration/quickstart.md). Keep the operator token and provider credentials local.
+
 ## Find a genuine review selection
 
 ```powershell

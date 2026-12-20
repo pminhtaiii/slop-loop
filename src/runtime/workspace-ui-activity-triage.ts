@@ -178,7 +178,7 @@ export function createConversationTriageRoutes(ctx: ConversationTriageContext): 
     const response = await request(target.replace(/\/$/u, '') + path, {
       method: body ? 'POST' : 'GET',
       redirect: 'error',
-      headers: { 'x-operator-token': ctx.operatorToken, ...(body ? { 'content-type': 'application/json' } : {}) },
+      headers: { 'x-operator-token': ctx.operatorToken, ...(body ? { 'content-type': 'application/json', origin: new URL(target).origin } : {}) },
       ...(body ? { body: JSON.stringify(body) } : {}),
       signal: AbortSignal.timeout(ctx.timeoutMs ?? 28 * 60_000),
     });
