@@ -228,7 +228,7 @@ ${CONVERSATION_COMMENTARY}
       }
       if (!rec.steps[i]) {
         var failed = event.kind === "failed" || event.details?.outcome === "failure" || event.stage === "workspace_failed" || /^(baseline|verification)_\d+_(fail|timeout|error|not-run)$/.test(event.stage);
-        var row = h("details",failed || event.stage === "status_unknown" ? "repair-step" : "repair-step repair-routine");
+        var row = h("details",failed || event.kind === "waiting" || event.stage === "status_unknown" ? "repair-step" : "repair-step repair-routine");
         row.appendChild(h("summary",failed ? "bad-text" : null,stepLabel(event)));
         row.appendChild(h("p",null,event.summary));
         rec.steps[i] = row;

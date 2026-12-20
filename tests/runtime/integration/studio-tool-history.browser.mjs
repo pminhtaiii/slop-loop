@@ -106,7 +106,8 @@ try {
       await page.evaluate(() => window.tool(23, 'run-command', 'start', null));
       assert.doesNotMatch(await row.innerText(), /\d+s\b/);
       options.mode = 'approved';
-      await page.evaluate(() => window.emit('approval_pending', {}, 'waiting'));
+      await activity.press('Space');
+      await page.evaluate(() => window.emit('approval_recorded', {}, 'waiting'));
       const resume = page.getByRole('button', { name: 'Resume task' });
       await resume.waitFor();
       await advance(5000);
@@ -117,6 +118,7 @@ try {
         window.sendStep(1, 'resumed', 'Resume', 'started');
         window.tool(1, 'read-file', 'start');
       });
+      await page.locator('.repair-step summary').filter({ hasText: 'Approval recorded' }).waitFor();
       assert.match(await row.innerText(), /Reading file.*24 calls/);
       await page.evaluate(() => window.emit('tool_partial'));
       assert.match(await row.innerText(), /· Partial history/);
