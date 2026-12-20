@@ -4,7 +4,7 @@
 
 **Blocked by:** 01
 
-**Status:** pending-dependencies
+**Status:** in-progress
 
 - [ ] Verify supported Groq calls preserve strict proposal format and ordinary validation, with one usage settlement even when the final frame duplicates usage in provider metadata.
 - [ ] Exercise split text and single-chunk delivery, no raw reasoning or patch leakage, interrupted responses and no post-dispatch fallback call.
