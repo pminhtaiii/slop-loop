@@ -38,7 +38,7 @@ test('pilot shows last proven milestone without starting another repair', async 
     state.version++;
     const response = await fetch(ui.url + '/api/conversations/repairs/exp', { headers: { 'x-operator-token': token, origin: ui.url } });
     assert.equal(response.status, 200);
-    const { result } = await response.json();
+    const { result } = (await response.json()) as { result: { status: string; pilotEvidence: string } };
     assert.equal(result.status, status);
     assert.match(result.pilotEvidence, message);
   };
