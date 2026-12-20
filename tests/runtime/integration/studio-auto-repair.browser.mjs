@@ -26,6 +26,7 @@ const repairLabels = new Map([
   ['Rejected .* held', 'Đã từ chối. Tác vụ chờ chỉ dẫn.'],
   ['Cleared by newer patch', 'Đã thay thế bằng bản vá mới'],
   ['Failing check: Subtraction failed', 'Kiểm thử thất bại: Subtraction failed'],
+  ['Outcome unknown', 'Chưa rõ kết quả. Kiểm tra trạng thái hoặc liên hệ người vận hành.'],
   ['Check status', 'Kiểm tra trạng thái'],
 ]);
 try {
@@ -47,7 +48,7 @@ try {
       if (expectedRepairLocale) assert.equal(localized ? 'vi' : 'base', expectedRepairLocale);
       const label = pattern => (localized ? (repairLabels.get(pattern instanceof RegExp ? pattern.source : pattern) ?? pattern) : pattern);
       const button = name => page.getByRole('button', { name: label(name), exact: true });
-      const visible = pattern => page.getByText(label(pattern)).first().waitFor();
+      const visible = pattern => page.getByText(label(pattern)).filter({ visible: true }).first().waitFor();
       const authorize = async () => {
         if (!(await page.locator('#conv-token-input').isVisible())) await page.locator('#conv-operator summary').click();
         await page.fill('#conv-token-input', token);
