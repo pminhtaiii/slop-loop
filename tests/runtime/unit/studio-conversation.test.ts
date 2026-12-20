@@ -7,6 +7,20 @@ import { TASK_CONVERSATION_SCRIPT } from '../../../src/runtime/studio-conversati
 
 const headers = { 'x-operator-token': 'controlled-token', 'content-type': 'application/json' };
 const inspect = { workflow: 'UC-04', taskId: 'task-a', action: 'inspect' };
+test('recovery renders checkpoint, task references, budget and compaction using owner values', () => {
+  const { recoverySummaryText, recoveryDetailText } = runInNewContext(`${TASK_CONVERSATION_SCRIPT}\n({ recoverySummaryText, recoveryDetailText })`, {}) as {
+    recoverySummaryText: (summary: string) => string;
+    recoveryDetailText: (detail: string) => readonly [string, string];
+  };
+  assert.equal(recoverySummaryText('Checkpoint only. Last state was waiting_approval.'), 'Chỉ có checkpoint. Trạng thái gần nhất: đang chờ phê duyệt.');
+  assert.equal(recoverySummaryText('Task is pending.'), 'Tác vụ đang chờ xử lý.');
+  assert.deepEqual(Array.from(recoveryDetailText('Task task-49 · Run run_007')), ['Tác vụ', 'task-49 · Lượt chạy run_007']);
+  assert.deepEqual(Array.from(recoveryDetailText('run tokens used 93 of 100')), ['Ngân sách', 'Lượt chạy · token đã dùng 93 / 100']);
+  assert.deepEqual(Array.from(recoveryDetailText('task cost used 0.4 of 2.5')), ['Ngân sách', 'Tác vụ · chi phí đã dùng 0.4 / 2.5']);
+  assert.deepEqual(Array.from(recoveryDetailText('2 of 7 steps done · 3 open risks · 0 constraints')), ['Rút gọn ngữ cảnh', '2 / 7 bước đã xong · 3 rủi ro còn mở · 0 ràng buộc']);
+  assert.deepEqual(Array.from(recoveryDetailText('Report used upstream figures')), ['Chi tiết', 'Report used upstream figures']);
+});
+
 test('recent task selection fills the form without dispatching and keeps workflow histories separate', () => {
   class Element {
     children: Element[] = [];

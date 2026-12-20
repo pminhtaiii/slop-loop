@@ -1,11 +1,36 @@
 /** Recovery and verified review share the Studio thread and in-memory operator. */
 export const TASK_CONVERSATION_SCRIPT = String.raw`
+const recoveryStates={
+ pending:'đang chờ xử lý',running:'đang chạy',waiting_approval:'đang chờ phê duyệt',
+ paused:'đang tạm dừng',completed:'đã hoàn tất',failed:'thất bại',
+};
+const unknownOutcome='Outcome unknown. Inspect current state before trying again.';
+const unknownOutcomeText='Chưa rõ kết quả. Tra cứu trạng thái hiện tại rồi thử lại.';
+function recoverySummaryText(summary){
+ const current=/^Task is (pending|running|waiting_approval|paused|completed|failed)\.$/.exec(summary);
+ if(current)return 'Tác vụ '+recoveryStates[current[1]]+'.';
+ const checkpoint=/^Checkpoint only\. Last state was (pending|running|waiting_approval|paused|completed|failed)\.$/.exec(summary);
+ return checkpoint?'Chỉ có checkpoint. Trạng thái gần nhất: '+recoveryStates[checkpoint[1]]+'.':summary;
+}
+function recoveryDetailText(line){
+ const task=/^Task (\S+) · Run (\S+)$/.exec(line);
+ if(task)return ['Tác vụ',task[1]+' · Lượt chạy '+task[2]];
+ const budget=/^(task|run) (tokens?|cost|repair|reviewer) used (\S+) of (\S+)$/.exec(line);
+ if(budget){
+  const kind={tokens:'token',token:'token',cost:'chi phí',repair:'lượt sửa lỗi',reviewer:'lượt đánh giá'};
+  return ['Ngân sách',(budget[1]==='task'?'Tác vụ':'Lượt chạy')+' · '+kind[budget[2]]+' đã dùng '+budget[3]+' / '+budget[4]];
+ }
+ const compact=/^(\d+) of (\d+) steps done · (\d+) open risks · (\d+) constraints$/.exec(line);
+ if(compact)return ['Rút gọn ngữ cảnh',compact[1]+' / '+compact[2]+' bước đã xong · '+compact[3]+' rủi ro còn mở · '+compact[4]+' ràng buộc'];
+ return ['Chi tiết',line];
+}
 function bindTasks(form) {
  const thread=byId('conv-thread'),task=byId('task'),version=byId('version');
  const submit=byId('task-submit'),statusLine=byId('task-status'),actions=byId('actions');
  const history=byId('task-history'),fresh=byId('task-new');
  const labels={review:'Xem đánh giá',inspect:'Tra cứu tác vụ',pause:'Tạm dừng',resume:'Tiếp tục',compact:'Rút gọn ngữ cảnh'};
  const reviewMessages=new Map([
+  [unknownOutcome,unknownOutcomeText],
   ['Review accepted','Đánh giá đã chấp nhận'],['Changes requested','Cần chỉnh sửa'],['Review unavailable','Không thể xem đánh giá'],
   ['Review inspection failed','Tra cứu đánh giá thất bại'],['Review failed','Đánh giá thất bại'],['Review evidence unavailable','Không thể xem bằng chứng đánh giá'],
   ['Connect an admitted review host.','Kết nối máy chủ đánh giá được phép.'],['Select a task and its verified version.','Chọn tác vụ và phiên bản đã xác minh.'],
@@ -14,8 +39,8 @@ function bindTasks(form) {
   ['Check access to the current review evidence.','Kiểm tra quyền đọc bằng chứng đánh giá hiện tại.'],
  ]);
  const recoveryMessages=new Map([
-  ['Task is running.','Tác vụ đang chạy.'],['Task is paused.','Tác vụ đang tạm dừng.'],['Task is completed.','Tác vụ đã hoàn tất.'],['Task is failed.','Tác vụ thất bại.'],
-  ['Task is waiting_approval.','Tác vụ đang chờ phê duyệt.'],['Task unavailable. Check the selected task.','Không tìm thấy tác vụ. Kiểm tra mã đã nhập.'],
+  [unknownOutcome,unknownOutcomeText],
+  ['Task unavailable. Check the selected task.','Không tìm thấy tác vụ. Kiểm tra mã đã nhập.'],
   ['Invalid task. Check the selected task.','Mã tác vụ không hợp lệ.'],['Task state changed. Inspect again before continuing.','Trạng thái đã thay đổi. Tra cứu lại trước khi tiếp tục.'],
   ['Action unavailable in this state. Inspect the task again.','Trạng thái hiện tại không cho phép thao tác này. Tra cứu lại tác vụ.'],
   ['Task owner refused the action. Check the workspace and inspect again.','Bên quản lý từ chối thao tác. Kiểm tra workspace rồi tra cứu lại.'],
@@ -169,7 +194,7 @@ async function run(action,revision){
   const view=await result.json();signal.throwIfAborted();
   if(!view.failed)remember(taskId,flow==='UC-06'?revision:'');
   const messages=flow==='UC-06'?reviewMessages:recoveryMessages;
-  const badge=add(author,'strong',messages.get(view.summary)??view.summary);
+  const badge=add(author,'strong',messages.get(view.summary)??(flow==='UC-04'?recoverySummaryText(view.summary):view.summary));
   badge.className='task-result';
   if(view.failed)badge.classList.add('unavailable');
   else if(['Running','Task is running.','Review accepted','Task is completed.'].includes(view.summary))badge.classList.add('positive');
@@ -196,8 +221,8 @@ async function run(action,revision){
    if(flow==='UC-06')renderReviewDetails(table,view.details);
    else for(const line of view.details){
     const row=add(table,'tr','');
-    const heading=line.startsWith('Task ')?'Tác vụ':line.includes(' used ')?'Ngân sách':'Chi tiết';
-    add(row,'th',heading).scope='row';add(row,'td',messages.get(line)??line);
+    const [heading,text]=recoveryDetailText(line);
+    add(row,'th',heading).scope='row';add(row,'td',messages.get(line)??text);
    }
   }
  }catch(error){
