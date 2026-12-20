@@ -4,9 +4,10 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
 export const REPAIR_PROGRESS_TYPE = 'application/vnd.studio.repair-progress';
-const updates = new AsyncLocalStorage<(update: BoundCommentaryUpdate) => void>();
+type RepairUpdate = BoundCommentaryUpdate | { preview: true; role: string; runId: string; eventId: string; assignment: number; turn: number; revision: number; text: string };
+const updates = new AsyncLocalStorage<(update: RepairUpdate) => void>();
 
-export function reportRepairUpdate(update: BoundCommentaryUpdate): void {
+export function reportRepairUpdate(update: RepairUpdate): void {
   updates.getStore()?.(update);
 }
 
@@ -28,8 +29,9 @@ export function withRepairProgress<T>(req: IncomingMessage, res: ServerResponse,
   let id = experiment;
   const framed = req.headers['x-studio-milestones'] === '1';
   let streaming = false;
-  function send(operation?: Operation, tool?: string, update?: BoundCommentaryUpdate) {
+  function send(operation?: Operation, tool?: string, update?: RepairUpdate) {
     if (!id || res.destroyed || res.writableEnded || (res.headersSent && !streaming)) return;
+    if (update && 'preview' in update && (req.headers['x-studio-previews'] !== '1' || (update.text && res.writableNeedDrain))) return;
     try {
       // Keep ordinary 103 hints until the first complete message. No prose in headers.
       if (streaming || update) {
@@ -41,7 +43,7 @@ export function withRepairProgress<T>(req: IncomingMessage, res: ServerResponse,
           res.setHeader('x-content-type-options', 'nosniff');
           streaming = true;
         }
-        if (!res.write(line)) res.destroy();
+        if (!res.write(line) && !(update && 'preview' in update)) res.destroy();
         return;
       }
       res.writeEarlyHints({

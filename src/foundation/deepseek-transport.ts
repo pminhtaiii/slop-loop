@@ -1,7 +1,7 @@
 /**
  * DeepSeek messages and Groq/Gemini chat transport (runtime-evaluation/1, T003; operator pinning T049).
  *
- * Host-only, nonstreaming, JSON text over native fetch.
+ * Host-only, bounded, JSON text over native fetch.
  * Admission is conservative and precedes dispatch; every post-dispatch failure is uncertain.
  */
 
@@ -11,6 +11,7 @@ import type { ExecuteTransportOptions, HostModelTransport, HostModelTransportPay
 import { admitReviewProfile, type DeepSeekReviewPrompt } from './deepseek-review-profile.ts';
 import { admit, ANTHROPIC_VERSION, DEFAULT_ENDPOINT, isNonNegativeInteger, microUsd, pinnedEndpointUrl, validationError, type Admission, type DeepSeekPricing } from './deepseek-transport-request.ts';
 import { GROQ_ENDPOINT, groqAnswer, strictGroqCoder } from './groq.ts';
+import { separateCommentary, boundedBody, readGemini } from './gemini-stream.ts';
 import { GEMINI_ENDPOINT } from './gemini.ts';
 import type { RunUsageLimiter } from './run-usage-limit.ts';
 
@@ -38,6 +39,7 @@ export interface DeepSeekTransportOptions {
   readonly allowInsecureHttp?: boolean | undefined;
   readonly apiKey: string;
   readonly pricing: DeepSeekPricing;
+  readonly controlledStreaming?: boolean;
   readonly fetch?: typeof globalThis.fetch | undefined;
   readonly reviewPrompt?: DeepSeekReviewPrompt | undefined;
   readonly runLimiter?: RunUsageLimiter | undefined;
@@ -181,31 +183,6 @@ function isTimeout(error: unknown): boolean {
   return typeof error === 'object' && error !== null && (error as { name?: unknown }).name === 'TimeoutError';
 }
 
-async function boundedBody(response: Response, limit: number, timeoutMs: number): Promise<string> {
-  if (!response.body) throw new Error('BODY_MISSING');
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder('utf-8', { fatal: true });
-  let bytes = 0;
-  let text = '';
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const expired = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(() => reject(new Error('BODY_TIMEOUT')), timeoutMs);
-  });
-  try {
-    while (true) {
-      const chunk = await Promise.race([reader.read(), expired]);
-      if (chunk.done) break;
-      bytes += chunk.value.byteLength;
-      if (bytes > limit) throw new Error('BODY_TOO_LARGE');
-      text += decoder.decode(chunk.value, { stream: true });
-    }
-    return text + decoder.decode();
-  } finally {
-    clearTimeout(timer);
-    void reader.cancel().catch(() => undefined);
-  }
-}
-
 export function createDeepSeekTransport(options: DeepSeekTransportOptions): DeepSeekTransport {
   const endpoint = pinEndpoint(options.endpoint, options.allowInsecureHttp === true);
   const groq = endpoint === GROQ_ENDPOINT;
@@ -238,7 +215,7 @@ export function createDeepSeekTransport(options: DeepSeekTransportOptions): Deep
     identityForRequest,
     identityForRun,
     async execute(payload: HostModelTransportPayload, dispatchOptions?: ExecuteTransportOptions): Promise<DeepSeekTransportResult> {
-      const admission: Admission = admit(payload, pricing, endpoint, reviewPrompt);
+      const admission: Admission = admit(payload, pricing, endpoint, reviewPrompt, options.controlledStreaming === true && !!options.fetch);
       if (!admission.ok) return { outcome: 'denied', reason: admission.reason };
       if (admission.target !== endpoint) return { outcome: 'denied', reason: 'ENDPOINT_DRIFT: the call target no longer matches the pinned endpoint' };
 
@@ -312,7 +289,11 @@ export function createDeepSeekTransport(options: DeepSeekTransportOptions): Deep
 
       let text: string;
       try {
-        text = admission.request.role === 'reviewer' && reviewPrompt ? await boundedBody(response, reviewPrompt.maxResponseBytes, payload.caps.timeoutMs) : await response.text();
+        text = admission.turn
+          ? await readGemini(response, admission.turn, admission.turn.role === 'reviewer' ? (reviewPrompt?.maxResponseBytes ?? 0) : 1048576, payload.caps.timeoutMs)
+          : admission.request.role === 'reviewer' && reviewPrompt
+            ? await boundedBody(response, reviewPrompt.maxResponseBytes, payload.caps.timeoutMs)
+            : await response.text();
       } catch {
         runLimiter?.settle(call);
         return { outcome: 'uncertain', reason: 'PROVIDER_BODY_READ_FAILED: response body unreadable after dispatch' };
@@ -324,12 +305,13 @@ export function createDeepSeekTransport(options: DeepSeekTransportOptions): Deep
         runLimiter?.settle(call);
         return { outcome: 'invalid', errors: [validationError('body', 'MALFORMED_JSON', 'Provider response body is not JSON')] };
       }
-      const parsed = parseMessage(body, pricing, admission.request, groq, gemini, admission.request.role === 'reviewer' ? reviewPrompt?.maxOutputBytes : undefined);
+      const parsed = parseMessage(body, pricing, admission.request, groq, gemini, admission.request.role === 'reviewer' ? reviewPrompt?.maxOutputBytes : admission.turn ? 65536 : undefined);
       // Only parsed usage from a validated 2xx replaces the provisional charge; anything else keeps it.
       runLimiter?.settle(call, parsed.ok ? parsed.usage : parsed.observedUsage);
       if (!parsed.ok) {
         return parsed.observedUsage === undefined ? { outcome: 'invalid', errors: parsed.errors } : { outcome: 'invalid', errors: parsed.errors, observedUsage: parsed.observedUsage };
       }
+      const proposal = admission.turn ? separateCommentary(parsed.proposal, admission.turn) : parsed.proposal;
       const identity = Object.freeze({ requested: admission.request.modelId, returned: parsed.model });
       lastModelIdentity = identity;
       const runKey = runKeyOf(payload.state.taskId, payload.state.runId);
@@ -343,8 +325,8 @@ export function createDeepSeekTransport(options: DeepSeekTransportOptions): Deep
           if (!oldest.done) runIdentities.delete(oldest.value);
         }
       }
-      requests.set(admission.request.providerRequestId, identity);
-      return { proposal: parsed.proposal, observedUsage: parsed.usage };
+      requests.set(call.callId, identity);
+      return { proposal, observedUsage: parsed.usage };
     },
   };
   // Defaults are non-enumerable and non-configurable, so an object spread cannot launder the brand.

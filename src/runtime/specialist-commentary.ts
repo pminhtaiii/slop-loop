@@ -250,6 +250,9 @@ export function bindCommentaryUpdate(input: BindCommentaryInput): BoundCommentar
 
 export interface CommentaryTracker {
   readonly runId: string;
+  readonly assignment: number;
+  readonly nextTurn: number;
+  readonly activeRole: SpecialistRole | undefined;
   introduce(text?: string, eventId?: string): BoundCommentaryUpdate | undefined;
   assign(role: SpecialistRole, transition: 'assignment_start' | 'handoff', eventId?: string): BoundCommentaryUpdate | undefined;
   confirmed(
@@ -300,6 +303,15 @@ export function createCommentaryTracker(runId: string, emit: (update: BoundComme
 
   return {
     runId,
+    get assignment() {
+      return state.assignmentSeq;
+    },
+    get nextTurn() {
+      return state.turn + 1;
+    },
+    get activeRole() {
+      return state.activeRole;
+    },
     get hasPendingRequest() {
       return state.pendingRequired !== undefined;
     },

@@ -1,15 +1,122 @@
 /** Run with Playwright and Google Chrome available to Node. Uses only loopback controlled owners. */
 import { finishRepairProgress, observeRepair, withRepairProgress } from '../../../src/runtime/repair-progress.ts';
 import { observeInvocation } from '../../../src/runtime/repair-tools.ts';
-import { observeCommentary } from '../../../src/runtime/repair-commentary.ts';
+import { observeCommentary, observeSpecialist } from '../../../src/runtime/repair-commentary.ts';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:http';
 import assert from 'node:assert/strict';
 import { startWorkspaceUiServer } from '../../../src/cli/workspace-ui.ts';
+import { createDeepSeekTransport } from '../../../src/foundation/deepseek-transport.ts';
+import { STREAM_REVIEW_PROMPT } from '../../../src/foundation/deepseek-review-profile.ts';
+import { GEMINI_ENDPOINT } from '../../../src/foundation/gemini.ts';
+import { buildTransportPayload, executeTransport } from '../../../src/foundation/model.ts';
+import { createRuntimeReviewer, reviewerContextDigest } from '../../../src/foundation/reviewer.ts';
+import { parseCoderProposalWithCommentary } from '../../../src/uc03/agent-proposal.ts';
+import { createFixtureBugTask, createFixtureProviderRequest, createFixtureTaskState, createFixtureProviderAdmissionContextV02 } from '../support/uc03/port-fixtures.ts';
+
+function scripted(role, first, second, inspect = false) {
+  const modelId = 'gemini-3.5-flash-lite';
+  const review = role === 'reviewer';
+  const task = createFixtureBugTask();
+  const diff = '--- a/src/calculator.py\n+++ b/src/calculator.py\n@@ -1 +1 @@\n-old\n+new\n';
+  const digest = task.initialRevisionDigest;
+  const request = createFixtureProviderRequest({
+    providerRequestId: 'req-' + role + (inspect ? '-inspect' : ''),
+    runId: 'run1',
+    modelId,
+    role: review ? 'reviewer' : 'coder',
+    purpose: review ? 'final-review' : role === 'coder' ? 'propose-patch' : 'propose-plan',
+    maxInputTokens: 16384,
+    maxBillableTokens: 20000,
+    maxCostUsd: 1,
+    ...(review ? { contextDigest: reviewerContextDigest(task, diff, [], digest, { runId: 'run1', expectedTaskStateVersion: 1 }) } : {}),
+  });
+  const admission = createFixtureProviderAdmissionContextV02({ providerRequest: request, role: 'reviewer', runnableNode: 'Review', runId: 'run1' });
+  const { readable, writable } = new TransformStream();
+  const writer = writable.getWriter();
+  let calls = 0,
+    aborted = false;
+  const transport = createDeepSeekTransport({
+    endpoint: GEMINI_ENDPOINT,
+    apiKey: 'controlled-test-key',
+    controlledStreaming: true,
+    reviewPrompt: { ...STREAM_REVIEW_PROMPT, maxResponseBytes: 32768, maxOutputBytes: 8192 },
+    pricing: { inputRate: 1, outputRate: 1, cacheRate: 1, overheadRate: 0, denominator: 1 },
+    fetch: async (_, init) => {
+      calls++;
+      assert.equal(JSON.parse(init.body).stream, true);
+      return new Response(readable);
+    },
+  });
+  const write = data => writer.write(Buffer.from('data: ' + data + '\n\n'));
+  const send = (content, finish_reason = null) => write(JSON.stringify({ model: modelId, choices: [{ index: 0, delta: { content, reasoning_content: 'private diagnostic' }, finish_reason }] }));
+  const settled = Promise.withResolvers();
+  return {
+    role,
+    first,
+    second,
+    send,
+    settled,
+    async abort() {
+      aborted = true;
+      await writer.abort(new Error('cancelled'));
+      await settled.promise;
+    },
+    async finish() {
+      await send(
+        inspect
+          ? '"},"kind":"inspect","proposalId":"p1","operation":"read_file","args":{"path":"src/calculator.py"}}'
+          : review
+            ? '"},"status":"accepted","findings":[]}'
+            : role === 'coder'
+              ? '"},"kind":"propose-patch","proposalId":"patch","approvedPlanRef":"plan1","targetPaths":["src/calculator.py"],"diff":' + JSON.stringify(diff) + '}'
+              : '"},"kind":"stop","proposalId":"p1","reasonCode":"blocked","summary":"blocked","evidenceRefs":[]}',
+        'stop',
+      );
+      await write(JSON.stringify({ model: modelId, choices: [], usage: { prompt_tokens: 100, completion_tokens: 40, total_tokens: 150 } }));
+      await write('[DONE]');
+      await writer.close();
+      await settled.promise;
+    },
+    async run(tracker) {
+      await observeSpecialist(request, async () => {
+        if (review) {
+          const reviewer = createRuntimeReviewer({
+            resolveRepoDigest: () => digest,
+            model: { provenance: 'mock', propose: (state, evidence, req) => executeTransport(transport, buildTransportPayload(state, evidence, req), req) },
+          });
+          const result = await reviewer.review(task, diff, [], request, admission);
+          assert.equal(result.status, 'accepted', reviewer.lastFailureReason);
+          return result;
+        }
+        const response = await transport.execute(buildTransportPayload(createFixtureTaskState({ runId: 'run1' }), [], request));
+        if (aborted) {
+          assert.equal(response.outcome, 'uncertain');
+          return;
+        }
+        assert.ok(response.proposal, JSON.stringify(response));
+        const parsed = parseCoderProposalWithCommentary(response.proposal.content);
+        assert.ok(parsed.result.ok, JSON.stringify(parsed.result));
+        tracker.onProposal({ role, proposalKind: parsed.result.value.kind, commentary: parsed.commentary });
+      });
+      assert.equal(calls, 1);
+      settled.resolve();
+    },
+  };
+}
+
 const { chromium } = createRequire(import.meta.url)('playwright');
 const browser = await chromium.launch({ channel: 'chrome' });
 try {
   for (const width of [1280, 390]) {
+    const releaseCancellation=Promise.withResolvers();
+    const cancelled = scripted('coder', 'I will prepare the patch.', 'I will check the change.');
+    const interrupted = scripted('investigator', 'I will inspect the failure.', 'I will trace the cause.', true);
+    const turns = [
+      scripted('investigator', 'I will inspect the failure.', 'I will trace the cause.'),
+      scripted('coder', 'I will prepare the patch.', 'I will check the change.'),
+      scripted('reviewer', 'I will review the patch.', 'I will check the requirements.'),
+    ];
     const startOverlap = Promise.withResolvers();
     const appendRead = Promise.withResolvers();
     const truncate = Promise.withResolvers();
@@ -39,9 +146,13 @@ try {
               async tracker => {
                 tracker.assign('investigator', 'assignment_start');
                 await releasePlan.promise;
+                await interrupted.run(tracker);
+                await turns[0].run(tracker);
                 tracker.onProposal({ role: 'investigator', proposalKind: 'inspect', commentary: { purpose: 'observation', text: 'The denominator can be zero.' } });
                 tracker.assign('coder', 'assignment_start');
+                await turns[1].run(tracker);
                 tracker.assign('reviewer', 'assignment_start');
+                await turns[2].run(tracker);
                 tracker.confirmed('revision_requested');
                 tracker.assign('coder', 'assignment_start');
                 tracker.onProposal({ role: 'coder', proposalKind: 'propose-patch' });
@@ -51,14 +162,20 @@ try {
                 const crossing = observeInvocation('search-code', async () => {}, 'runtime');
                 tracker.onProposal({ role: 'coder', proposalKind: 'propose-patch', commentary: { purpose: 'direction_change', text: 'I will validate the divisor before rounding.' } });
                 await crossing;
+                await cancelled.run(tracker);
+                await releaseCancellation.promise;
                 const tool = (name, role = 'coder') => observeInvocation(name, async () => 'private result', role);
                 await tool('read-file');
                 await tool('read-file');
                 await tool('search-code');
                 await assert.rejects(
-                  observeInvocation('run-check', async () => {
-                    throw new Error('private diagnostic');
-                  }, 'coder'),
+                  observeInvocation(
+                    'run-check',
+                    async () => {
+                      throw new Error('private diagnostic');
+                    },
+                    'coder',
+                  ),
                 );
                 await tool('run-check');
                 await startOverlap.promise;
@@ -198,11 +315,16 @@ try {
         window.fetch = async (...args) => {
           const response = await request(...args);
           if (!response.url.includes('/api/activity/') || !response.headers.get('content-type')?.includes('text/event-stream')) return response;
+          window.connections = (window.connections || 0) + 1;
           let pending = '';
           const body = response.body
             .pipeThrough(new TextDecoderStream())
             .pipeThrough(
               new TransformStream({
+                start(out) {
+                  window.disconnect = () => out.terminate();
+                  window.inject = frame => out.enqueue(frame);
+                },
                 transform(chunk, out) {
                   pending += chunk;
                   let end;
@@ -212,6 +334,9 @@ try {
                     if (frame.includes('"operation":"inspect-diff"')) frame = frame.replace('"phase":"end"', '"phase":"cancelled"');
                     if (frame.includes('"operation":"apply-patch"')) frame = frame.replace('"phase":"end"', '"phase":"unknown"');
                     pending = pending.slice(end + 2);
+                    if (frame.startsWith('event: preview')) {
+                      (window.previews ??= []).push(frame);
+                    }
                     out.enqueue(frame.slice(0, 6));
                     out.enqueue(frame.slice(6));
                     if (frame.includes('Assigned to Investigator.')) window.heartbeat = () => out.enqueue(': heartbeat\n\n');
@@ -287,12 +412,69 @@ try {
       assert.equal(await objective.count(), 1);
       await assertFits();
       releasePlan.resolve();
+      const draft = page.locator('.conv-commentary[data-provisional]');
+      await interrupted.send('{"commentary":{"purpose":"intention","text":"I will inspect the failure. I will tra');
+      await draft.waitFor();
+      for (let i = 0; i < 2; i++) {
+        const connections = await page.evaluate(() => window.connections);
+        await page.evaluate(() => window.disconnect());
+        await draft.waitFor({ state: 'detached' });
+        await page.waitForFunction(count => window.connections > count, connections);
+        await page.evaluate(() => window.inject(window.previews[0]));
+        assert.equal(await draft.count(), 0);
+      }
+      await interrupted.send('ce the cause.');
+      await interrupted.finish();
+      for (const turn of turns) {
+        const row = page.locator('.conv-commentary[data-provisional]');
+        await turn.send('{"commentary":{"purpose":"intention","text":"' + turn.first.slice(0, -1));
+        assert.equal(await row.count(), 0);
+        await turn.send('.');
+        await row.getByText(turn.first, { exact: true }).waitFor();
+        assert.equal(await row.getAttribute('data-role'), turn.role);
+        await row.evaluate(el => (window.draft = el));
+        if (turn.role === 'investigator') assert.ok(Number((await clock.innerText()).match(/(\d+)s since/)[1]) >= elapsed);
+        await turn.send(' ' + turn.second);
+        const full = turn.first + ' ' + turn.second;
+        await row.getByText(full, { exact: true }).waitFor();
+        assert.ok(await row.evaluate(el => el === window.draft));
+        await page.evaluate(() => {
+          const first = window.previews.at(-2);
+          const data = JSON.parse(first.split('data: ')[1]);
+          window.inject(first);
+          for (const change of [{ activityId: 'foreign' }, { runId: 'foreign', eventId: data.eventId.replace(data.runId, 'foreign') }, { assignment: 80 }, { nonce: 'another-operator' }])
+            window.inject('event: preview\ndata: ' + JSON.stringify({ ...data, revision: 100, ...change }) + '\n\n');
+        });
+        assert.equal(await row.locator('p').innerText(), full);
+        await assertFits();
+        await turn.finish();
+        await row.waitFor({ state: 'detached' });
+        await page.locator('.conv-commentary-text').filter({ hasText: full }).waitFor();
+        assert.ok(await page.evaluate(() => window.draft.isConnected && !window.draft.hasAttribute('data-provisional')));
+        assert.equal(await page.locator('.conv-commentary-text').filter({ hasText: full }).count(), 1);
+        assert.equal(await page.locator('[aria-live="polite"] [data-announcement]').filter({ hasText: full }).count(), 1);
+      }
       await visible('I will validate the divisor before rounding.');
+      await cancelled.send('{"commentary":{"purpose":"intention","text":"I will prepare the patch.');
+      await draft.waitFor();
+      const latePreview = await page.evaluate(() => window.previews.at(-1));
+      await cancelled.abort();
+      await draft.waitFor({ state: 'detached' });
+      await page.evaluate(frame => window.inject(frame),latePreview);
+      assert.equal(await draft.count(), 0);
+      releaseCancellation.resolve();
+      const wire = await page.evaluate(() => window.previews);
+      assert.doesNotMatch(wire.join(''), /private diagnostic|reasoning_content|targetPaths|proposalId|^id:/m);
+      assert.equal(await draft.count(), 0);
+      console.log(width, 'preview frames', wire.length, 'connections', await page.evaluate(() => window.connections));
       const messages = page.locator('.conv-commentary-text');
       assert.deepEqual((await messages.allTextContents()).slice(2), [
+        turns[0].first + ' ' + turns[0].second,
         'The denominator can be zero.',
         'Handed off to Coder. Prepare the patch.',
+        turns[1].first + ' ' + turns[1].second,
         'Handed off to Reviewer. Review the verified patch.',
+        turns[2].first + ' ' + turns[2].second,
         'Review requested changes to the patch.',
         'Handed off to Coder. Address the review findings.',
         'The Coder is responding to review feedback.',
@@ -341,7 +523,7 @@ try {
       await visible('Coder · Running command · outcome unknown');
       finishPlan.resolve();
       await visible('Paused for human approval before continuing.');
-      assert.equal(await messages.count(), 11);
+      assert.equal(await messages.count(), 14);
       assert.equal(await page.locator('.conv-commentary .conv-tag:text-is("Update")').count(), 1);
       assert.doesNotMatch((await clock.allTextContents()).join(''), /\d+s since/);
       await button('Triage issue').press('Enter');
@@ -519,6 +701,7 @@ try {
       console.log(await page.locator('body').innerText(), errors, reports.length, reads, recoveryCalls);
       throw error;
     } finally {
+      releaseCancellation.resolve();
       releasePlan.resolve();
       startOverlap.resolve();
       appendRead.resolve();

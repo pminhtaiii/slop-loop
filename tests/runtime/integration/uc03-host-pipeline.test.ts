@@ -1654,3 +1654,84 @@ test('the authenticated console sends a complete finding alongside tool activity
     assert.deepEqual(composed.fixture.modelCalls, ['coder:propose-plan', 'coder:propose-plan']);
   });
 });
+
+import { createWorkspaceActivityRegistry } from '../../../src/runtime/workspace-ui-activity.ts';
+import { progressProjector } from '../../../src/runtime/workspace-ui-repair-projection.ts';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+
+test('authorized previews bypass replay and cursor even with a stalled subscriber and over 256 updates', async () => {
+  async function run(previews: boolean) {
+    const registry = createWorkspaceActivityRegistry({ now: () => 123, ids: () => 'act-1' });
+    const slot = registry.allocate({ workflow: 'repair', ownerScope: 'owner', bindingKey: 'binding' });
+    assert.ok(slot.ok);
+    const aid = slot.activityId;
+    // Allow the healthy replay socket to buffer all 161 canonical frames in the synchronous snapshot.
+    let evicted = false;
+    const server = createServer({ highWaterMark: 65536 }, (req, res) => {
+      registry.stream(req, res, aid, req.url === '/foreign' ? 'other' : 'owner');
+      if (req.url === '/slow') {
+        res.cork();
+        res.on('close', () => {
+          evicted = !res.writableEnded;
+        });
+      }
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const addr = server.address();
+    assert.ok(addr && typeof addr === 'object');
+    const base = 'http://127.0.0.1:' + addr.port;
+    const headers = { 'x-studio-preview': 'reader1' };
+    try {
+      assert.ok([403, 404].includes((await fetch(base + '/foreign', { headers })).status));
+      const slow = await fetch(base + '/slow', { headers });
+      const healthy = await fetch(base, { headers });
+      const wire = healthy.text();
+      const legacy = (await fetch(base)).text();
+      const project = progressProjector(registry, 'controlled', new Set());
+      const send = (update: unknown) => project(aid, 'experiment', undefined, undefined, update, false);
+      send({
+        runId: 'run',
+        role: 'runtime',
+        transition: 'assignment_start',
+        eventId: 'run:assign:1:investigator',
+        confirmedOutcome: true,
+        text: 'Assigned to Investigator. Investigate the reported bug and propose a fix.',
+      });
+      for (let turn = 1; turn <= 160; turn++) {
+        const message = { runId: 'run', role: 'investigator', turn, assignment: 1, preview: true, eventId: 'run:preview:1:' + turn + ':investigator' };
+        if (previews) {
+          send({ ...message, revision: 1, text: 'I will inspect the failure.' });
+          await new Promise(resolve => setImmediate(resolve));
+          send({ ...message, revision: 2, text: 'I will inspect the failure. I will trace the cause.' });
+          send({ ...message, revision: 1, text: 'I will inspect the failure.' });
+          send({ ...message, revision: 3, text: 'private' });
+          await new Promise(resolve => setImmediate(resolve));
+        }
+        registry.emit(aid, { kind: 'progress', stage: 'confirmed', summary: 'Retained ' + turn });
+      }
+      registry.emit(aid, { kind: 'completed', stage: 'done', summary: 'Terminal' });
+      const frames = (await wire).split('\n\n').filter(Boolean);
+      const ephemeral = frames.filter(frame => frame.startsWith('event: preview'));
+      assert.equal(ephemeral.length, previews ? 320 : 0);
+      for (const frame of ephemeral) {
+        assert.doesNotMatch(frame, /^id:|private/mu);
+        assert.ok(Buffer.byteLength(frame + '\n\n') <= 4096);
+      }
+      assert.match(frames.at(-1) ?? '', /^id: 161\n.*Terminal/u);
+      const retained = await legacy;
+      assert.equal(frames.filter(frame => frame.startsWith('id:')).join('\n\n') + '\n\n', retained);
+      assert.equal(await (await fetch(base, { headers })).text(), retained);
+      for (let i = 0; i < 2; i++) assert.equal(await (await fetch(base, { headers: { ...headers, 'Last-Event-ID': '160' } })).text(), frames.at(-1) + '\n\n');
+      if (previews) assert.equal(evicted, true);
+      await slow.body?.cancel().catch(() => undefined);
+      return retained;
+    } finally {
+      registry.closeAll();
+      server.closeAllConnections();
+      server.close();
+    }
+  }
+  assert.equal(await run(true), await run(false));
+});

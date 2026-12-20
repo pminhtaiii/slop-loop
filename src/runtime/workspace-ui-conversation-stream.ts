@@ -1,8 +1,12 @@
+import { CONVERSATION_PREVIEW } from './workspace-ui-conversation-preview.ts';
 import { ACTIVITY_MAX_EVENTS_PER_OP } from './workspace-ui-activity.ts';
 
 // Shared browser activity reader and reconnect lifecycle.
 export const CONVERSATION_STREAM = String.raw`
+  ${CONVERSATION_PREVIEW}
   function detachStream() {
+    Object.values(state.activities).forEach(clearDraft);
+    byId("specialist-announcements")?.remove();
     streamGeneration += 1;
     if (retryTimer) {
       clearTimeout(retryTimer);
@@ -58,6 +62,7 @@ export const CONVERSATION_STREAM = String.raw`
         rec.resumeSequence = ev.sequence;
       }
     }
+    if(state.workflow==="repair") settleDraft(rec,ev);
     rec.events.push(ev);
     var at = ev.observedAt;
     rec.observedAt = Number.isSafeInteger(at) && at > 0 ? at : rec.replay ? null : Date.now();
@@ -100,6 +105,7 @@ export const CONVERSATION_STREAM = String.raw`
       clearSilence();
       state.streamBroken = true;
       var rec = state.activities[activityId];
+      clearDraft(rec);
       if (rec) { rec.interrupted = true; rec.reconnecting = false; }
       state.pendingSubmit = false;
       state.error = msg;
@@ -119,6 +125,7 @@ export const CONVERSATION_STREAM = String.raw`
         return;
       }
       var delay = RETRY_DELAYS_MS[retries++];
+      clearDraft(rec);
       if (rec) rec.reconnecting = true;
       setStatus("Reconnecting...");
       renderAll();
@@ -135,6 +142,8 @@ export const CONVERSATION_STREAM = String.raw`
       var rec = state.activities[activityId];
       if (state.workflow === "repair" && (rec.lastSeq || state.repair.experiment)) rec.replay = true;
       var hdrs = {};
+      var nonce=crypto.randomUUID();
+      if(state.workflow==="repair")hdrs["x-studio-preview"]=nonce;
       if (memToken) hdrs["x-operator-token"] = memToken;
       if (rec && rec.lastSeq > 0) hdrs["Last-Event-ID"] = String(rec.lastSeq);
       try {
@@ -163,9 +172,11 @@ export const CONVERSATION_STREAM = String.raw`
         var decoder = new TextDecoder("utf-8");
         var buffer = "";
         var curId = null;
-        var curData = [];
+        var curData = [],preview=false;
 
         function flushBlock() {
+          var ephemeral=preview;
+          preview=false;
           if (!curData.length) { curId = null; return "ok"; }
           var rawText = curData.join("\n");
           var frameId = curId;
@@ -173,6 +184,10 @@ export const CONVERSATION_STREAM = String.raw`
           curData = [];
           var obj = null;
           try { obj = JSON.parse(rawText); } catch (_) { return "malformed"; }
+          if (ephemeral) {
+            if(frameId===null)receivePreview(rec,obj,activityId,nonce);
+            return "ok";
+          }
           var valid = validateEventPayload(obj, activityId);
           if (!valid || String(valid.sequence) !== frameId) return "malformed";
           if (state.workflow === "repair" && valid.sequence > rec.lastSeq + 1) {
@@ -243,6 +258,7 @@ export const CONVERSATION_STREAM = String.raw`
                 scheduleReconnect();
                 return;
               }
+            } else if (line==="event: preview") {preview=true;
             } else if (line.indexOf("id:") === 0) {
               curId = line.slice(3).trim();
             } else if (line.indexOf("data:") === 0) {

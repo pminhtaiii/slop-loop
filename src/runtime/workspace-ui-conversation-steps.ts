@@ -202,6 +202,7 @@ ${CONVERSATION_COMMENTARY}
       }
       group.appendChild(rec.steps[i]);
     });
+    if(active && rec.draft)group.appendChild(rec.draft.card);
     container.appendChild(group);
   }
 `;

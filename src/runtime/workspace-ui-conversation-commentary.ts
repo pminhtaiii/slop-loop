@@ -23,7 +23,13 @@ export const CONVERSATION_COMMENTARY = String.raw`
     var roleKey = Object.hasOwn(ALLOWED_SPEAKER_ROLES, d.role) ? d.role : "runtime";
     var speaker = ALLOWED_SPEAKER_ROLES[roleKey];
     var isConfirmed = ev.stage === "confirmed_transition" && d.confirmedOutcome === true && (roleKey === "runtime" || roleKey === "assistant");
-    var card = h("div", isConfirmed ? "conv-confirmed" : "conv-commentary");
+    var card = ev.card || h("div", isConfirmed ? "conv-confirmed" : "conv-commentary");
+    if (!isConfirmed) {
+      ev.card=card;
+      card.replaceChildren();
+      card.removeAttribute("data-provisional");
+      card.setAttribute("aria-live","off");
+    }
     card.setAttribute("data-role", roleKey);
     if (typeof d.eventId === "string" && d.eventId) card.setAttribute("data-event-id", d.eventId);
     if (typeof d.transition === "string" && d.transition) card.setAttribute("data-transition", d.transition);

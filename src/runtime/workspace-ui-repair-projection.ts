@@ -1,4 +1,5 @@
 /** Project confirmed owner milestones once per activity, including the diff summary and safe commentary. */
+import { previewOf } from './workspace-ui-preview.ts';
 import { assignmentObjective, transitionFallback, bindCommentaryUpdate, isSpecialistRole, validateCommentaryField, type CommentaryTrigger, type SpecialistRole } from './specialist-commentary.ts';
 import { emitCommentaryActivity } from './repair-commentary.ts';
 import type { ActivityKind, WorkspaceActivityRegistry } from './workspace-ui-activity.ts';
@@ -67,13 +68,24 @@ type ProgressProjector = (aid: string, id: string, operation: unknown, tool: unk
 /** Bind incremental messages to the admitted execution and reuse its deduplication set on final projection. */
 export function progressProjector(activity: WorkspaceActivityRegistry, origin: string, operations: Set<string>): ProgressProjector {
   let commentaryRun: string | undefined;
+  let assignment: string | undefined;
   const emit = repairEmitter(activity);
   return (aid, id, operation, tool, update, continuing) => {
     if (update !== undefined) {
       if (tool !== undefined || operation !== undefined || !isObj(update)) return;
       const runId = idOf(update['runId']);
       if (!runId || (commentaryRun && commentaryRun !== runId) || typeof update['eventId'] !== 'string' || !update['eventId'].startsWith(runId + ':')) return;
+      if (update['preview'] === true) {
+        const preview = previewOf(update, id, runId);
+        if (preview && commentaryRun === runId && assignment === runId + ':assign:' + preview.assignment + ':' + preview.role) activity.preview?.(aid, preview);
+        return;
+      }
       commentaryRun = runId;
+      if (update['role'] === 'runtime' && update['confirmedOutcome'] === true) {
+        const transition = update['transition'];
+        if (transition === 'assignment_start' || transition === 'handoff') assignment = update['eventId'];
+        if (transition === 'terminal' || transition === 'approval_hold' || transition === 'interrupted') assignment = undefined;
+      }
       projectHostCommentary(activity, aid, { runId, commentary: [update] }, id, commentarySeenSet(activity, `${origin}:${id}`));
     } else if (tool !== undefined) {
       const fields = toolEvent(tool);

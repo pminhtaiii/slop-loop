@@ -42,7 +42,7 @@ async function readProgress(res: IncomingMessage, admitted: RepairHint): Promise
 export function executeRepair(url: URL, headers: Record<string, string>, body: string, signal: AbortSignal, admitted: RepairHint): Promise<RepairResponse> {
   return new Promise<RepairResponse>((resolve, reject) => {
     const request = url.protocol === 'https:' ? httpsRequest : httpRequest;
-    const req = request(url, { method: 'POST', headers: { ...headers, 'x-studio-progress': '1', 'x-studio-milestones': '1' }, signal }, res => {
+    const req = request(url, { method: 'POST', headers: { ...headers, 'x-studio-progress': '1', 'x-studio-milestones': '1', 'x-studio-previews': '1' }, signal }, res => {
       if (res.statusCode === 200 && res.headers['content-type'] === REPAIR_PROGRESS_TYPE) {
         resolve(
           readProgress(res, admitted).catch(error => {

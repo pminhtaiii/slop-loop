@@ -4,6 +4,7 @@
  * atomic snapshot+live subscription, Last-Event-ID replay, 15s heartbeats, and slow-reader eviction.
  */
 
+import { interruptedTurn, deliverPreview, type previewOf } from './workspace-ui-preview.ts';
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
@@ -78,6 +79,9 @@ export interface WorkspaceActivityRegistryOptions {
 }
 
 interface Subscriber {
+  readonly nonce?: string | undefined;
+  readonly blocked?: string | undefined;
+  pending?: string | undefined;
   readonly res: ServerResponse;
   readonly cleanup: () => void;
 }
@@ -96,6 +100,7 @@ export interface WorkspaceActivityRegistry {
   allocate(input: ActivityAllocationInput): ActivityAllocationResult;
   /** Resolve a reserved default slot once, before its first event. */
   bindIntake(activityId: string, workflow: 'repair' | 'questions'): boolean;
+  preview?(activityId: string, value: NonNullable<ReturnType<typeof previewOf>>): void;
   emit(activityId: string, event: ActivityEventInput): ActivityEventPayload | null;
   stream(req: IncomingMessage, res: ServerResponse, activityId: string, callerScope: string): void;
   liveRepair?(scope: string, experimentId: string, resumedOnly: boolean): string | undefined;
@@ -319,6 +324,9 @@ export function createWorkspaceActivityRegistry(options: WorkspaceActivityRegist
       return true;
     },
 
+    preview(id, value) {
+      deliverPreview(ops.get(id), value);
+    },
     emit(activityId: string, event: ActivityEventInput): ActivityEventPayload | null {
       const entry = ops.get(activityId);
       if (!entry || entry.finishedAtMs !== null) return null;
@@ -369,6 +377,7 @@ export function createWorkspaceActivityRegistry(options: WorkspaceActivityRegist
       }
       const frame = formatSseFrame(payload);
       for (const sub of [...entry.subscribers]) {
+        sub.pending = undefined;
         const alive = writeFrameSafe(sub, frame);
         if (alive && isTerminal) {
           sub.cleanup();
@@ -437,7 +446,10 @@ export function createWorkspaceActivityRegistry(options: WorkspaceActivityRegist
       const onClose = (): void => {
         sub.cleanup();
       };
+      const nonce = req.headers['x-studio-preview'];
       const sub: Subscriber = {
+        blocked: interruptedTurn(entry),
+        nonce: typeof nonce === 'string' && SAFE_CODE.test(nonce) ? nonce : undefined,
         res,
         cleanup: () => {
           entry.subscribers.delete(sub);

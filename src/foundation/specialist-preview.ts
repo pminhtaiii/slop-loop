@@ -1,0 +1,112 @@
+/** Controlled adapter capability, scoped to the owner's single admitted request. */
+import { AsyncLocalStorage } from 'node:async_hooks';
+import type { ProviderRequest } from '../contracts/foundation/uc03.ts';
+
+export const phrases = {
+  investigator: ['I will inspect the failure.', 'I will trace the cause.'],
+  coder: ['I will prepare the patch.', 'I will check the change.'],
+  reviewer: ['I will review the patch.', 'I will check the requirements.'],
+} as const;
+
+export type PreviewRole = keyof typeof phrases;
+
+interface Turn {
+  readonly request: ProviderRequest;
+  readonly publish: (text: string) => void;
+  review?: unknown;
+}
+const turns = new AsyncLocalStorage<Turn>();
+
+export function withSpecialistTurn<T>(request: ProviderRequest, publish: Turn['publish'], run: (turn: Turn) => Promise<T>): Promise<T> {
+  const turn = { request, publish };
+  return turns.run(turn, () => run(turn));
+}
+
+export function eligibleTurn(request: ProviderRequest, enabled: boolean, reviewer: boolean): (Turn & { role: PreviewRole }) | undefined {
+  const turn = turns.getStore();
+  if (!enabled || !turn || request.modelId !== 'gemini-3.5-flash-lite') return;
+  const bound = turn.request;
+  if (
+    bound.runId !== request.runId ||
+    bound.taskId !== request.taskId ||
+    bound.providerRequestId !== request.providerRequestId ||
+    bound.reservationRef !== request.reservationRef ||
+    bound.purpose !== request.purpose ||
+    bound.role !== request.role ||
+    bound.modelId !== request.modelId
+  )
+    return;
+  if (request.role === 'reviewer' && request.purpose === 'final-review' && reviewer) return Object.assign(turn, { role: 'reviewer' as const });
+  if (request.role !== 'coder') return;
+  if (request.purpose === 'propose-plan') return Object.assign(turn, { role: 'investigator' as const });
+  if (request.purpose === 'propose-patch' || request.purpose === 'propose-repair') return Object.assign(turn, { role: 'coder' as const });
+  return;
+}
+
+export function publicSnapshot(role: PreviewRole, text: string): boolean {
+  return (
+    text.length > 0 &&
+    text.length <= 480 &&
+    text.endsWith('.') &&
+    text
+      .slice(0, -1)
+      .split('. ')
+      .every(part => phrases[role].some(value => value === part + '.'))
+  );
+}
+
+export function guidance(role: PreviewRole): string {
+  return ' Optional exception: put "commentary" first, as {"purpose":"intention","text":"' + phrases[role].join(' ') + '"} using one or both sentences if applicable. No evidence claims.';
+}
+
+// Only an unambiguous initial path can open a preview. Decode complete escapes, including escaped periods.
+const path = /^\s*\{\s*"commentary"\s*:\s*\{\s*"purpose"\s*:\s*"(?:intention|direction_change)"\s*,\s*"text"\s*:\s*"/u;
+export function observePrefix(role: PreviewRole, publish: Turn['publish']): (content: string) => void {
+  let last = '';
+  let closed = false;
+  let offset = 0;
+  let decoded = '';
+  function retract() {
+    closed = true;
+    if (last) publish('');
+  }
+  return content => {
+    if (closed) return;
+    if (!offset) {
+      const match = path.exec(content.slice(0, 4096));
+      if (!match) {
+        if (content.length >= 4096) closed = true;
+        return;
+      }
+      offset = match[0].length;
+    }
+    let candidate = last;
+    while (offset < content.length) {
+      const ch = content[offset];
+      if (ch === '"') {
+        // Wait for full validation of all following fields. Never animate completed prose.
+        closed = true;
+        return;
+      }
+      if (ch === '\\') {
+        const token = content.slice(offset, offset + 6);
+        if (token.length < 6 && /^\\(?:u[\da-fA-F]{0,3})?$/u.test(token)) break;
+        if (!/^\\u[\da-fA-F]{4}$/u.test(token)) return retract();
+        decoded += String.fromCharCode(parseInt(token.slice(2), 16));
+        offset += 6;
+      } else {
+        decoded += ch;
+        offset++;
+      }
+      if (decoded.length > 480) return retract();
+      if (decoded.endsWith('.')) {
+        if (!publicSnapshot(role, decoded)) return retract();
+        candidate = decoded;
+      }
+    }
+    if (candidate !== last) {
+      last = candidate;
+      publish(last);
+    }
+  };
+}
