@@ -61,7 +61,7 @@ try {
       });
       await page.getByText('Changing hands', { exact: true }).waitFor();
       assert.deepEqual(await page.locator('.conv-commentary-text').allTextContents(), ['Rejected', 'Correction requested', 'Changing hands']);
-      const row = page.locator('.tool-history summary');
+      const row = page.locator('.repair-toggle');
       assert.match(await row.innerText(), /Waiting.*1 call/);
       assert.doesNotMatch(await row.innerText(), /\d+s\b/);
       await page.evaluate(() => {
@@ -74,7 +74,7 @@ try {
       await page.getByText('Partial history', { exact: true }).waitFor();
       await page.evaluate(() => window.sendFrame(10, 'tool', 'Unknown start', { ...window.check, invocation: 2, at: null }));
       await page.getByText('Out of order', { exact: true }).waitFor();
-      assert.equal(await row.innerText(), 'Running check · 2 calls');
+      assert.equal(await row.innerText(), 'Running checks · 2 calls');
       assert.equal(await page.getByText('Partial history', { exact: true }).count(), 0);
       if (!(await page.locator('#conv-token-input').isVisible())) await page.locator('#conv-operator summary').click();
       await page.fill('#conv-token-input', 'different-operator');
@@ -125,7 +125,7 @@ async function controlledCheck(width, disconnect) {
     await page.fill('#conv-token-input', token);
     await page.click('#conv-btn-token');
     await page
-      .getByText(/Repair Pipeline/)
+      .getByText(/Repair progress:/)
       .first()
       .waitFor();
   }
@@ -141,9 +141,9 @@ async function controlledCheck(width, disconnect) {
     assert.ok(Number.isSafeInteger(check.observedAt));
     assert.equal((await fetch(stream, { headers: { ...headers, 'x-studio-caller': 'foreign', 'Last-Event-ID': '1' } })).status, 403);
     await reopen('exp1');
-    const row = page.locator('.tool-history summary');
+    const row = page.locator('.repair-toggle');
     await row.waitFor();
-    assert.match(await row.innerText(), /Running check · (4[89]|5\d)s · 1 call/);
+    assert.match(await row.innerText(), /Running checks · (4[89]|5\d)s · 1 call/);
     if (disconnect) {
       await reopen('other');
       assert.equal(await row.count(), 0);
@@ -151,7 +151,7 @@ async function controlledCheck(width, disconnect) {
       assert.doesNotMatch(await page.locator('body').innerText(), /Confirmed outcome|Waiting for an update/);
       await reopen('exp1');
       await row.waitFor();
-      assert.match(await row.innerText(), /Running check · (4[89]|5\d)s · 1 call/);
+      assert.match(await row.innerText(), /Running checks · (4[89]|5\d)s · 1 call/);
     }
     gate.resolve();
     await page.getByText('Confirmed outcome: completed.', { exact: true }).waitFor();

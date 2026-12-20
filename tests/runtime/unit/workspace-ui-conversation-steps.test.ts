@@ -110,7 +110,7 @@ test('tool history follows experiment and resume boundaries, including partial m
   view.append('b', tool(1, 'start'));
   view.append('b', tool(2, 'end'));
   const current = view.render('b');
-  assert.equal(current.firstElementChild.textContent, 'Tool history · 1 calls');
+  assert.equal(current.firstElementChild.textContent, 'Tool history · 1 call');
   assert.ok(!current.open);
   current.open = true;
   const resume = { sequence: 3, kind: 'progress', stage: 'resumed', details: { experimentId: 'second' } };

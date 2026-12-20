@@ -47,8 +47,15 @@ try {
       await page.evaluate(() => window.sendStep(1, 'admitted', '<img src=x>', 'started'));
       const rows = page.locator('.repair-step summary');
       const status = page.locator('.repair-wait');
+      const activity = page.locator('.repair-toggle');
+      await activity.waitFor();
+      assert.equal(await activity.getAttribute('aria-expanded'), 'false');
+      assert.equal(await rows.first().isVisible(), false);
+      assert.equal(await activity.innerText(), 'Preparing the workspace');
+      await activity.press('Enter');
+      assert.equal(await activity.innerText(), 'Hide activity');
       await rows.first().waitFor();
-      assert.match(await rows.first().innerText(), /Request accepted/);
+      assert.match(await rows.first().innerText(), /Request admitted/);
       await rows.first().press('Enter');
       assert.equal(await page.locator('.repair-step p').innerText(), '<img src=x>');
       assert.equal(await page.locator('.repair-step img').count(), 0);
@@ -68,7 +75,7 @@ try {
         window.drop();
       });
       await page
-        .getByText(/Status uncertain/)
+        .getByText(/Unknown status/)
         .first()
         .waitFor();
       await page.clock.fastForward(1200);
@@ -83,11 +90,11 @@ try {
         window.sendStep(8, 'approval_pending', 'Decision required', 'waiting');
       });
       await page
-        .getByText(/Inspect exact action/)
+        .getByText(/Review plan|Inspect exact action/)
         .first()
         .waitFor();
       assert.equal(await rows.count(), 8);
-      assert.match((await rows.allTextContents()).join(' '), /Investigation.*Baseline.*failed.*Plan.*Patch.*Verification.*failed.*Review/i);
+      assert.match((await rows.allTextContents()).join(' '), /Investigating repository.*Baseline.*failed.*Plan.*Patch.*Verification.*failed.*Review/i);
       assert.ok(await rows.first().evaluate(el => document.activeElement === el && el.parentElement.open));
       assert.equal(
         await page
@@ -118,18 +125,22 @@ try {
         window.sendStep(3, 'workspace_ready', 'Ready');
         window.sendStep(4, 'baseline_1_preparing', 'Preparing');
       });
-      await rows.nth(3).waitFor();
-      assert.match(await page.locator('body').innerText(), /Repair Pipeline \(running\)/);
+      await rows.nth(3).waitFor({ state: 'attached' });
+      assert.equal(await activity.innerText(), 'Waiting for an update');
+      assert.match(await page.locator('body').innerText(), /Repair progress: Running/);
       await page.clock.fastForward(2200);
       await page.evaluate(() => {
         window.sendStep(4, 'baseline_1_preparing', 'Replay');
         window.sendStep(5, 'baseline_1_fail', 'Failed', 'progress', 'failure');
         window.sendStep(6, 'verification_1_pass', 'Passed');
       });
+      await rows.nth(4).waitFor();
+      assert.equal(await rows.first().isVisible(), false);
+      await activity.press('Space');
       await rows.nth(5).waitFor();
       assert.equal(await rows.count(), 6);
       assert.match((await rows.allTextContents()).join(' '), /Repair resumed.*Docker workspace.*ready.*Baseline check 1.*preparing.*Baseline check 1.*failed.*Verification check 1.*passed/);
-      assert.doesNotMatch(await page.locator('body').innerText(), /waiting-approval|Inspect exact action|Resume task/);
+      assert.doesNotMatch(await page.locator('body').innerText(), /waiting-approval|Review plan|Inspect exact action|Resume task/);
       assert.equal(starts.length, 1);
       await page.unroute('**/api/conversations/repairs/exp1');
       if (!(await page.locator('#conv-token-input').isVisible())) await page.locator('#conv-operator summary').click();
@@ -144,17 +155,17 @@ try {
         window.sendStep(2, 'verify', 'Wrong activity', 'progress', 'failure', 'foreign');
       });
       await page
-        .getByText(/Status uncertain/)
+        .getByText(/Unknown status/)
         .first()
         .waitFor();
       assert.equal(await rows.count(), 1);
       assert.equal(await page.getByText('Wrong activity').count(), 0);
       await page.getByRole('button', { name: 'Reload owner state' }).click();
       await page
-        .getByText(/Inspect exact action/)
+        .getByText(/Review plan|Inspect exact action/)
         .first()
         .waitFor();
-      assert.doesNotMatch(await status.innerText(), /Waiting for an update|Status uncertain/);
+      assert.doesNotMatch(await status.innerText(), /Waiting for an update|Unknown status/);
       assert.equal(starts.length, 2);
       console.log(width, 'admission, quiet wait, ordered failures, focus, reconnect, replay, pause and operator reset, mismatched activity and read-only recovery passed');
     } finally {

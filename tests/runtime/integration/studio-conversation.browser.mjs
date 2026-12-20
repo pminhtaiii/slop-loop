@@ -403,6 +403,16 @@ try {
           const controls = document.querySelectorAll('button, input, textarea, summary, [role=status], .conv-badge');
           return [...controls]
             .filter(el => {
+              const nav = el.closest('.conv-nav');
+              if (nav && getComputedStyle(nav).overflowX === 'auto') {
+                // Mobile navigation scrolls horizontally. Each button must fit when scrolled into view.
+                const previous = nav.scrollLeft;
+                nav.scrollLeft += el.getBoundingClientRect().left - nav.getBoundingClientRect().left;
+                const bounds = nav.getBoundingClientRect();
+                const button = el.getBoundingClientRect();
+                nav.scrollLeft = previous;
+                return button.left < Math.max(0, bounds.left) - 1 || button.right > Math.min(innerWidth, bounds.right) + 1;
+              }
               const rect = el.getBoundingClientRect();
               return rect.width && (rect.left < 0 || rect.right > innerWidth);
             })
@@ -413,7 +423,8 @@ try {
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     };
     const visible = text => page.getByText(taskText(text), { exact: true }).filter({ visible: true }).first().waitFor();
-    const reviewFinding = () => (tasksLocalized ? page.getByRole('row', { name: 'Cảnh báo · Dòng 12 evidence-12', exact: true }) : page.getByText('warning at line 12 (evidence-12)', { exact: true }));
+    const reviewFinding = () =>
+      tasksLocalized ? page.getByRole('row', { name: 'Cảnh báo · Dòng 12 evidence-12', exact: true }) : page.getByRole('row', { name: 'Warning · Line 12 evidence-12', exact: true });
     try {
       if (locale === 'vi-fixture') {
         await page.addInitScript(
@@ -514,7 +525,7 @@ try {
       await inspector.press('Enter');
       await page
         .locator('#conv-inspector-body')
-        .getByText(/questions/i)
+        .getByText(/Workflow=Ask codebase/i)
         .waitFor();
       await inspector.press('Space');
       assert.equal(await page.locator('#conv-inspector-body').isVisible(), false);
@@ -526,7 +537,7 @@ try {
       await button('Apply token').click();
       await access.press('Space');
       assert.equal(await tokenInput.isVisible(), false);
-      const theme = page.getByLabel('Giao diện');
+      const theme = page.getByLabel('Theme');
       const background = () => page.locator('.conv-composer:not(.hidden)').evaluate(el => getComputedStyle(el).backgroundColor);
       const light = await background();
       await theme.selectOption('obsidian');
@@ -552,7 +563,7 @@ try {
         repairLocalized = repairUsesVietnamese(await page.locator('#conv-prompt-input').getAttribute('aria-label'));
         await page.fill('#conv-prompt-input', 'Fix division');
         if (!(await page.locator('#conv-repair-observed').isVisible())) {
-          const next = page.locator('#conv-submit-btn').and(page.getByRole('button', { name: 'Tiếp tục', exact: true }));
+          const next = page.locator('#conv-submit-btn').and(page.getByRole('button', { name: 'Continue', exact: true }));
           await next.click();
         }
         for (const [id, value] of [
@@ -593,7 +604,7 @@ try {
           end: Promise.withResolvers(),
         };
         await startRepair();
-        await page.locator('.conv-confirmed[data-transition="assignment_start"]').waitFor();
+        await page.locator('.conv-confirmed[data-transition="assignment_start"]').waitFor({ state: 'attached' });
         const row = page.locator('[data-provisional]');
         await answer.turn.send('{"commentary":{"purpose":"intention","text":"I will inspect the failure.');
         await row.getByText(answer.turn.first).waitFor();
@@ -651,6 +662,7 @@ try {
       }
       await startRepair();
       const objective = page.locator('.conv-confirmed[data-transition="assignment_start"]');
+      await page.locator('.repair-toggle').press('Enter');
       await objective.waitFor();
       assert.match(await objective.innerText(), /Investigate the reported bug/);
       const clock = page.locator('.repair-wait');
@@ -749,12 +761,12 @@ try {
       const history = await page.locator('.repair-steps').innerText();
       assert.match(history, /Review requested changes[\s\S]+Verification check 1 .* failed[\s\S]+I will validate the divisor/);
       const groups = page.locator('.repair-steps .tool-success');
-      const initial = ['Runtime · 1 read', 'Runtime · 1 search'];
+      const initial = ['System · 1 file reads', 'System · 1 code searches'];
       await groups.nth(3).waitFor();
-      await visible('Coder · Running check · failed');
-      assert.deepEqual(await groups.locator('summary').allTextContents(), [...initial, 'Coder · 2 reads, 1 search', 'Coder · 1 check']);
+      await visible('Coder · Running checks · error');
+      assert.deepEqual(await groups.locator('summary').allTextContents(), [...initial, 'Coder · 2 file reads, 1 code searches', 'Coder · 1 checks']);
       assert.equal(await groups.locator('li:visible').count(), 0);
-      assert.match(await page.locator('.repair-steps').innerText(), /Runtime · 1 read[\s\S]+I will validate the divisor[\s\S]+Runtime · 1 search/);
+      assert.match(await page.locator('.repair-steps').innerText(), /System · 1 file reads[\s\S]+I will validate the divisor[\s\S]+System · 1 code searches/);
       const first = groups.nth(2).locator('summary');
       await first.press('Enter');
       assert.deepEqual(await groups.locator('li:visible').allTextContents(), ['Reading file', 'Reading file', 'Searching code']);
@@ -764,14 +776,21 @@ try {
       startOverlap.resolve();
       const current = groups.last().locator('summary');
       await groups.nth(6).waitFor();
-      assert.deepEqual(await groups.locator('summary').allTextContents(), [...initial, 'Coder · 2 reads, 1 search', 'Coder · 1 check', 'Coder · 1 check', 'Runtime · 1 read', 'Coder · 1 read']);
+      assert.deepEqual(await groups.locator('summary').allTextContents(), [
+        ...initial,
+        'Coder · 2 file reads, 1 code searches',
+        'Coder · 1 checks',
+        'Coder · 1 checks',
+        'System · 1 file reads',
+        'Coder · 1 file reads',
+      ]);
       await visible('Coder · Running command · running');
       const timer = page.locator('.tool-history summary');
       await page.waitForFunction(() => /Running command · [1-9]\d*s/.test(document.querySelector('.tool-history summary')?.textContent));
       const seconds = Number((await timer.innerText()).match(/(\d+)s/)[1]);
       await current.press('Enter');
       appendRead.resolve();
-      await visible('Coder · 2 reads');
+      await visible('Coder · 2 file reads');
       assert.ok(await current.evaluate(el => el === document.activeElement && el.parentElement.open));
       assert.ok(Number((await timer.innerText()).match(/(\d+)s/)[1]) >= seconds);
       await assertFits();
@@ -795,14 +814,20 @@ try {
       await page.getByLabel('Admitted repository ID').fill('workspace');
       await page.getByLabel('Issue title').fill('   ');
       await page.getByLabel('Issue description').fill('Booking unavailable');
-      await button('Assess issue').click();
+      await page
+        .locator('#conv-submit-btn')
+        .and(page.getByRole('button', { name: 'Triage issue', exact: true }))
+        .click();
       await visible('Repository, title and issue description are required.');
       assert.equal(await page.getByLabel('Issue description').inputValue(), 'Booking unavailable');
       assert.equal(reports.length, 0);
       await page.getByLabel('Issue title').fill('Booking failed');
-      await button('Assess issue').click();
+      await page
+        .locator('#conv-submit-btn')
+        .and(page.getByRole('button', { name: 'Triage issue', exact: true }))
+        .click();
       await page.getByLabel('Clarification answer').fill('On checkout');
-      await button('Send answer').click();
+      await button('Submit answer').click();
       await visible('Assessment recommendation');
       await visible('Evidence: report');
       assert.equal(reports.length, 2);
@@ -827,8 +852,8 @@ try {
       const expectedTaskLocale = process.env.STUDIO_BROWSER_TASK_LABELS ?? (locale === 'vi' ? 'vi' : undefined);
       if (expectedTaskLocale) assert.equal(tasksLocalized ? 'vi' : 'base', expectedTaskLocale);
       assert.deepEqual(await shellLayout(), questionLayout);
-      await visible('Khôi phục tác vụ');
-      await visible('Nhập mã tác vụ để xem trạng thái và các thao tác có thể thực hiện.');
+      await visible(tasksLocalized ? 'Khôi phục tác vụ' : 'Resume your task');
+      await visible(tasksLocalized ? 'Nhập mã tác vụ để xem trạng thái và các thao tác có thể thực hiện.' : 'Enter the task ID from the result, or ask the task owner for it.');
       await assertFits();
       await taskInput.fill('   ');
       await button('Inspect task').click();
@@ -836,15 +861,15 @@ try {
       await taskInput.fill('a');
       await button('Inspect task').click();
       await visible('Paused');
-      await visible('Trạng thái tác vụ');
+      await visible(tasksLocalized ? 'Trạng thái tác vụ' : 'Task state');
       assert.ok(await taskInput.evaluate(el => el === document.activeElement));
       await page.locator('#conv-thread summary').first().press('Enter');
       await visible('Request admitted');
       assert.equal(await page.getByText(taskText('Request admitted'), { exact: true }).count(), 1);
       assert.equal(await page.locator('img').count(), 0);
       await button('Resume').click();
-      await visible('Task a · Run two');
-      assert.equal(await page.getByText(taskText('Task a · Run one'), { exact: true }).isVisible(), false);
+      await visible(tasksLocalized ? 'Task a · Run two' : 'a · Run two');
+      assert.equal(await page.getByText(tasksLocalized ? taskText('Task a · Run one') : 'a · Run one', { exact: true }).isVisible(), false);
       assert.equal(mutations, 1);
       assert.ok(await taskInput.evaluate(el => el === document.activeElement));
       await button('Compact').click();
@@ -852,11 +877,11 @@ try {
       await button('Pause').click();
       await button('Resume').waitFor();
       assert.equal(paused, true);
-      await button('＋ Đoạn chat mới').click();
+      await button(tasksLocalized ? '＋ Đoạn chat mới' : 'New chat').click();
       assert.equal(await taskInput.inputValue(), '');
       const beforeRecent = recoveryCalls.length;
       await page.locator('#task-history').getByRole('button', { name: 'a', exact: true }).click();
-      if (tasksLocalized) {
+      {
         assert.equal(await taskInput.inputValue(), 'a');
         assert.equal(recoveryCalls.length, beforeRecent);
         assert.equal(await page.locator('#actions button').count(), 0);
@@ -880,10 +905,10 @@ try {
       await button('Inspect task').click();
       await visible('Checking task state…');
       await button('Verified review').click();
-      await visible('Đánh giá phiên bản');
-      await button('＋ Đoạn chat mới').waitFor();
+      await visible(tasksLocalized ? 'Đánh giá phiên bản' : 'Inspect a verified review');
+      await button(tasksLocalized ? '＋ Đoạn chat mới' : 'New chat').waitFor();
       assert.deepEqual(await shellLayout(), questionLayout);
-      await visible('Chỉ đọc');
+      await visible(tasksLocalized ? 'Chỉ đọc' : 'Read-only');
       late.resolve();
       await taskInput.fill('a');
       await versionInput.fill('v1');
@@ -892,8 +917,8 @@ try {
       await page.locator('#conv-thread summary').press('Enter');
       gate.resolve();
       await visible('Changes requested');
-      await visible('Phát hiện và bằng chứng');
-      const evidence = tasksLocalized ? page.getByRole('row', { name: 'Bằng chứng evidence-12', exact: true }) : page.getByText('Evidence: evidence-12', { exact: true });
+      await visible(tasksLocalized ? 'Phát hiện và bằng chứng' : 'Findings and evidence');
+      const evidence = tasksLocalized ? page.getByRole('row', { name: 'Bằng chứng evidence-12', exact: true }) : page.getByRole('row', { name: 'Evidence evidence-12', exact: true });
       await evidence.waitFor();
       assert.ok(
         await page
@@ -925,7 +950,7 @@ try {
       await visible('Assessment recommendation');
       await button('Verified review').click();
       await page.locator('#task-history').getByRole('button', { name: 'a · v1' }).press('Enter');
-      if (tasksLocalized) {
+      {
         assert.equal(await taskInput.inputValue(), 'a');
         assert.equal(await versionInput.inputValue(), 'v1');
         assert.equal(await reviewFinding().count(), 0);

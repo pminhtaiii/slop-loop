@@ -29,7 +29,11 @@ body[data-studio-theme="obsidian"] {
 #conv-theme {max-width:100%}
 @media(max-width:760px){#conv-operator {grid-column:1/-1;justify-self:start;width:min(100%,248px)}}
 button, input, textarea, select { font: inherit; color: inherit; }
-.repair-steps { border-left: 2px solid var(--line); padding-left: 14px; overflow-wrap: anywhere; }
+.repair-steps { overflow-wrap: anywhere; }
+.repair-steps .repair-toggle { display:flex; align-items:center; gap:8px; text-align:left; color:var(--muted); background:transparent; border:0; padding:6px 0; font-size:14px; }
+.repair-toggle::after { content:""; width:6px; height:6px; flex:none; border:solid currentColor; border-width:1.5px 1.5px 0 0; transform:rotate(45deg); }
+.repair-toggle[aria-expanded=true]::after { transform:rotate(135deg); }
+.repair-toggle[aria-expanded=false] ~ :is(.repair-routine,.tool-history,.tool-success,.conv-confirmed[data-transition="assignment_start"]) { display:none; }
 .repair-wait { font-weight: 600; margin-bottom: 6px; }
 .repair-step summary { padding: 6px 0; }
 .repair-step p { margin: 0 0 8px; padding: 10px; border-radius: 8px; background: var(--soft); white-space: pre-wrap; }

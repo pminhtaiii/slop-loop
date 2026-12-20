@@ -81,7 +81,9 @@ try {
   await page.getByText(intakeHelp, { exact: true }).waitFor();
   await page.fill('#conv-prompt-input', text);
   await page.press('#conv-submit-btn', 'Enter');
-  await page.getByText('Experiment admitted', { exact: true }).waitFor();
+  const admitted = page.getByText('Experiment admitted', { exact: true });
+  await admitted.waitFor({ state: 'attached' });
+  assert.equal(await admitted.isVisible(), false);
 
   const draft = page.locator('[data-provisional]');
   for (const { prefix, resolve } of frames) {
