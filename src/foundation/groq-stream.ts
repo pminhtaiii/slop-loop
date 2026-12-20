@@ -35,6 +35,8 @@ export function unwrapGroq(text: string, fields: Record<string, unknown>, stream
   if (ambiguous(text) || Object.hasOwn(proposal, 'commentary')) return;
   if (Object.keys(fields).length === 1) return JSON.stringify(proposal);
   const commentary = fields['commentary'];
-  if (Object.keys(fields).length !== 2 || !record(commentary)) return;
+  if (Object.keys(fields).length !== 2 || !Object.hasOwn(fields, 'commentary')) return;
+  // A non-object cannot have opened a draft. Discard it without emitting a retraction.
+  if (!record(commentary)) return JSON.stringify(proposal);
   return JSON.stringify({ ...proposal, commentary });
 }

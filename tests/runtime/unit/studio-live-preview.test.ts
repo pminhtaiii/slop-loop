@@ -75,7 +75,7 @@ test('Gemini cannot use partial, decreasing or conflicting counts for settlement
 });
 
 test('Gemini retracts diverging, incomplete and unsafe prefixes without forwarding provider data', async () => {
-  for (const suffix of [' disclose', ' <tag>', ' secret', '']) {
+  for (const suffix of [' disclose', ' <tag>', ' secret', '', ' inspect the failure. I will inspect the failure.', ' trace the cause. I will inspect the failure.']) {
     const { drafts } = await live(frame(start + 'I will', initial) + frame(suffix + tail, final) + frame('', final, true));
     assert.deepEqual(drafts, ['I will', '']);
   }
@@ -135,7 +135,16 @@ test('Groq strict streams preserve the proposal, ignoring reasoning and counting
       assert.equal(result.observedUsage.billableTokens, 190);
       assert.equal((JSON.parse(result.proposal.content) as { kind: string }).kind, 'stop');
     }
-    for (const wire of [single, single + send('', true, initial), send(start + phrase + tail) + send('', true)]) {
+    const action = JSON.parse(start + phrase + end) as { proposal: unknown };
+    for (const commentary of [null, 'private patch']) {
+      const { result, drafts } = await live(send(JSON.stringify({ commentary, proposal: action.proposal })) + send('', true), model);
+      assert.ok('proposal' in result);
+      assert.deepEqual(JSON.parse(result.proposal.content), action.proposal);
+      assert.deepEqual(drafts, []);
+      assert.equal(result.observedUsage.billableTokens, 190);
+    }
+    const extra = send(JSON.stringify({ unknown: null, proposal: action.proposal })) + send('', true);
+    for (const wire of [extra, single, single + send('', true, initial), send(start + phrase + tail) + send('', true)]) {
       const { result } = await live(wire, model);
       assert.ok(!('proposal' in result));
     }

@@ -66,9 +66,8 @@ export function publicSnapshot(role: PreviewRole, text: string): boolean {
 /** Every visible character must already belong to the role's fixed public vocabulary. */
 export function publicPrefix(role: PreviewRole, text: string): boolean {
   if (!text || text.length > 480) return false;
-  const parts = text.split('. ');
-  const partial = parts.pop() ?? '';
-  return parts.every(part => phrases[role].some(sentence => sentence === part + '.')) && phrases[role].some(sentence => sentence.startsWith(partial));
+  const allowed = phrases[role];
+  return allowed.join(' ').startsWith(text) || allowed.some(sentence => sentence.startsWith(text));
 }
 
 export function guidance(role: PreviewRole, live = false, wrapped = false): string {

@@ -25,9 +25,8 @@ export const CONVERSATION_PREVIEW = String.raw`
          ![assignment,turn,revision].every(function(n){return Number.isSafeInteger(n)&&n>0;}) ||
          typeof text!=="string" || text.length>480) return;
       if (text) {
-        var parts=text.split(". "),partial=parts.pop(),allowed=publicPhrases[role];
-        if(!parts.every(function(s){return allowed.includes(s+".");}) ||
-           !allowed.some(function(s){return s.startsWith(partial);})) return;
+        var allowed=publicPhrases[role];
+        if(!allowed.join(" ").startsWith(text) && !allowed.some(function(s){return s.startsWith(text);})) return;
       }
       var assigned=rec.events.findLast(function(ev){return ev.stage==="confirmed_transition" && ["assignment_start","handoff"].includes(ev.details?.transition);});
       if(!assigned || !assigned.details?.eventId?.endsWith(":assign:"+assignment+":"+role) ||
