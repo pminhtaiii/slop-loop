@@ -1,10 +1,20 @@
 import { startWorkspaceUiServer } from '../../../src/cli/workspace-ui.ts';
 import type { IntakeProvider } from '../../../src/runtime/studio-intake-provider.ts';
 import { realpathSync } from 'node:fs';
+import assert from 'node:assert/strict';
 
 export const token = 'controlled-operator';
 export const text = 'Fix subtraction. Actual eight. Expected two.';
 export const facts = { goal: 'Fix subtraction', observedBehavior: 'Actual eight', expectedBehavior: 'Expected two' };
+
+export function repairUsesVietnamese(promptLabel: string | null): boolean {
+  assert.ok(promptLabel === 'Repair goal' || promptLabel === 'Bạn muốn sửa lỗi gì?', 'The repair prompt has an accessible name');
+  const locale = promptLabel === 'Bạn muốn sửa lỗi gì?' ? 'vi' : 'base';
+  const expected = process.env.STUDIO_BROWSER_REPAIR_LABELS ?? (process.env.STUDIO_BROWSER_LABELS === 'vi' ? 'vi' : undefined);
+  if (expected) assert.equal(locale, expected);
+  return locale === 'vi';
+}
+
 export function spans(input: string): Record<string, unknown> {
   return Object.fromEntries(
     Object.entries(facts).map(([key, value]) => {

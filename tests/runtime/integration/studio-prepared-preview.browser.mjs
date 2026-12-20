@@ -7,7 +7,7 @@ import { observeCommentary, observeSpecialist } from '../../../src/runtime/repai
 import { withRepairProgress, finishRepairProgress } from '../../../src/runtime/repair-progress.ts';
 import { eligibleTurn } from '../../../src/foundation/specialist-preview.ts';
 import { createFixtureProviderRequest } from '../support/uc03/port-fixtures.ts';
-import { spans, text, token } from './studio-intake-fixture.ts';
+import { repairUsesVietnamese, spans, text, token } from './studio-intake-fixture.ts';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
 const release = Promise.withResolvers();
@@ -74,10 +74,11 @@ try {
   await page.fill('#conv-token-input', token);
   await page.press('#conv-btn-token', 'Enter');
   await page.selectOption('#python-target', { label: 'Calculator' });
-  await page
-    .getByText(/Send uses Groq/)
-    .first()
-    .waitFor();
+  const repairLocalized = repairUsesVietnamese(await page.locator('#conv-prompt-input').getAttribute('aria-label'));
+  const intakeHelp = repairLocalized
+    ? 'Mô tả mục tiêu, kết quả thực tế và kết quả mong đợi. Groq có thể trích thông tin và bắt đầu lượt sửa ngay.'
+    : 'Describe the goal, actual result and expected result. Send uses Groq for extraction and may start a repair immediately.';
+  await page.getByText(intakeHelp, { exact: true }).waitFor();
   await page.fill('#conv-prompt-input', text);
   await page.press('#conv-submit-btn', 'Enter');
   await page.getByText('Experiment admitted', { exact: true }).waitFor();
