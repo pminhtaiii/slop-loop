@@ -1,0 +1,3 @@
+# Live preview decisions
+
+On 2026-12-20 the user requested implementation on a separate development-based branch for Groq and Gemini with progressive text. They approved the two slices, real Calculator checks with Docker, controlled tests, paired tickets and draft PR workflow. This supersedes the controlled-only scope of feature 019 solely for this opt-in extension. Use the existing public phrase vocabulary and progressive validated prefixes. Live checks are limited to isolated sample data. No permission to publish credentials, automate a human decision or merge. Independent planning approval is required before implementation.
