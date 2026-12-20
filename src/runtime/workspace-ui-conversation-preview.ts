@@ -23,8 +23,11 @@ export const CONVERSATION_PREVIEW = String.raw`
       if(rec.answerStarted || obj.kind!=="specialist" || !Object.hasOwn(publicPhrases,role) || typeof runId!=="string" || !runId ||
          eventId!==runId+":preview:"+assignment+":"+turn+":"+role ||
          ![assignment,turn,revision].every(function(n){return Number.isSafeInteger(n)&&n>0;}) ||
-         typeof text!=="string" || text.length>480 || (text && (!text.endsWith(".") ||
-         !text.slice(0,-1).split(". ").every(function(s){return publicPhrases[role].includes(s+".");})))) return;
+         typeof text!=="string" || text.length>480) return;
+      if (text) {
+        var allowed=publicPhrases[role];
+        if(!allowed.join(" ").startsWith(text) && !allowed.some(function(s){return s.startsWith(text);})) return;
+      }
       var assigned=rec.events.findLast(function(ev){return ev.stage==="confirmed_transition" && ["assignment_start","handoff"].includes(ev.details?.transition);});
       if(!assigned || !assigned.details?.eventId?.endsWith(":assign:"+assignment+":"+role) ||
          (assigned.details.transition==="handoff" && assigned.details.runId!==runId) ||

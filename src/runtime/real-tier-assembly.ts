@@ -1,3 +1,4 @@
+import { previewRoute } from '../foundation/groq-stream.ts';
 import { GROQ_ENDPOINT } from '../foundation/groq.ts';
 import { GEMINI_ENDPOINT } from '../foundation/gemini.ts';
 import { dockerProfileOf } from './real-tier-docker-profile.ts';
@@ -7,7 +8,7 @@ import type { WorkspaceProvisioningCapability } from '../foundation/docker-works
 /** Effect-free real-tier construction; binding lazily installs workspace authority. */
 import { randomUUID } from 'node:crypto';
 import type { HostProduction } from '../cli/evaluate-host.ts';
-import { DEEPSEEK_REVIEW_PROMPT } from '../foundation/deepseek-review-profile.ts';
+import { DEEPSEEK_REVIEW_PROMPT, STREAM_REVIEW_PROMPT } from '../foundation/deepseek-review-profile.ts';
 import { createRuntimeReviewer, type RuntimeReviewer } from '../foundation/reviewer.ts';
 import { HostModelPortV02, type DispatchAuthorityFacts } from '../foundation/model-v02.ts';
 import { authorityFor, equal } from '../persistence/adapters/state-operations.ts';
@@ -211,12 +212,14 @@ function build(profile: RealTierProfile, dependencies: RealTierDependencies, sta
     perRunInputTokens: profile.runLimits.perRunInputTokens,
     perRunOutputTokens: profile.runLimits.perRunOutputTokens,
   });
+  const liveStreaming = (dependencies.env ?? process.env)['UC03_LIVE_PREVIEWS'] === '1' && previewRoute(profile.endpoint.href, profile.endpoint.model);
   const transport = createDeepSeekTransport({
+    liveStreaming,
     apiKey: profile.credential,
     endpoint: profile.endpoint.href,
     allowInsecureHttp: profile.endpoint.insecureHttpAcknowledged,
     pricing: profile.pricing,
-    reviewPrompt: REVIEW_PROMPT,
+    reviewPrompt: liveStreaming ? { ...REVIEW_PROMPT, ...STREAM_REVIEW_PROMPT } : REVIEW_PROMPT,
     runLimiter,
     ...(dependencies.fetch === undefined ? {} : { fetch: dependencies.fetch }),
   });

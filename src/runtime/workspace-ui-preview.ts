@@ -1,5 +1,5 @@
 import type { ServerResponse } from 'node:http';
-import { publicSnapshot, type PreviewRole } from '../foundation/specialist-preview.ts';
+import { publicPrefix, type PreviewRole } from '../foundation/specialist-preview.ts';
 
 interface Preview {
   readonly runId: string;
@@ -15,7 +15,7 @@ interface Preview {
 export function previewOf(update: Record<string, unknown>, experimentId: string, runId: string): (Preview & { role: PreviewRole }) | undefined {
   const { role, assignment, turn, revision, eventId, text } = update;
   if (role !== 'investigator' && role !== 'coder' && role !== 'reviewer') return;
-  if (typeof text !== 'string' || (text && !publicSnapshot(role, text))) return;
+  if (typeof text !== 'string' || (text && !publicPrefix(role, text))) return;
   if (typeof assignment !== 'number' || typeof turn !== 'number' || typeof revision !== 'number' || ![assignment, turn, revision].every(n => Number.isSafeInteger(n) && n > 0)) return;
   if (eventId !== runId + ':preview:' + assignment + ':' + turn + ':' + role) return;
   return { runId, experimentId, eventId, role, assignment, turn, revision, text };

@@ -1,4 +1,4 @@
-/** Controlled adapter capability, scoped to the owner's single admitted request. */
+/** Adapter capability, scoped to the owner's single admitted request. */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { ProviderRequest } from '../contracts/foundation/uc03.ts';
 
@@ -18,13 +18,21 @@ interface Turn {
 const turns = new AsyncLocalStorage<Turn>();
 
 export function withSpecialistTurn<T>(request: ProviderRequest, publish: Turn['publish'], run: (turn: Turn) => Promise<T>): Promise<T> {
-  const turn = { request, publish };
+  let closed = false;
+  const turn = {
+    request,
+    publish(text: string) {
+      if (closed) return;
+      closed = !text;
+      publish(text);
+    },
+  };
   return turns.run(turn, () => run(turn));
 }
 
 export function eligibleTurn(request: ProviderRequest, enabled: boolean, reviewer: boolean): (Turn & { role: PreviewRole }) | undefined {
   const turn = turns.getStore();
-  if (!enabled || !turn || request.modelId !== 'gemini-3.5-flash-lite') return;
+  if (!enabled || !turn) return;
   const bound = turn.request;
   if (
     bound.runId !== request.runId ||
@@ -55,13 +63,32 @@ export function publicSnapshot(role: PreviewRole, text: string): boolean {
   );
 }
 
-export function guidance(role: PreviewRole): string {
+/** Every visible character must already belong to the role's fixed public vocabulary. */
+export function publicPrefix(role: PreviewRole, text: string): boolean {
+  if (!text || text.length > 480) return false;
+  const allowed = phrases[role];
+  return allowed.join(' ').startsWith(text) || allowed.some(sentence => sentence.startsWith(text));
+}
+
+export function guidance(role: PreviewRole, live = false, wrapped = false): string {
+  if (live) {
+    const opening = '{"commentary":{"purpose":"intention","text":"' + phrases[role].join(' ') + '"},';
+    return (
+      ' Every reply, including inspect, must start with this exact JSON prefix: ' +
+      opening +
+      ' Copy the commentary text verbatim, exactly ' +
+      phrases[role].join(' ').length +
+      ' characters. Close its quote immediately after the second period. No additions, repetition, substitutions or task details in commentary. Then include ' +
+      (wrapped ? 'the "proposal" field containing the selected object' : 'all fields of the selected object directly at the root, starting with "kind"') +
+      ' and close the root object. No other fields.'
+    );
+  }
   return ' Optional exception: put "commentary" first, as {"purpose":"intention","text":"' + phrases[role].join(' ') + '"} using one or both sentences if applicable. No evidence claims.';
 }
 
 // Only an unambiguous initial path can open a preview. Decode complete escapes, including escaped periods.
 const path = /^\s*\{\s*"commentary"\s*:\s*\{\s*"purpose"\s*:\s*"(?:intention|direction_change)"\s*,\s*"text"\s*:\s*"/u;
-export function observePrefix(role: PreviewRole, publish: Turn['publish']): (content: string) => void {
+export function observePrefix(role: PreviewRole, publish: Turn['publish'], progressive = false): (content: string) => void {
   let last = '';
   let closed = false;
   let offset = 0;
@@ -84,9 +111,10 @@ export function observePrefix(role: PreviewRole, publish: Turn['publish']): (con
     while (offset < content.length) {
       const ch = content[offset];
       if (ch === '"') {
-        // Wait for full validation of all following fields. Never animate completed prose.
         closed = true;
-        return;
+        if (!progressive) return;
+        if (!publicSnapshot(role, decoded)) return retract();
+        break;
       }
       if (ch === '\\') {
         const token = content.slice(offset, offset + 6);
@@ -103,6 +131,10 @@ export function observePrefix(role: PreviewRole, publish: Turn['publish']): (con
         if (!publicSnapshot(role, decoded)) return retract();
         candidate = decoded;
       }
+    }
+    if (progressive && decoded) {
+      if (!publicPrefix(role, decoded)) return retract();
+      candidate = decoded;
     }
     if (candidate !== last) {
       last = candidate;

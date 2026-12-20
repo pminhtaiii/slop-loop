@@ -9,14 +9,15 @@ import assert from 'node:assert/strict';
 import { startWorkspaceUiServer } from '../../../src/cli/workspace-ui.ts';
 import { createDeepSeekTransport } from '../../../src/foundation/deepseek-transport.ts';
 import { STREAM_REVIEW_PROMPT } from '../../../src/foundation/deepseek-review-profile.ts';
+import { GROQ_ENDPOINT } from '../../../src/foundation/groq.ts';
 import { GEMINI_ENDPOINT } from '../../../src/foundation/gemini.ts';
 import { buildTransportPayload, executeTransport } from '../../../src/foundation/model.ts';
 import { createRuntimeReviewer, reviewerContextDigest } from '../../../src/foundation/reviewer.ts';
 import { parseCoderProposalWithCommentary } from '../../../src/uc03/agent-proposal.ts';
 import { createFixtureBugTask, createFixtureProviderRequest, createFixtureTaskState, createFixtureProviderAdmissionContextV02 } from '../support/uc03/port-fixtures.ts';
 
-function scripted(role, first, second, inspect = false) {
-  const modelId = 'gemini-3.5-flash-lite';
+function scripted(role, first, second, inspect = false, liveStreaming = false, groq = false) {
+  const modelId = groq ? 'openai/gpt-oss-120b' : 'gemini-3.5-flash-lite';
   const review = role === 'reviewer';
   const task = createFixtureBugTask();
   const diff = '--- a/src/calculator.py\n+++ b/src/calculator.py\n@@ -1 +1 @@\n-old\n+new\n';
@@ -38,9 +39,10 @@ function scripted(role, first, second, inspect = false) {
   let calls = 0,
     aborted = false;
   const transport = createDeepSeekTransport({
-    endpoint: GEMINI_ENDPOINT,
+    endpoint: groq ? GROQ_ENDPOINT : GEMINI_ENDPOINT,
     apiKey: 'controlled-test-key',
-    controlledStreaming: true,
+    controlledStreaming: !liveStreaming,
+    liveStreaming,
     reviewPrompt: { ...STREAM_REVIEW_PROMPT, maxResponseBytes: 32768, maxOutputBytes: 8192 },
     pricing: { inputRate: 1, outputRate: 1, cacheRate: 1, overheadRate: 0, denominator: 1 },
     fetch: async (_, init) => {
@@ -74,10 +76,12 @@ function scripted(role, first, second, inspect = false) {
             ? '"},"status":"accepted","findings":[]}'
             : role === 'coder'
               ? '"},"kind":"propose-patch","proposalId":"patch","approvedPlanRef":"plan1","targetPaths":["src/calculator.py"],"diff":' + JSON.stringify(diff) + '}'
-              : '"},"kind":"stop","proposalId":"p1","reasonCode":"blocked","summary":"blocked","evidenceRefs":[]}',
+              : groq
+                ? '"},"proposal":{"kind":"stop","proposalId":"p1","reasonCode":"blocked","summary":"blocked","evidenceRefs":[]}}'
+                : '"},"kind":"stop","proposalId":"p1","reasonCode":"blocked","summary":"blocked","evidenceRefs":[]}',
         'stop',
       );
-      await write(JSON.stringify({ model: modelId, choices: [], usage: { prompt_tokens: 100, completion_tokens: 40, total_tokens: 150 } }));
+      await write(JSON.stringify({ model: modelId, choices: [], usage: { prompt_tokens: 100, completion_tokens: groq ? 50 : 40, total_tokens: 150 } }));
       await write('[DONE]');
       await writer.close();
       await settled.promise;
@@ -118,7 +122,7 @@ try {
     const cancelled = scripted('coder', 'I will prepare the patch.', 'I will check the change.');
     const interrupted = scripted('investigator', 'I will inspect the failure.', 'I will trace the cause.', true);
     const turns = [
-      scripted('investigator', 'I will inspect the failure.', 'I will trace the cause.'),
+      scripted('investigator', 'I will inspect the failure.', 'I will trace the cause.', false, true, width === 390),
       scripted('coder', 'I will prepare the patch.', 'I will check the change.'),
       scripted('reviewer', 'I will review the patch.', 'I will check the requirements.'),
     ];
@@ -566,8 +570,19 @@ try {
       await interrupted.finish();
       for (const turn of turns) {
         const row = page.locator('.conv-commentary[data-provisional]');
-        await turn.send('{"commentary":{"purpose":"intention","text":"' + turn.first.slice(0, -1));
-        assert.equal(await row.count(), 0);
+        const start = '{"commentary":{"purpose":"intention","text":"';
+        if (turn.role === 'investigator') {
+          await turn.send(start + 'I will');
+          await row.getByText('I will', { exact: true }).waitFor();
+          await row.evaluate(el => (window.partial = el));
+          await turn.send(' inspect');
+          await row.getByText('I will inspect', { exact: true }).waitFor();
+          assert.ok(await row.evaluate(el => el === window.partial));
+          await turn.send(' the failure');
+        } else {
+          await turn.send(start + turn.first.slice(0, -1));
+          assert.equal(await row.count(), 0);
+        }
         await turn.send('.');
         await row.getByText(turn.first, { exact: true }).waitFor();
         assert.equal(await row.getAttribute('data-role'), turn.role);
