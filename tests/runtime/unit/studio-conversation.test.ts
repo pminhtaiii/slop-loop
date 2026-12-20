@@ -2,8 +2,54 @@
 import { test } from 'node:test';
 import { startWorkspaceUiServer } from '../../../src/cli/workspace-ui.ts';
 
+import { runInNewContext } from 'node:vm';
+import { TASK_CONVERSATION_SCRIPT } from '../../../src/runtime/studio-conversation.ts';
+
 const headers = { 'x-operator-token': 'controlled-token', 'content-type': 'application/json' };
 const inspect = { workflow: 'UC-04', taskId: 'task-a', action: 'inspect' };
+test('recent task selection fills the form without dispatching and keeps workflow histories separate', () => {
+  class Element {
+    children: Element[] = [];
+    value = '';
+    textContent = '';
+    focused = false;
+    isConnected = true;
+    parentElement?: Element;
+    onclick?: () => void;
+    readonly tag: string;
+    constructor(tag = '') { this.tag = tag; }
+    append(node: Element) { this.children.push(node); }
+    insertBefore() {}
+    replaceChildren() { this.children = []; }
+    setAttribute() {}
+    focus() { this.focused = true; }
+    reportValidity() { return true; }
+  }
+  const ids = new Map<string, Element>();
+  function element(id: string): Element {
+    const node = ids.get(id) ?? new Element();
+    ids.set(id, node);
+    return node;
+  }
+  element('version').parentElement = new Element();
+  const state = { workflow: 'review', review: { recent: [{ id: 'demo-review', version: 'v1' }] }, recovery: { recent: [{ id: 'demo-recovery', version: '' }] } };
+  let fetches = 0;
+  const view = runInNewContext(`${TASK_CONVERSATION_SCRIPT}\nbindTasks(form)`, {
+    state, form: new Element(), byId: element, document: { createElement: (tag: string) => new Element(tag) },
+    memToken: 'controlled-operator', AbortController, fetch: () => { fetches++; },
+  }) as { select(name: string): void };
+  view.select('review');
+  assert.equal(element('task-submit').textContent, 'Xem đánh giá');
+  element('task-history').children.find(node => node.tag === 'button')?.onclick?.();
+  assert.equal(element('task').value, 'demo-review');
+  assert.equal(element('version').value, 'v1');
+  assert.equal(element('task-submit').focused, true);
+  assert.equal(fetches, 0);
+  state.workflow = 'recovery';
+  view.select('recovery');
+  assert.equal(element('task-submit').textContent, 'Tra cứu tác vụ');
+  assert.deepEqual(element('task-history').children.filter(node => node.tag === 'button').map(node => node.textContent), ['demo-recovery']);
+});
 test('Studio detaches and replays completion without repeating the task operation', async t => {
   const gate = Promise.withResolvers<undefined>();
   let calls = 0;
