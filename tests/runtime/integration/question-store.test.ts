@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { lstat, mkdtemp, realpath, rm, mkdir, writeFile, readFile, unlink, link, symlink } from 'node:fs/promises';
+import { lstat, mkdtemp, realpath, rm, rmdir, mkdir, writeFile, readFile, unlink, link, symlink } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { execFile, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -96,6 +96,34 @@ test('corrupt checksum and truncated JSON never become an absent or fresh record
     assert.deepEqual(await store.compareAndSet('session-a', 0, {}), { ok: false, reasonCode: 'invalid-record' });
     await writeFile(path, original.slice(0, 16));
     await assert.rejects(store.load('session-a'), invalidRecord);
+  }));
+
+test('an intact empty catalog survives cleanup of empty directories', async () =>
+  fixture(async options => {
+    await createQuestionStore(options);
+    const catalog = join(options.root, 'catalog.json');
+    const before = await readFile(catalog);
+    for (const dirs of [['records', 'locks'], ['locks'], ['records']]) {
+      for (const dir of dirs) await rmdir(join(options.root, dir));
+      const store = await createQuestionStore(options);
+      assert.deepEqual(await store.list({ limit: 1 }), { records: [], nextCursor: null });
+      assert.deepEqual(await readFile(catalog), before);
+    }
+    const store = await createQuestionStore(options);
+    assert.equal((await store.compareAndSet('one', 0, {})).ok, true);
+    await unlink(join(options.root, 'records', 'one.json'));
+    await rmdir(join(options.root, 'records'));
+    await assert.rejects(createQuestionStore(options), QuestionStoreError);
+    await assert.rejects(lstat(join(options.root, 'records')), { code: 'ENOENT' });
+  }));
+
+test('a corrupt empty catalog cannot restore directories', async () =>
+  fixture(async options => {
+    await createQuestionStore(options);
+    await rmdir(join(options.root, 'locks'));
+    await writeFile(join(options.root, 'catalog.json'), JSON.stringify({ schemaVersion: 'question-session-catalog/1', ids: [], checksum: 'invalid' }));
+    await assert.rejects(createQuestionStore(options), invalidRecord);
+    await assert.rejects(lstat(join(options.root, 'locks')), { code: 'ENOENT' });
   }));
 
 test('missing known record and missing catalog fail closed across reopening', async () =>

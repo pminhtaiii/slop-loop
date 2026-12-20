@@ -1,5 +1,6 @@
+import { logQuestionFailure } from './workspace-ui-question-log.ts';
 import type { StudioExcerpts } from './studio-question-excerpts.ts';
-/** Conversational UC-02 HTTP & SSE adapter: admission, capacity before dispatch, completion reads, and sanitization. */
+/** UC-02 HTTP admission and sanitized activity streaming. */
 
 import { type Tracked, type AutoQuestionReservation, sessionExpired, trackerFor, questionEvictions, pendingQuestion, questionDigest } from './studio-question-sessions.ts';
 import { requestTargets } from './studio-targets.ts';
@@ -96,6 +97,7 @@ function emit(r: Runner, id: string, kind: ActivityEventInput['kind'], stage: st
 
 function failOp(r: Runner, actId: string, t: Tracked, st: number, code: string, sid: string, taskId: string | null): void {
   const exp = sessionExpired(st, code);
+  logQuestionFailure(st, code, exp, Boolean(taskId));
   if (exp) t.expired = true;
   emit(r, actId, 'failed', exp ? 'session-expired' : 'failed', exp ? 'Session expired.' : 'Upstream failed.', {
     outcomeCode: exp ? 'SESSION_EXPIRED' : codeOf(code, 'UPSTREAM_ERROR'),

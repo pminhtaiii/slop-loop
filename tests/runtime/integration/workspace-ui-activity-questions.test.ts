@@ -708,6 +708,30 @@ test('integrates end-to-end with real createQuestionHttpServer + createQuestionS
   }
 });
 
+test('failed submissions log only approved diagnostics, without the token, question or arbitrary upstream text', async t => {
+  const token = 'test-submission-token';
+  let error = 'SERVICE_ERROR';
+  const ui = await startWorkspaceUiServer({
+    standalone: true,
+    token,
+    port: 0,
+    uc02TargetUrl: 'http://127.0.0.1:1234',
+    fetch: async () => Response.json({ ok: false, error }, { status: 500 }),
+  });
+  t.after(() => ui.close());
+  const log = t.mock.method(process.stderr, 'write', () => true);
+  const headers = { 'x-operator-token': token, Origin: ui.url, 'Content-Type': 'application/json' };
+  for (const expected of ['SERVICE_ERROR', 'UPSTREAM_ERROR']) {
+    const res = await fetch(ui.url + '/api/conversations/questions', { method: 'POST', headers, body: JSON.stringify({ question: 'private question' }) });
+    const body = (await res.json()) as { result: { activityId: string } };
+    const events = await readSseFull(ui.url + '/api/activity/' + body.result.activityId, headers);
+    assert.match(events.text, /Upstream failed/u);
+    assert.equal(log.mock.calls.at(-1)?.arguments[0], `[UC-02] submission failed: status=500 code=${expected}\n`);
+    error = 'PRIVATE_SENTINEL';
+  }
+  assert.equal(log.mock.callCount(), 2);
+});
+
 test('session refresh stays bound to the active receipt through transient errors and delayed turns', async t => {
   const token = 'studio-controlled-token';
   const targetUrl = 'http://127.0.0.1:8123';
