@@ -2,28 +2,30 @@
 export const RAG_STYLE = `
 .rag-only, #rag-panel[hidden], .studio-chat .other-title { display:none }
 .rag-chat .rag-only { display:block }
-body.studio-chat { font-size:16px }
+body.studio-chat { font-size:15px }
 body.studio-chat:not([data-studio-theme="slate"]):not([data-studio-theme="obsidian"]) { --bg:#fffefc; --soft:#f5f4ef; --line:#e5e4dd; --active:#fbe5d8; --accent:#ac4119 }
 .studio-chat .conv-sidebar { position:sticky; top:0; align-self:start; height:100dvh; overflow:auto; padding:20px 16px }
 .studio-chat .conv-brand {font-size:21px; margin-bottom:12px}
 .studio-chat .conv-brand:before,.rag-name:before,.task-author:before {content:"∞" / "";color:var(--accent);font: bold 29px/1 Arial}
-#rag-new,#task-new {padding:11px; text-align:left;box-shadow:0 2px 3px #27231808}
+#rag-new,#task-new {padding:12px; text-align:left;box-shadow:0 2px 3px #27231808;border-radius:12px}
 .studio-chat .conv-nav button:before {font:18px/1 "Segoe UI Symbol";width:20px;content:"◇";text-align:center}
 .studio-chat [data-conv-wf=questions]:before {content:"☵" !important}
 .studio-chat [data-conv-wf=triage]:before {content:"◎" !important}
 .studio-chat [data-conv-wf=repair]:before {content:"⚒" !important}
 .studio-chat [data-conv-wf=recovery]:before {content:"↺" !important}
 .studio-chat [data-conv-wf=review]:before {content:"✓" !important}
+.studio-chat .conv-nav button:has(svg):before,.studio-chat .conv-brand:has(svg):before {content:none !important;display:none}
+.studio-chat .conv-nav button svg,.studio-chat .conv-brand svg {flex:0 0 auto}
 .studio-chat .conv-sidebar > .conv-brand + button + .muted {display:none}
 .rag-chat .rag-welcome {margin:auto;border:0;text-align:center;font-size:24px}
 .rag-chat .rag-welcome p {font-size:15px}
 #rag-history,#task-history {margin-bottom:auto; flex-shrink:0}
 .rag-recent,#task-history button {display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:left;width:100%;padding:10px;background:none;border:0;font-size:13px}
 .rag-recent[aria-current=true],#task-history [aria-current=true] {background:var(--active);opacity:1;font-weight:600}
-.studio-chat .conv-topbar {padding:12px 26px;min-height:64px;font-size:15px}
+.studio-chat .conv-topbar {padding:8px 24px;min-height:56px;font-size:15px}
 #rag-project,#rag-title,#rag-repo {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:32%}
 #rag-title {font-weight:500;color:var(--muted)}
-.studio-chat .conv-thread {width:min(854px,100%);padding:26px 22px;gap:18px}
+.studio-chat .conv-thread {width:min(880px,100%);padding:24px 20px;gap:16px}
 .studio-chat .conv-bubble {background:var(--bubble);padding:13px 20px;max-width:88%;border:0;border-radius:21px 21px 4px 21px;font-weight:500;white-space:pre-wrap}
 .rag-answer {border:0;padding:0 0 9px 42px;gap:10px;line-height:1.65;scroll-margin:92px 0 188px}
 .rag-name,.task-author {display:flex;align-items:center;gap:10px;font-weight:650;margin-left:-42px}
@@ -49,10 +51,10 @@ body.studio-chat:not([data-studio-theme="slate"]):not([data-studio-theme="obsidi
 .rag-tools [aria-pressed=true],.rag-tabs [aria-pressed=true] {background:var(--active);color:var(--accent)}
 .rag-location {border:0;background:none}
 .rag-location summary {padding:0;background:none;color:var(--muted);border:0;text-decoration:underline;text-underline-offset:3px}
-.studio-chat .conv-inspector {width:min(846px,100%);margin-bottom:0}
+.studio-chat .conv-inspector {width:min(880px,100%);margin-bottom:0}
 .studio-chat .conv-inspector details {border:0;background:none;font-size:13px;color:var(--muted);padding:0}
 .studio-chat .conv-composer-wrap {border:0;padding-bottom:20px}
-.studio-chat .conv-composer {width:min(830px,100%);border-radius:22px;padding:14px 18px;box-shadow:0 4px 20px #35321f0c,0 1px 4px #35321f09;background:var(--surface)}
+.studio-chat .conv-composer {width:min(880px,100%);border-radius:12px;padding:12px 16px;box-shadow:0 4px 20px #35321f0c,0 1px 4px #35321f09;background:var(--surface)}
 .rag-chat textarea {border:0;background:var(--surface);min-width:0;padding:3px;resize:vertical}
 .rag-chat .rag-meta {font-size:13px;color:var(--muted);justify-content:space-between;overflow-wrap:anywhere}
 .rag-chat #conv-submit-btn {border-radius:24px}
@@ -65,15 +67,16 @@ body.studio-chat:not([data-studio-theme="slate"]):not([data-studio-theme="obsidi
 .rag-line mark {background:none;color:#fac597}
 .rag-line i {display:inline-block;min-width:36px;color:#a2bdbd;font-style:normal;user-select:none}
 #rag-panel p {font-size:14px;color:var(--muted)}
+.rag-answer pre,[data-provisional]{max-width:100%;overflow-x:auto}
 @media(min-width:1200px){.rag-reading .conv-main {margin-right:430px}}
-@media(max-width:840px){
+@media(max-width:760px){
 body.studio-chat {display:flex;flex-direction:column}
-.studio-chat .conv-sidebar {display:grid;grid-template-columns:minmax(0,1fr) 150px;align-self:stretch;height:auto;position:static;padding:10px 12px;gap:7px}
+.studio-chat .conv-sidebar {display:grid;grid-template-columns:minmax(0,1fr) 150px;align-self:stretch;height:auto;position:static;padding:12px;gap:8px}
 .studio-chat .conv-sidebar > .conv-label,.studio-chat .conv-sidebar > .muted {display:none}
 .studio-chat .conv-nav,.studio-chat :is(#rag-history,#task-history) {grid-column:1/-1}
-.studio-chat .conv-nav {gap:3px}
-.studio-chat .conv-nav button {padding:5px 7px}
-.studio-chat :is(#rag-new,#task-new) {padding:6px 10px}
+.studio-chat .conv-nav {flex-direction:row;flex-wrap:nowrap;overflow-x:auto;gap:8px;padding-bottom:4px;-webkit-overflow-scrolling:touch}
+.studio-chat .conv-nav button {flex:0 0 auto;white-space:nowrap;padding:8px 12px}
+.studio-chat :is(#rag-new,#task-new) {padding:8px 12px}
 .studio-chat :is(#rag-history,#task-history):empty {display:none}
 .rag-chat #rag-history:not(:empty),.studio-chat:has(#task-form:not(.hidden)) #task-history:not(:empty) {display:flex;gap:6px;overflow:auto}
 .studio-chat :is(#rag-history,#task-history) .conv-label {display:none}

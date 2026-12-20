@@ -27,11 +27,11 @@ body:where(:has(#task-form:not(.hidden))) {
   .task-activity {order:2;align-self:flex-end;color:var(--muted);font-size:13px}
   .task-activity p {margin:4px 0}
   .task-details summary {width:fit-content;font-size:14px;color:var(--muted)}
-  .task-details table {width:100%;table-layout:fixed;border:1px solid var(--line);border-spacing:0;border-radius:10px;overflow:hidden;text-align:left;margin-top:9px;font-size:14px}
-  .task-details :is(th,td) {padding:9px 14px;vertical-align:top}
+  .task-details table {width:100%;table-layout:fixed;border:1px solid var(--line);border-spacing:0;border-radius:12px;overflow:hidden;text-align:left;margin-top:8px;font-size:14px}
+  .task-details :is(th,td) {padding:8px 12px;vertical-align:top;overflow-wrap:anywhere}
   .task-details th {width:26%;background:var(--soft);color:var(--muted);font-weight:600}
   .task-details tr+tr > * {border-top:1px solid var(--line)}
-  @media(max-width:840px){
+  @media(max-width:760px){
     .conv-main {height:auto;min-height:480px;flex:1 0 480px}
     .conv-composer-wrap {position:static}
     .conv-thread article:not(.task-intro) {padding-left:0}
