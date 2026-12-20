@@ -1714,6 +1714,14 @@ test('authorized previews bypass replay and cursor even with a stalled subscribe
       registry.emit(aid, { kind: 'completed', stage: 'done', summary: 'Terminal' });
       const frames = (await wire).split('\n\n').filter(Boolean);
       const ephemeral = frames.filter(frame => frame.startsWith('event: preview'));
+      const bindings = frames.filter(frame => frame.startsWith('event: repair-run'));
+      assert.equal(bindings.length, previews ? 1 : 0);
+      if (previews) {
+        assert.ok(bindings[0] && ephemeral[0]);
+        assert.ok(frames.indexOf(bindings[0]) < frames.indexOf(ephemeral[0]));
+        assert.match(bindings[0], /"runId":"run"/u);
+        assert.doesNotMatch(bindings[0], /^id:|"text":/mu);
+      }
       assert.equal(ephemeral.length, previews ? 320 : 0);
       for (const frame of ephemeral) {
         assert.doesNotMatch(frame, /^id:|private/mu);

@@ -172,11 +172,11 @@ export const CONVERSATION_STREAM = String.raw`
         var decoder = new TextDecoder("utf-8");
         var buffer = "";
         var curId = null;
-        var curData = [],preview=false;
+        var curData = [],ephemeralType=null, boundRun=null;
 
         function flushBlock() {
-          var ephemeral=preview;
-          preview=false;
+          var ephemeral=ephemeralType;
+          ephemeralType=null;
           if (!curData.length) { curId = null; return "ok"; }
           var rawText = curData.join("\n");
           var frameId = curId;
@@ -185,7 +185,12 @@ export const CONVERSATION_STREAM = String.raw`
           var obj = null;
           try { obj = JSON.parse(rawText); } catch (_) { return "malformed"; }
           if (ephemeral) {
-            if(frameId===null)receivePreview(rec,obj,activityId,nonce);
+            if(frameId!==null || !obj) return "ok";
+            if(ephemeral==="repair-run") {
+              if(!boundRun && obj.activityId===activityId && obj.nonce===nonce && obj.cursor===rec.lastSeq &&
+                 obj.experimentId===rec.experimentId && typeof obj.runId==="string" && obj.runId &&
+                 (!rec.previewRun || rec.previewRun===obj.runId)) boundRun=obj.runId;
+            } else if(boundRun && obj.runId===boundRun) receivePreview(rec,obj,activityId,nonce);
             return "ok";
           }
           var valid = validateEventPayload(obj, activityId);
@@ -258,7 +263,7 @@ export const CONVERSATION_STREAM = String.raw`
                 scheduleReconnect();
                 return;
               }
-            } else if (line==="event: preview") {preview=true;
+            } else if (line==="event: preview" || line==="event: repair-run") {ephemeralType=line.slice(7);
             } else if (line.indexOf("id:") === 0) {
               curId = line.slice(3).trim();
             } else if (line.indexOf("data:") === 0) {

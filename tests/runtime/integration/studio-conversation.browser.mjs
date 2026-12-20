@@ -335,6 +335,11 @@ try {
                     if (frame.includes('"operation":"apply-patch"')) frame = frame.replace('"phase":"end"', '"phase":"unknown"');
                     pending = pending.slice(end + 2);
                     if (frame.startsWith('event: preview')) {
+                      if (!window.previews) {
+                        const first = JSON.parse(frame.split('data: ')[1]);
+                        const foreign = { ...first, runId: 'foreign', eventId: first.eventId.replace(first.runId, 'foreign'), text: 'I will trace the cause.' };
+                        out.enqueue('event: preview\ndata: ' + JSON.stringify(foreign) + '\n\n');
+                      }
                       (window.previews ??= []).push(frame);
                     }
                     out.enqueue(frame.slice(0, 6));
@@ -415,6 +420,7 @@ try {
       const draft = page.locator('.conv-commentary[data-provisional]');
       await interrupted.send('{"commentary":{"purpose":"intention","text":"I will inspect the failure. I will tra');
       await draft.waitFor();
+      assert.equal(await draft.locator('p').innerText(), 'I will inspect the failure.');
       for (let i = 0; i < 2; i++) {
         const connections = await page.evaluate(() => window.connections);
         await page.evaluate(() => window.disconnect());

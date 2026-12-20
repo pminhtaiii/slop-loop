@@ -23,6 +23,7 @@ export function previewOf(update: Record<string, unknown>, experimentId: string,
 
 interface Reader {
   readonly res: ServerResponse;
+  runSent?: boolean;
   readonly nonce?: string | undefined;
   pending?: string | undefined;
   readonly blocked?: string | undefined;
@@ -65,7 +66,14 @@ export function deliverPreview(entry: Channel | undefined, value: Preview): void
       queueMicrotask(() => {
         const latest = sub.pending;
         sub.pending = undefined;
-        if (latest && entry.subscribers.has(sub) && !res.destroyed && !res.writableEnded && !res.writableNeedDrain) res.write(latest);
+        if (!latest || !entry.subscribers.has(sub) || res.destroyed || res.writableEnded || res.writableNeedDrain) return;
+        // The projector checked the host assignment. Bind this connection before any draft.
+        if (!sub.runSent) {
+          const binding = { activityId: entry.activityId, experimentId: value.experimentId, runId: value.runId, nonce, cursor: entry.events.length };
+          sub.runSent = true;
+          if (!res.write('event: repair-run\ndata: ' + JSON.stringify(binding) + '\n\n')) return;
+        }
+        res.write(latest);
       });
   }
 }
