@@ -1,6 +1,17 @@
 /** UC-04-owned, question-specific records. Schema and accounting semantics remain with the host. */
 import { createHash } from 'node:crypto';
-import { bootstrapStoreRoot, readBounded, renameFile, safeComponents, syncDirectory, QuestionStoreError, fail, type QuestionStoreReason } from './question-store-files.ts';
+import {
+  bootstrapStoreRoot,
+  inspectStorePath,
+  restoreEmptyLayout,
+  readBounded,
+  renameFile,
+  safeComponents,
+  syncDirectory,
+  QuestionStoreError,
+  fail,
+  type QuestionStoreReason,
+} from './question-store-files.ts';
 import { lstat, opendir, realpath, unlink } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { atomicWrite } from '../store.ts';
@@ -113,10 +124,7 @@ async function initialize(options: QuestionStoreOptions): Promise<QuestionStore>
   const recordsDir = join(root, 'records');
   const locksDir = join(root, 'locks');
   const catalogPath = join(root, 'catalog.json');
-  const existed = await lstat(root).catch((error: unknown) => {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
-    throw error;
-  });
+  const existed = await inspectStorePath(root);
   if (!existed) {
     const initial = { schemaVersion: 'question-session-catalog/1', ids: [] };
     const content = JSON.stringify({ ...initial, checksum: checksum(initial) });
@@ -270,6 +278,7 @@ async function initialize(options: QuestionStoreOptions): Promise<QuestionStore>
     if (!ids.includes(id)) return fail();
     return parseEnvelope(text, id, maxRecordBytes, validatePayload);
   }
+  if (existed) await restoreEmptyLayout(root, async () => (await readCatalog()).ids.length === 0);
   await guard();
   await locked(() => readCatalog());
   const store: QuestionStore = {

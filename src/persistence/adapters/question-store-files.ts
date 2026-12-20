@@ -1,6 +1,6 @@
-import { constants } from 'node:fs';
+import { constants, type Stats } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { lstat, mkdir, open, realpath, rename, rm } from 'node:fs/promises';
+import { lstat, mkdir, open, opendir, realpath, rename, rm } from 'node:fs/promises';
 import { dirname, join, parse, resolve, sep } from 'node:path';
 import { atomicWrite } from '../store.ts';
 export type QuestionStoreReason = 'conflict' | 'quota-exhausted' | 'store-unavailable' | 'invalid-record';
@@ -132,5 +132,34 @@ export async function bootstrapStoreRoot(root: string, catalogContent: string): 
     }
   } finally {
     if (cleanupStaging) await rm(staging, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+export const inspectStorePath = (path: string): Promise<Stats | null> =>
+  lstat(path).catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  });
+
+export async function restoreEmptyLayout(root: string, emptyCatalog: () => Promise<boolean>): Promise<void> {
+  const recordsDir = join(root, 'records'),
+    locksDir = join(root, 'locks'),
+    catalogPath = join(root, 'catalog.json');
+  // Temporary-directory cleanup can prune empty directories but leave the catalog.
+  // Only rebuild an unused layout. Never recreate a missing session or discard a staged write.
+  if (!(await inspectStorePath(recordsDir)) || !(await inspectStorePath(locksDir))) {
+    if (!(await inspectStorePath(catalogPath)) || !(await emptyCatalog())) return fail('store-unavailable');
+    for await (const entry of await opendir(root)) {
+      if (entry.name === 'catalog.json') continue;
+      if (!entry.isDirectory() || !['records', 'locks'].includes(entry.name)) return fail('store-unavailable');
+      const path = join(root, entry.name);
+      await safeComponents(path);
+      for await (const _entry of await opendir(path)) return fail('store-unavailable');
+    }
+    for (const path of [recordsDir, locksDir]) {
+      await safeComponents(root);
+      if (!(await inspectStorePath(path))) await mkdir(path);
+    }
+    await syncDirectory(root);
   }
 }

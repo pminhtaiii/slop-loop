@@ -1,3 +1,4 @@
+import { logQuestionInitializationFailure } from './workspace-ui-question-log.ts';
 import type { StudioExcerpts } from './studio-question-excerpts.ts';
 /**
  * Live UC-02 (Ask Codebase) HTTP upstream for `workspace-ui --live`.
@@ -317,6 +318,7 @@ export async function createLiveUc02Upstream(options: {
           initialized = bundle;
           return bundle;
         } catch (error) {
+          logQuestionInitializationFailure(error);
           await service?.drain().catch(() => undefined);
           await service?.close().catch(() => undefined);
           await baseHost?.close().catch(() => undefined);
