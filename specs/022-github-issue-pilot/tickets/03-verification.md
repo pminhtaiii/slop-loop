@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** in-progress
 
 See story 3 and the implementation and testing decisions in ../spec.md. Apply ../contracts/decisions.md.
 
