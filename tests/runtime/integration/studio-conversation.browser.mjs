@@ -384,7 +384,7 @@ try {
     });
     const page = await browser.newPage({ viewport: { width, height: 800 } });
     let repairLocalized, tasksLocalized;
-    let localized = locale === 'vi-fixture' || locale === 'vi';
+    let localized = locale === 'vi';
     const shellName = element => shellNames[element][Number(localized)];
     const taskText = label => (tasksLocalized ? (taskLabels.get(label) ?? label) : label);
     page.setDefaultTimeout(6000);
@@ -397,9 +397,6 @@ try {
       return page.locator(`#conv-wf-nav button[data-conv-wf="${nav[0]}"]`);
     };
     const field = (id, element) => page.locator(id).and(page.getByLabel(shellName(element), { exact: true }));
-    const tokenInput = field('#conv-token-input', 'token');
-    const taskInput = field('#task', 'task');
-    const versionInput = field('#version', 'version');
     const assertFits = async () => {
       assert.deepEqual(
         await page.evaluate(() => {
@@ -490,11 +487,15 @@ try {
         };
       });
       await page.goto(new URL('/', server.url).href);
-      if (locale === 'auto') {
+      if (locale === 'auto' || locale === 'vi-fixture') {
         const currentLabel = await button('Ask codebase').getAttribute('aria-label');
         assert.ok(navigationLabels.questions.includes(currentLabel), 'The question workflow has an accessible name');
+        if (locale === 'vi-fixture') assert.equal(currentLabel, navigationLabels.questions[1]);
         localized = currentLabel === navigationLabels.questions[1];
       }
+      const tokenInput = field('#conv-token-input', 'token');
+      const taskInput = field('#task', 'task');
+      const versionInput = field('#version', 'version');
       await visible('Controlled data');
       assert.equal(await versionInput.count(), 1);
       assert.equal(await versionInput.isVisible(), false);
