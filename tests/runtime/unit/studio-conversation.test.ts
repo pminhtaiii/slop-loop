@@ -2,8 +2,105 @@
 import { test } from 'node:test';
 import { startWorkspaceUiServer } from '../../../src/cli/workspace-ui.ts';
 
+import { runInNewContext } from 'node:vm';
+import { TASK_CONVERSATION_SCRIPT } from '../../../src/runtime/studio-conversation.ts';
+
 const headers = { 'x-operator-token': 'controlled-token', 'content-type': 'application/json' };
 const inspect = { workflow: 'UC-04', taskId: 'task-a', action: 'inspect' };
+test('recovery renders checkpoint, task references, budget and compaction using owner values', () => {
+  const { recoverySummaryText, recoveryDetailText } = runInNewContext(`${TASK_CONVERSATION_SCRIPT}\n({ recoverySummaryText, recoveryDetailText })`, {}) as {
+    recoverySummaryText: (summary: string) => string;
+    recoveryDetailText: (detail: string) => readonly [string, string];
+  };
+  assert.equal(recoverySummaryText('Checkpoint only. Last state was waiting_approval.'), 'Chỉ có checkpoint. Trạng thái gần nhất: đang chờ phê duyệt.');
+  assert.equal(recoverySummaryText('Task is pending.'), 'Tác vụ đang chờ xử lý.');
+  assert.deepEqual(Array.from(recoveryDetailText('Task task-49 · Run run_007')), ['Tác vụ', 'task-49 · Lượt chạy run_007']);
+  assert.deepEqual(Array.from(recoveryDetailText('run tokens used 93 of 100')), ['Ngân sách', 'Lượt chạy · token đã dùng 93 / 100']);
+  assert.deepEqual(Array.from(recoveryDetailText('task cost used 0.4 of 2.5')), ['Ngân sách', 'Tác vụ · chi phí đã dùng 0.4 / 2.5']);
+  assert.deepEqual(Array.from(recoveryDetailText('2 of 7 steps done · 3 open risks · 0 constraints')), ['Rút gọn ngữ cảnh', '2 / 7 bước đã xong · 3 rủi ro còn mở · 0 ràng buộc']);
+  assert.deepEqual(Array.from(recoveryDetailText('Report used upstream figures')), ['Chi tiết', 'Report used upstream figures']);
+});
+
+test('recent task selection fills the form without dispatching and keeps workflow histories separate', () => {
+  class Element {
+    children: Element[] = [];
+    readonly attributes = new Map<string, string>();
+    value = '';
+    textContent = '';
+    focused = false;
+    isConnected = true;
+    parentElement?: Element;
+    onclick?: () => void;
+    readonly tag: string;
+    constructor(tag = '') {
+      this.tag = tag;
+    }
+    append(node: Element) {
+      this.children.push(node);
+    }
+    insertBefore(node: Element, reference: Element) {
+      this.children = this.children.filter(child => child !== node);
+      const position = this.children.indexOf(reference);
+      this.children.splice(position === -1 ? this.children.length : position, 0, node);
+    }
+    replaceChildren() {
+      this.children = [];
+    }
+    setAttribute(name: string, value: string) {
+      this.attributes.set(name, value);
+    }
+    focus() {
+      this.focused = true;
+    }
+    reportValidity() {
+      return true;
+    }
+  }
+  const ids = new Map<string, Element>();
+  function element(id: string): Element {
+    const node = ids.get(id) ?? new Element();
+    ids.set(id, node);
+    return node;
+  }
+  element('version').parentElement = new Element();
+  const state = { workflow: 'review', review: { recent: [{ id: 'demo-review', version: 'v1' }] }, recovery: { recent: [{ id: 'demo-recovery', version: '' }] } };
+  let fetches = 0;
+  const view = runInNewContext(`${TASK_CONVERSATION_SCRIPT}\nbindTasks(form)`, {
+    state,
+    form: new Element(),
+    byId: element,
+    document: { createElement: (tag: string) => new Element(tag) },
+    memToken: 'controlled-operator',
+    AbortController,
+    fetch: () => {
+      fetches++;
+    },
+  }) as { select(name: string): void };
+  view.select('review');
+  assert.equal(element('task-submit').textContent, 'Xem đánh giá');
+  element('task-history')
+    .children.find(node => node.tag === 'button')
+    ?.onclick?.();
+  assert.equal(element('task').value, 'demo-review');
+  assert.equal(element('version').value, 'v1');
+  assert.equal(element('task-submit').focused, true);
+  assert.equal(
+    element('task-history')
+      .children.find(node => node.tag === 'button')
+      ?.attributes.get('aria-current'),
+    'true',
+  );
+  assert.equal(fetches, 0);
+  state.workflow = 'recovery';
+  view.select('recovery');
+  assert.equal(element('task-submit').textContent, 'Tra cứu tác vụ');
+  assert.deepEqual(
+    element('task-history')
+      .children.filter(node => node.tag === 'button')
+      .map(node => node.textContent),
+    ['demo-recovery'],
+  );
+});
 test('Studio detaches and replays completion without repeating the task operation', async t => {
   const gate = Promise.withResolvers<undefined>();
   let calls = 0;
