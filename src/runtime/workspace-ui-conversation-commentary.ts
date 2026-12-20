@@ -24,7 +24,8 @@ export const CONVERSATION_COMMENTARY = String.raw`
     var speaker = ALLOWED_SPEAKER_ROLES[roleKey];
     var isConfirmed = ev.stage === "confirmed_transition" && d.confirmedOutcome === true && (roleKey === "runtime" || roleKey === "assistant");
     var card = ev.card || h("div", isConfirmed ? "conv-confirmed" : "conv-commentary");
-    if (!isConfirmed) {
+    if (!isConfirmed || ev.card) {
+      if(isConfirmed) card.className="conv-confirmed";
       ev.card=card;
       card.replaceChildren();
       card.removeAttribute("data-provisional");

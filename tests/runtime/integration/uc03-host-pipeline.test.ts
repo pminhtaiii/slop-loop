@@ -1656,7 +1656,7 @@ test('the authenticated console sends a complete finding alongside tool activity
 });
 
 import { createWorkspaceActivityRegistry } from '../../../src/runtime/workspace-ui-activity.ts';
-import { progressProjector } from '../../../src/runtime/workspace-ui-repair-projection.ts';
+import { emitRepairOutcomeNotice, progressProjector } from '../../../src/runtime/workspace-ui-repair-projection.ts';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 
@@ -1742,4 +1742,83 @@ test('authorized previews bypass replay and cursor even with a stalled subscribe
     }
   }
   assert.equal(await run(true), await run(false));
+});
+
+test('confirmed Assistant clauses are ephemeral and leave the deterministic terminal record intact', async () => {
+  async function run(mode: 'whole' | 'stream' | 'cancel' | 'timeout' | 'unverified') {
+    const first = 'The repair is complete.';
+    const second = 'Verification succeeded.';
+    const cancel = new AbortController();
+    let late: ((text: string) => void) | undefined;
+    const registry = createWorkspaceActivityRegistry({
+      now: () => 123,
+      ids: () => 'answer',
+      ...(mode === 'whole'
+        ? {}
+        : {
+            controlledAnswer: {
+              timeoutMs: mode === 'timeout' ? 50 : 5000,
+              signal: cancel.signal,
+              async produce(write: (text: string) => void) {
+                late = write;
+                write('Private credential.');
+                write('Approval granted.');
+                write(first);
+                await new Promise(resolve => setImmediate(resolve));
+                if (mode === 'cancel') cancel.abort();
+                if (mode === 'timeout') await Promise.withResolvers<never>().promise;
+                write(second);
+                await new Promise(resolve => setImmediate(resolve));
+              },
+            },
+          }),
+    });
+    const slot = registry.allocate({ workflow: 'repair', ownerScope: 'owner', bindingKey: 'binding' });
+    assert.ok(slot.ok);
+    const id = slot.activityId;
+    const server = createServer((req, res) => registry.stream(req, res, id, 'owner'));
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const addr = server.address();
+    assert.ok(addr && typeof addr === 'object');
+    const read = async () => (await fetch('http://127.0.0.1:' + addr.port, { headers: { 'x-studio-preview': 'reader1' } })).text();
+    try {
+      const response = await fetch('http://127.0.0.1:' + addr.port, { headers: { 'x-studio-preview': 'reader1' } });
+      const wire = response.text();
+      const project = progressProjector(registry, 'controlled', new Set());
+      const send = (role: string, text: string, turn: number) =>
+        project(id, 'exp', undefined, undefined, { preview: true, role, runId: 'run', assignment: 1, turn, revision: 1, eventId: 'run:preview:1:' + turn + ':' + role, text }, false);
+      project(id, 'exp', undefined, undefined, { role: 'runtime', confirmedOutcome: true, transition: 'assignment_start', runId: 'run', eventId: 'run:assign:1:investigator' }, false);
+      send('assistant', first, 1);
+      send('investigator', 'I will inspect the failure.', 1);
+      await new Promise(resolve => setImmediate(resolve));
+      if (registry.completedAnswer) {
+        await registry.completedAnswer(id, 'exp', 'foreign', true);
+        assert.equal(late, undefined);
+        await registry.completedAnswer(id, 'exp', 'run', mode !== 'unverified');
+      }
+      late?.(second);
+      if (mode !== 'whole') send('investigator', 'I will trace the cause.', 999);
+      await new Promise(resolve => setImmediate(resolve));
+      emitRepairOutcomeNotice(registry, id, 'exp', 'completed');
+      registry.emit(id, { kind: 'completed', stage: 'deliver', summary: 'Completed.' });
+      const frames = (await wire).split('\n\n').filter(Boolean);
+      const drafts = frames.filter(frame => frame.startsWith('event: preview')).map(frame => JSON.parse(frame.slice(frame.indexOf('data: ') + 6)));
+      assert.deepEqual(
+        drafts.map(d => [d.kind, d.text]),
+        [['specialist', 'I will inspect the failure.'], ...(mode === 'whole' ? [] : [['answer', first]]), ...(mode === 'stream' ? [['answer', first + ' ' + second]] : [])],
+      );
+      const replay = await read();
+      assert.equal(replay, frames.filter(frame => frame.startsWith('id:')).join('\n\n') + '\n\n');
+      assert.equal(replay.match(/Confirmed outcome: completed\./gu)?.length, 1);
+      assert.doesNotMatch(replay, /The repair is complete|Verification succeeded|preview/u);
+      return replay;
+    } finally {
+      registry.closeAll();
+      server.closeAllConnections();
+      server.close();
+    }
+  }
+  const baseline = await run('whole');
+  for (const mode of ['stream', 'cancel', 'timeout', 'unverified'] as const) assert.equal(await run(mode), baseline);
 });

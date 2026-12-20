@@ -1,4 +1,5 @@
 /** Run with Playwright and Google Chrome available to Node. Uses only loopback controlled owners. */
+import { createWorkspaceActivityRegistry } from '../../../src/runtime/workspace-ui-activity.ts';
 import { finishRepairProgress, observeRepair, withRepairProgress } from '../../../src/runtime/repair-progress.ts';
 import { observeInvocation } from '../../../src/runtime/repair-tools.ts';
 import { observeCommentary, observeSpecialist } from '../../../src/runtime/repair-commentary.ts';
@@ -53,6 +54,9 @@ function scripted(role, first, second, inspect = false) {
   const settled = Promise.withResolvers();
   return {
     role,
+    get calls() {
+      return calls;
+    },
     first,
     second,
     send,
@@ -95,6 +99,7 @@ function scripted(role, first, second, inspect = false) {
           return;
         }
         assert.ok(response.proposal, JSON.stringify(response));
+        assert.equal(response.observedUsage.billableTokens, 150);
         const parsed = parseCoderProposalWithCommentary(response.proposal.content);
         assert.ok(parsed.result.ok, JSON.stringify(parsed.result));
         tracker.onProposal({ role, proposalKind: parsed.result.value.kind, commentary: parsed.commentary });
@@ -132,9 +137,32 @@ try {
       recoveryCalls = [];
     let issue,
       reads = 0;
+    let answer;
+    const firstClause = 'The repair is complete.';
+    const secondClause = 'Verification succeeded.';
     const owner = createServer(async (req, res) => {
       const reply = result => res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: true, result }));
       if (req.url === '/api/catalog') return reply({ repositoryIds: ['calc'], checkSetIds: ['unit'] });
+      if (answer && req.url === '/api/experiments/' + answer.id) return reply(answer.result);
+      if (answer && req.url === '/api/experiments' && req.method === 'POST') {
+        const fixture = answer;
+        fixture.calls++;
+        await withRepairProgress(req, res, async admit => {
+          admit(fixture.id);
+          await observeCommentary(
+            'run1',
+            () => {},
+            async tracker => {
+              tracker.assign('investigator', 'assignment_start');
+              await fixture.turn.run(tracker);
+              await fixture.confirm.promise;
+            },
+          );
+        });
+        fixture.confirmed = true;
+        finishRepairProgress(res, 200, { ok: true, result: fixture.result });
+        return;
+      }
       if (req.url === '/api/experiments' || req.url === '/api/experiments/repair1') {
         if (req.method === 'POST') {
           const commentary = [];
@@ -239,10 +267,33 @@ try {
       send();
     });
     await new Promise(resolve => owner.listen(0, '127.0.0.1', resolve));
+    const targetUrl = 'http://127.0.0.1:' + owner.address().port;
+    const baseline = await startWorkspaceUiServer({ port: 0, standalone: true, targetUrl, token });
     const server = await startWorkspaceUiServer({
       port: 0,
       standalone: true,
-      targetUrl: 'http://127.0.0.1:' + owner.address().port,
+      activityRegistry: createWorkspaceActivityRegistry({
+        controlledAnswer: {
+          get signal() {
+            return answer?.cancel.signal;
+          },
+          get timeoutMs() {
+            return answer?.mode === 'timeout' ? 2000 : 15000;
+          },
+          async produce(write) {
+            const fixture = answer;
+            fixture.produced++;
+            fixture.early = !fixture.confirmed;
+            write('private diagnostic');
+            write('Approval granted.');
+            write(firstClause);
+            await fixture.more.promise;
+            write(secondClause);
+            await fixture.end.promise;
+          },
+        },
+      }),
+      targetUrl,
       token,
       studio: {
         recovery: async ({ taskId, action, version }) => {
@@ -397,13 +448,95 @@ try {
           }),
         );
       const questionLayout = await shellLayout();
-      await button('Fix bug').click();
-      await page.fill('#conv-repair-repo', 'calc');
-      await page.fill('#conv-repair-checkset', 'unit');
-      await page.fill('#conv-repair-observed', 'ZeroDivisionError');
-      await page.fill('#conv-repair-expected', 'Reject zero');
-      await page.fill('#conv-prompt-input', 'Fix division');
-      await page.click('#conv-submit-btn');
+      async function startRepair() {
+        await button('Fix bug').click();
+        await page.fill('#conv-repair-repo', 'calc');
+        await page.fill('#conv-repair-checkset', 'unit');
+        await page.fill('#conv-repair-observed', 'ZeroDivisionError');
+        await page.fill('#conv-repair-expected', 'Reject zero');
+        await page.fill('#conv-prompt-input', 'Fix division');
+        await page.click('#conv-submit-btn');
+      }
+      async function connect(url) {
+        await page.goto(new URL('/', url).href);
+        await access.click();
+        await page.getByLabel('Operator token').fill(token);
+        await button('Apply token').click();
+        await access.click();
+      }
+      let baselineControls;
+      await connect(baseline.url);
+      for (const mode of ['whole', 'settle', 'disconnect', 'cancel', 'timeout']) {
+        const id = 'answer-' + mode;
+        answer = {
+          id,
+          mode,
+          cancel: new AbortController(),
+          calls: 0,
+          produced: 0,
+          turn: scripted('investigator', 'I will inspect the failure.', 'I will trace the cause.', true),
+          result: { id, version: 1, runId: 'run1', status: 'completed', milestones: [{ kind: 'verification_completed', outcome: 'success' }] },
+          confirm: Promise.withResolvers(),
+          more: Promise.withResolvers(),
+          end: Promise.withResolvers(),
+        };
+        await startRepair();
+        await page.locator('.conv-confirmed[data-transition="assignment_start"]').waitFor();
+        const row = page.locator('[data-provisional]');
+        await answer.turn.send('{"commentary":{"purpose":"intention","text":"I will inspect the failure.');
+        await row.getByText(answer.turn.first).waitFor();
+        await answer.turn.finish();
+        await row.waitFor({ state: 'detached' });
+        assert.equal(answer.produced, 0);
+        const controls = () => page.getByRole('button', { name: /Approve Action|Reject|Resume task/ }).evaluateAll(buttons => buttons.map(button => [button.textContent, button.disabled]));
+        const before = await controls();
+        answer.confirm.resolve();
+        if (mode !== 'whole') {
+          await row.getByText(firstClause, { exact: true }).waitFor();
+          assert.equal(answer.early, false);
+          assert.equal(await row.getAttribute('data-role'), 'assistant');
+          assert.equal(await row.getAttribute('aria-live'), 'off');
+          await row.evaluate(el => (window.answerCard = el));
+          await page.evaluate(() => {
+            const data = JSON.parse(window.previews[0].split('data: ')[1]);
+            data.cursor = JSON.parse(window.previews.at(-1).split('data: ')[1]).cursor;
+            data.revision = 999;
+            window.inject('event: preview\ndata: ' + JSON.stringify(data) + '\n\n');
+          });
+          await assertFits();
+          assert.deepEqual(await controls(), before);
+          assert.equal(await row.locator('p').innerText(), firstClause);
+          if (mode === 'disconnect') {
+            const count = await page.evaluate(() => window.connections);
+            await page.evaluate(() => window.disconnect());
+            await row.waitFor({ state: 'detached' });
+            await page.waitForFunction(n => window.connections > n, count);
+          }
+          if (mode === 'cancel') answer.cancel.abort();
+          if (mode === 'cancel' || mode === 'timeout') await visible('Confirmed outcome: completed.');
+          answer.more.resolve();
+          if (mode === 'settle') {
+            await row.getByText(firstClause + ' ' + secondClause, { exact: true }).waitFor();
+            assert.equal(await page.locator('[data-announcement]').filter({ hasText: firstClause }).count(), 0);
+          }
+          answer.end.resolve();
+        }
+        await visible('Confirmed outcome: completed.');
+        assert.equal(await page.locator('.conv-confirmed[data-role=assistant][data-transition=terminal]').count(), 1);
+        assert.equal(await row.count(), 0);
+        if (mode !== 'whole') assert.equal(await page.evaluate(() => window.answerCard.isConnected), mode !== 'disconnect');
+        if (mode === 'settle') assert.equal(await page.locator('[aria-live=polite] [data-announcement]').filter({ hasText: 'Confirmed outcome: completed.' }).count(), 1);
+        const previews = await page.evaluate(() => window.previews);
+        assert.equal(previews.filter(frame => frame.includes('"kind":"answer"')).length, mode === 'whole' ? 0 : mode === 'settle' ? 2 : 1);
+        assert.doesNotMatch(previews.join(''), /private diagnostic|Approval granted/);
+        assert.deepEqual([answer.calls, answer.turn.calls, answer.produced], [1, 1, mode === 'whole' ? 0 : 1]);
+        await visible('No pending approval.');
+        if (mode === 'whole') baselineControls = await controls();
+        else assert.deepEqual(await controls(), baselineControls);
+        answer = undefined;
+        await connect(server.url);
+      }
+      await startRepair();
       const objective = page.locator('.conv-confirmed[data-transition="assignment_start"]');
       await objective.waitFor();
       assert.match(await objective.innerText(), /Investigate the reported bug/);
@@ -528,6 +661,8 @@ try {
       finishPlan.resolve();
       await visible('Paused for human approval before continuing.');
       assert.equal(await messages.count(), 14);
+      assert.equal(await messages.filter({ hasText: 'Paused for human approval before continuing.' }).count(), 1);
+      assert.ok(await page.evaluate(() => window.previews.every(frame => !frame.includes('"kind":"answer"'))));
       assert.equal(await page.locator('.conv-commentary .conv-tag:text-is("Update")').count(), 1);
       assert.doesNotMatch((await clock.allTextContents()).join(''), /\d+s since/);
       await button('Triage issue').press('Enter');
@@ -715,6 +850,7 @@ try {
       gate.resolve();
       late.resolve();
       await page.close();
+      await baseline.close();
       await server.close();
       await new Promise(resolve => owner.close(resolve));
     }
