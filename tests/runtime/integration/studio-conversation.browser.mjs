@@ -15,7 +15,7 @@ import { createRuntimeReviewer, reviewerContextDigest } from '../../../src/found
 import { parseCoderProposalWithCommentary } from '../../../src/uc03/agent-proposal.ts';
 import { createFixtureBugTask, createFixtureProviderRequest, createFixtureTaskState, createFixtureProviderAdmissionContextV02 } from '../support/uc03/port-fixtures.ts';
 
-function scripted(role, first, second, inspect = false) {
+function scripted(role, first, second, inspect = false, liveStreaming = false) {
   const modelId = 'gemini-3.5-flash-lite';
   const review = role === 'reviewer';
   const task = createFixtureBugTask();
@@ -40,7 +40,8 @@ function scripted(role, first, second, inspect = false) {
   const transport = createDeepSeekTransport({
     endpoint: GEMINI_ENDPOINT,
     apiKey: 'controlled-test-key',
-    controlledStreaming: true,
+    controlledStreaming: !liveStreaming,
+    liveStreaming,
     reviewPrompt: { ...STREAM_REVIEW_PROMPT, maxResponseBytes: 32768, maxOutputBytes: 8192 },
     pricing: { inputRate: 1, outputRate: 1, cacheRate: 1, overheadRate: 0, denominator: 1 },
     fetch: async (_, init) => {
@@ -118,7 +119,7 @@ try {
     const cancelled = scripted('coder', 'I will prepare the patch.', 'I will check the change.');
     const interrupted = scripted('investigator', 'I will inspect the failure.', 'I will trace the cause.', true);
     const turns = [
-      scripted('investigator', 'I will inspect the failure.', 'I will trace the cause.'),
+      scripted('investigator', 'I will inspect the failure.', 'I will trace the cause.', false, true),
       scripted('coder', 'I will prepare the patch.', 'I will check the change.'),
       scripted('reviewer', 'I will review the patch.', 'I will check the requirements.'),
     ];
@@ -566,8 +567,19 @@ try {
       await interrupted.finish();
       for (const turn of turns) {
         const row = page.locator('.conv-commentary[data-provisional]');
-        await turn.send('{"commentary":{"purpose":"intention","text":"' + turn.first.slice(0, -1));
-        assert.equal(await row.count(), 0);
+        const start = '{"commentary":{"purpose":"intention","text":"';
+        if (turn.role === 'investigator') {
+          await turn.send(start + 'I will');
+          await row.getByText('I will', { exact: true }).waitFor();
+          await row.evaluate(el => (window.partial = el));
+          await turn.send(' inspect');
+          await row.getByText('I will inspect', { exact: true }).waitFor();
+          assert.ok(await row.evaluate(el => el === window.partial));
+          await turn.send(' the failure');
+        } else {
+          await turn.send(start + turn.first.slice(0, -1));
+          assert.equal(await row.count(), 0);
+        }
         await turn.send('.');
         await row.getByText(turn.first, { exact: true }).waitFor();
         assert.equal(await row.getAttribute('data-role'), turn.role);

@@ -40,6 +40,8 @@ export interface DeepSeekTransportOptions {
   readonly apiKey: string;
   readonly pricing: DeepSeekPricing;
   readonly controlledStreaming?: boolean;
+  /** Trusted operator opt-in. Scoped to supported specialist turns only. */
+  readonly liveStreaming?: boolean;
   readonly fetch?: typeof globalThis.fetch | undefined;
   readonly reviewPrompt?: DeepSeekReviewPrompt | undefined;
   readonly runLimiter?: RunUsageLimiter | undefined;
@@ -185,6 +187,7 @@ function isTimeout(error: unknown): boolean {
 
 export function createDeepSeekTransport(options: DeepSeekTransportOptions): DeepSeekTransport {
   const endpoint = pinEndpoint(options.endpoint, options.allowInsecureHttp === true);
+  const liveStreaming = options.liveStreaming === true;
   const groq = endpoint === GROQ_ENDPOINT;
   const gemini = endpoint === GEMINI_ENDPOINT;
   if (!isHostCredential(options.apiKey)) throw new Error('INVALID_CREDENTIAL: host API key must be a printable host-only token');
@@ -215,7 +218,7 @@ export function createDeepSeekTransport(options: DeepSeekTransportOptions): Deep
     identityForRequest,
     identityForRun,
     async execute(payload: HostModelTransportPayload, dispatchOptions?: ExecuteTransportOptions): Promise<DeepSeekTransportResult> {
-      const admission: Admission = admit(payload, pricing, endpoint, reviewPrompt, options.controlledStreaming === true && !!options.fetch);
+      const admission: Admission = admit(payload, pricing, endpoint, reviewPrompt, liveStreaming || (options.controlledStreaming === true && !!options.fetch));
       if (!admission.ok) return { outcome: 'denied', reason: admission.reason };
       if (admission.target !== endpoint) return { outcome: 'denied', reason: 'ENDPOINT_DRIFT: the call target no longer matches the pinned endpoint' };
 
@@ -290,7 +293,7 @@ export function createDeepSeekTransport(options: DeepSeekTransportOptions): Deep
       let text: string;
       try {
         text = admission.turn
-          ? await readGemini(response, admission.turn, admission.turn.role === 'reviewer' ? (reviewPrompt?.maxResponseBytes ?? 0) : 1048576, payload.caps.timeoutMs)
+          ? await readGemini(response, admission.turn, admission.turn.role === 'reviewer' ? (reviewPrompt?.maxResponseBytes ?? 0) : 1048576, payload.caps.timeoutMs, liveStreaming)
           : admission.request.role === 'reviewer' && reviewPrompt
             ? await boundedBody(response, reviewPrompt.maxResponseBytes, payload.caps.timeoutMs)
             : await response.text();

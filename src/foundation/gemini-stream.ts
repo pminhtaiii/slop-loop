@@ -22,14 +22,30 @@ function ambiguous(text: string): boolean {
 
 type Stream = NonNullable<ReturnType<typeof eligibleTurn>>;
 
+// Live Gemini reports cumulative counts. A final usage-only frame can repeat the stop totals.
+function cumulativeUsage(value: unknown, prior: unknown, finished: boolean) {
+  if (!object(value)) throw new Error('INVALID_USAGE');
+  const { prompt_tokens: input, completion_tokens: output, total_tokens: total } = value;
+  if (typeof input !== 'number' || typeof output !== 'number' || typeof total !== 'number' || ![input, output, total].every(n => Number.isSafeInteger(n) && n >= 0) || total < input + output)
+    throw new Error('INVALID_USAGE');
+  if (object(prior)) {
+    const previousOutput = Number(prior['completion_tokens']);
+    const previousTotal = Number(prior['total_tokens']);
+    if (input !== prior['prompt_tokens'] || output < previousOutput || total < previousTotal || (finished && (output !== previousOutput || total !== previousTotal)))
+      throw new Error('CONFLICTING_USAGE');
+  }
+  return value;
+}
+
 /** Reassemble the single assistant answer for the ordinary finish, usage and proposal validators. */
-export async function readGemini(response: Response, turn: Stream, limit: number, timeout: number): Promise<string> {
+export async function readGemini(response: Response, turn: Stream, limit: number, timeout: number, live = false): Promise<string> {
   let content = '',
     pending = '';
   let usage: unknown, finish: unknown, id: unknown;
   let done = false,
     invalid = false;
-  const observe = observePrefix(turn.role, turn.publish);
+  let settledUsage = false;
+  const observe = observePrefix(turn.role, turn.publish, live);
   function frame(data: string) {
     if (done) throw new Error('TRAILING_FRAME');
     if (data === '[DONE]') {
@@ -43,14 +59,18 @@ export async function readGemini(response: Response, turn: Stream, limit: number
       id = raw['id'];
     }
     if (raw['usage'] != null) {
-      if (usage !== undefined) throw new Error('DUPLICATE_USAGE');
-      usage = raw['usage'];
+      if (!live && usage !== undefined) throw new Error('DUPLICATE_USAGE');
+      usage = live ? cumulativeUsage(raw['usage'], usage, settledUsage) : raw['usage'];
     }
     const choices = raw['choices'];
-    if (!choices.length && raw['usage'] != null && finish != null) return;
+    if (!choices.length && raw['usage'] != null && finish != null) {
+      settledUsage = true;
+      return;
+    }
     const choice: unknown = choices[0];
     if (choices.length !== 1 || !object(choice) || choice['index'] !== 0 || finish != null) throw new Error('INVALID_CHOICE');
     finish = choice['finish_reason'];
+    if (finish != null && raw['usage'] != null) settledUsage = true;
     const delta = choice['delta'];
     if (!object(delta) || (delta['role'] !== undefined && delta['role'] !== 'assistant') || delta['tool_calls'] != null || delta['function_call'] != null || delta['refusal'] != null) {
       invalid = true;
@@ -76,6 +96,7 @@ export async function readGemini(response: Response, turn: Stream, limit: number
       frame(line.slice(5).trimStart());
     }
   });
+  if (live && !settledUsage) throw new Error('MISSING_FINAL_USAGE');
   if (pending.trim() || !done) throw new Error('INCOMPLETE_STREAM');
   return JSON.stringify({ model: turn.request.modelId, id, usage, choices: [{ finish_reason: invalid ? 'invalid' : finish, message: { role: 'assistant', content } }] });
 }

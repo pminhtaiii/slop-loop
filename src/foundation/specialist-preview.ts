@@ -1,4 +1,4 @@
-/** Controlled adapter capability, scoped to the owner's single admitted request. */
+/** Adapter capability, scoped to the owner's single admitted request. */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { ProviderRequest } from '../contracts/foundation/uc03.ts';
 
@@ -18,7 +18,15 @@ interface Turn {
 const turns = new AsyncLocalStorage<Turn>();
 
 export function withSpecialistTurn<T>(request: ProviderRequest, publish: Turn['publish'], run: (turn: Turn) => Promise<T>): Promise<T> {
-  const turn = { request, publish };
+  let closed = false;
+  const turn = {
+    request,
+    publish(text: string) {
+      if (closed) return;
+      closed = !text;
+      publish(text);
+    },
+  };
   return turns.run(turn, () => run(turn));
 }
 
@@ -55,13 +63,21 @@ export function publicSnapshot(role: PreviewRole, text: string): boolean {
   );
 }
 
+/** Every visible character must already belong to the role's fixed public vocabulary. */
+export function publicPrefix(role: PreviewRole, text: string): boolean {
+  if (!text || text.length > 480) return false;
+  const parts = text.split('. ');
+  const partial = parts.pop()!;
+  return parts.every(part => phrases[role].some(sentence => sentence === part + '.')) && phrases[role].some(sentence => sentence.startsWith(partial));
+}
+
 export function guidance(role: PreviewRole): string {
   return ' Optional exception: put "commentary" first, as {"purpose":"intention","text":"' + phrases[role].join(' ') + '"} using one or both sentences if applicable. No evidence claims.';
 }
 
 // Only an unambiguous initial path can open a preview. Decode complete escapes, including escaped periods.
 const path = /^\s*\{\s*"commentary"\s*:\s*\{\s*"purpose"\s*:\s*"(?:intention|direction_change)"\s*,\s*"text"\s*:\s*"/u;
-export function observePrefix(role: PreviewRole, publish: Turn['publish']): (content: string) => void {
+export function observePrefix(role: PreviewRole, publish: Turn['publish'], progressive = false): (content: string) => void {
   let last = '';
   let closed = false;
   let offset = 0;
@@ -84,9 +100,10 @@ export function observePrefix(role: PreviewRole, publish: Turn['publish']): (con
     while (offset < content.length) {
       const ch = content[offset];
       if (ch === '"') {
-        // Wait for full validation of all following fields. Never animate completed prose.
         closed = true;
-        return;
+        if (!progressive) return;
+        if (!publicSnapshot(role, decoded)) return retract();
+        break;
       }
       if (ch === '\\') {
         const token = content.slice(offset, offset + 6);
@@ -103,6 +120,10 @@ export function observePrefix(role: PreviewRole, publish: Turn['publish']): (con
         if (!publicSnapshot(role, decoded)) return retract();
         candidate = decoded;
       }
+    }
+    if (progressive && decoded) {
+      if (!publicPrefix(role, decoded)) return retract();
+      candidate = decoded;
     }
     if (candidate !== last) {
       last = candidate;
