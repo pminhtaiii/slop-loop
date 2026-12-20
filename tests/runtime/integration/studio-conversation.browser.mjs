@@ -514,7 +514,7 @@ try {
       await inspector.press('Enter');
       await page
         .locator('#conv-inspector-body')
-        .getByText(/questions/i)
+        .getByText(/Workflow=Ask codebase/i)
         .waitFor();
       await inspector.press('Space');
       assert.equal(await page.locator('#conv-inspector-body').isVisible(), false);
@@ -526,7 +526,7 @@ try {
       await button('Apply token').click();
       await access.press('Space');
       assert.equal(await tokenInput.isVisible(), false);
-      const theme = page.getByLabel('Giao diện');
+      const theme = page.getByLabel('Theme');
       const background = () => page.locator('.conv-composer:not(.hidden)').evaluate(el => getComputedStyle(el).backgroundColor);
       const light = await background();
       await theme.selectOption('obsidian');
@@ -552,7 +552,7 @@ try {
         repairLocalized = repairUsesVietnamese(await page.locator('#conv-prompt-input').getAttribute('aria-label'));
         await page.fill('#conv-prompt-input', 'Fix division');
         if (!(await page.locator('#conv-repair-observed').isVisible())) {
-          const next = page.locator('#conv-submit-btn').and(page.getByRole('button', { name: 'Tiếp tục', exact: true }));
+          const next = page.locator('#conv-submit-btn').and(page.getByRole('button', { name: 'Continue', exact: true }));
           await next.click();
         }
         for (const [id, value] of [
@@ -750,12 +750,12 @@ try {
       const history = await page.locator('.repair-steps').innerText();
       assert.match(history, /Review requested changes[\s\S]+Verification check 1 .* failed[\s\S]+I will validate the divisor/);
       const groups = page.locator('.repair-steps .tool-success');
-      const initial = ['Runtime · 1 read', 'Runtime · 1 search'];
+      const initial = ['System · 1 file reads', 'System · 1 code searches'];
       await groups.nth(3).waitFor();
-      await visible('Coder · Running check · failed');
-      assert.deepEqual(await groups.locator('summary').allTextContents(), [...initial, 'Coder · 2 reads, 1 search', 'Coder · 1 check']);
+      await visible('Coder · Running checks · error');
+      assert.deepEqual(await groups.locator('summary').allTextContents(), [...initial, 'Coder · 2 file reads, 1 code searches', 'Coder · 1 checks']);
       assert.equal(await groups.locator('li:visible').count(), 0);
-      assert.match(await page.locator('.repair-steps').innerText(), /Runtime · 1 read[\s\S]+I will validate the divisor[\s\S]+Runtime · 1 search/);
+      assert.match(await page.locator('.repair-steps').innerText(), /System · 1 file reads[\s\S]+I will validate the divisor[\s\S]+System · 1 code searches/);
       const first = groups.nth(2).locator('summary');
       await first.press('Enter');
       assert.deepEqual(await groups.locator('li:visible').allTextContents(), ['Reading file', 'Reading file', 'Searching code']);
@@ -765,14 +765,21 @@ try {
       startOverlap.resolve();
       const current = groups.last().locator('summary');
       await groups.nth(6).waitFor();
-      assert.deepEqual(await groups.locator('summary').allTextContents(), [...initial, 'Coder · 2 reads, 1 search', 'Coder · 1 check', 'Coder · 1 check', 'Runtime · 1 read', 'Coder · 1 read']);
+      assert.deepEqual(await groups.locator('summary').allTextContents(), [
+        ...initial,
+        'Coder · 2 file reads, 1 code searches',
+        'Coder · 1 checks',
+        'Coder · 1 checks',
+        'System · 1 file reads',
+        'Coder · 1 file reads',
+      ]);
       await visible('Coder · Running command · running');
       const timer = page.locator('.tool-history summary');
       await page.waitForFunction(() => /Running command · [1-9]\d*s/.test(document.querySelector('.tool-history summary')?.textContent));
       const seconds = Number((await timer.innerText()).match(/(\d+)s/)[1]);
       await current.press('Enter');
       appendRead.resolve();
-      await visible('Coder · 2 reads');
+      await visible('Coder · 2 file reads');
       assert.ok(await current.evaluate(el => el === document.activeElement && el.parentElement.open));
       assert.ok(Number((await timer.innerText()).match(/(\d+)s/)[1]) >= seconds);
       await assertFits();
@@ -796,14 +803,20 @@ try {
       await page.getByLabel('Admitted repository ID').fill('workspace');
       await page.getByLabel('Issue title').fill('   ');
       await page.getByLabel('Issue description').fill('Booking unavailable');
-      await button('Assess issue').click();
+      await page
+        .locator('#conv-submit-btn')
+        .and(page.getByRole('button', { name: 'Triage issue', exact: true }))
+        .click();
       await visible('Repository, title and issue description are required.');
       assert.equal(await page.getByLabel('Issue description').inputValue(), 'Booking unavailable');
       assert.equal(reports.length, 0);
       await page.getByLabel('Issue title').fill('Booking failed');
-      await button('Assess issue').click();
+      await page
+        .locator('#conv-submit-btn')
+        .and(page.getByRole('button', { name: 'Triage issue', exact: true }))
+        .click();
       await page.getByLabel('Clarification answer').fill('On checkout');
-      await button('Send answer').click();
+      await button('Submit answer').click();
       await visible('Assessment recommendation');
       await visible('Evidence: report');
       assert.equal(reports.length, 2);

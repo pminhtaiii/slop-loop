@@ -36,6 +36,7 @@ export interface QuestionHostOptions {
   readonly refreshProfile: QuestionBudgetProfileV1;
   readonly provider: Extract<QuestionProviderCreation, { ok: true }>['value'];
   readonly tier: 'controlled' | 'host';
+  readonly responseLanguage?: 'en' | undefined;
   readonly embedding?: QuestionEmbeddingPort;
   readonly reranker?: QuestionRerankerPort;
   readonly onCleanupFailure?: (failure: Readonly<{ repositoryId: string; reasonCode: 'cleanup-unconfirmed'; errors: readonly unknown[] }>) => void;
@@ -136,7 +137,7 @@ export async function createQuestionHost(options: QuestionHostOptions): Promise<
   }
   const admittedEmbedding = embedding,
     admittedReranker = reranker;
-  const model = { providerId: provider.providerId, modelId: provider.modelId, counter: provider.counter, transport: provider.transport };
+  const model = { providerId: provider.providerId, modelId: provider.modelId, counter: provider.counter, transport: provider.transport, responseLanguage: options.responseLanguage };
   const pricing = Object.freeze({ ...provider.pricing }),
     repositoryIds = Object.freeze([...options.repositoryIds]);
   const sources = options.sourceRegistry,
@@ -155,7 +156,7 @@ export async function createQuestionHost(options: QuestionHostOptions): Promise<
       providerId: model.providerId,
       modelId: model.modelId,
       providerConfigDigest: provider.configurationDigest,
-      promptDigest: computeQuestionModelPromptDigest(checked.value),
+      promptDigest: computeQuestionModelPromptDigest(checked.value, model.responseLanguage),
       pricing,
       counter: {
         kind: provider.counter.kind,

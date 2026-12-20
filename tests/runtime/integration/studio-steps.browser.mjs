@@ -55,7 +55,7 @@ try {
       await activity.press('Enter');
       assert.equal(await activity.innerText(), 'Hide activity');
       await rows.first().waitFor();
-      assert.match(await rows.first().innerText(), /Request accepted/);
+      assert.match(await rows.first().innerText(), /Request admitted/);
       await rows.first().press('Enter');
       assert.equal(await page.locator('.repair-step p').innerText(), '<img src=x>');
       assert.equal(await page.locator('.repair-step img').count(), 0);
@@ -75,7 +75,7 @@ try {
         window.drop();
       });
       await page
-        .getByText(/Status uncertain/)
+        .getByText(/Unknown status/)
         .first()
         .waitFor();
       await page.clock.fastForward(1200);
@@ -94,7 +94,7 @@ try {
         .first()
         .waitFor();
       assert.equal(await rows.count(), 8);
-      assert.match((await rows.allTextContents()).join(' '), /Investigation.*Baseline.*failed.*Plan.*Patch.*Verification.*failed.*Review/i);
+      assert.match((await rows.allTextContents()).join(' '), /Investigating repository.*Baseline.*failed.*Plan.*Patch.*Verification.*failed.*Review/i);
       assert.ok(await rows.first().evaluate(el => document.activeElement === el && el.parentElement.open));
       assert.equal(
         await page
@@ -127,7 +127,7 @@ try {
       });
       await rows.nth(3).waitFor({ state: 'attached' });
       assert.equal(await activity.innerText(), 'Waiting for an update');
-      assert.match(await page.locator('body').innerText(), /Repair Pipeline \(running\)/);
+      assert.match(await page.locator('body').innerText(), /Repair progress: Running/);
       await page.clock.fastForward(2200);
       await page.evaluate(() => {
         window.sendStep(4, 'baseline_1_preparing', 'Replay');
@@ -155,7 +155,7 @@ try {
         window.sendStep(2, 'verify', 'Wrong activity', 'progress', 'failure', 'foreign');
       });
       await page
-        .getByText(/Status uncertain/)
+        .getByText(/Unknown status/)
         .first()
         .waitFor();
       assert.equal(await rows.count(), 1);
@@ -165,7 +165,7 @@ try {
         .getByText(/Inspect exact action/)
         .first()
         .waitFor();
-      assert.doesNotMatch(await status.innerText(), /Waiting for an update|Status uncertain/);
+      assert.doesNotMatch(await status.innerText(), /Waiting for an update|Unknown status/);
       assert.equal(starts.length, 2);
       console.log(width, 'admission, quiet wait, ordered failures, focus, reconnect, replay, pause and operator reset, mismatched activity and read-only recovery passed');
     } finally {

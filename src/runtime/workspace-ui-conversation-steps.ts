@@ -5,16 +5,16 @@ export const CONVERSATION_STEPS = String.raw`
 ${CONVERSATION_COMMENTARY}
   var toolLabels = ${JSON.stringify(toolLabels)};
   var toolLabelsVi = {
-    "read-file": "Đọc tệp",
-    "list-dir": "Liệt kê thư mục",
-    "search-code": "Tìm mã nguồn",
-    "run-command": "Chạy lệnh",
-    "run-check": "Chạy kiểm tra",
-    "inspect-diff": "Xem khác biệt",
-    "apply-patch": "Áp dụng bản vá"
+    "read-file": "Reading file",
+    "list-dir": "Listing directory",
+    "search-code": "Searching code",
+    "run-command": "Running command",
+    "run-check": "Running checks",
+    "inspect-diff": "Inspecting diff",
+    "apply-patch": "Applying patch"
   };
   function toolLabelVi(op) {
-    return Object.hasOwn(toolLabelsVi, op) ? toolLabelsVi[op] : "Thao tác công cụ";
+    return Object.hasOwn(toolLabelsVi, op) ? toolLabelsVi[op] : "Tool operation";
   }
   function roleLabelVi(role) {
     var key = String(role).toLowerCase();
@@ -22,14 +22,14 @@ ${CONVERSATION_COMMENTARY}
   }
   function ownerStatusLabelVi(status) {
     var map = {
-      "waiting-approval": "Đang chờ phê duyệt",
-      "waiting-info": "Đang chờ bổ sung thông tin",
-      "completed": "Đã hoàn tất",
-      "failed": "Thất bại",
-      "running": "Đang xử lý",
-      "rejected": "Đã từ chối"
+      "waiting-approval": "Waiting for approval",
+      "waiting-info": "Waiting for clarification",
+      "completed": "Completed",
+      "failed": "Failed",
+      "running": "Still running",
+      "rejected": "Rejected"
     };
-    return typeof status === "string" && Object.hasOwn(map, status) ? map[status] : "Chưa xác định";
+    return typeof status === "string" && Object.hasOwn(map, status) ? map[status] : "Unknown";
   }
   function recordTool(rec, event) {
     var d = event.details;
@@ -80,17 +80,17 @@ ${CONVERSATION_COMMENTARY}
     calls.forEach(function(entry){
       var op=entry.call.operation;
       var role=roleLabelVi(entry.call.role);
-      var status=entry.live?"đang chạy":entry.call.phase==="start"?"ghi nhận đang chạy lần cuối":entry.call.phase==="end"?"hoàn tất":entry.call.phase==="error"?"lỗi":entry.call.phase==="cancelled"?"đã hủy":"chưa rõ kết quả";
+      var status=entry.live?"running":entry.call.phase==="start"?"last seen running":entry.call.phase==="end"?"completed":entry.call.phase==="error"?"error":entry.call.phase==="cancelled"?"cancelled":"outcome unknown";
       items.appendChild(h("li",null,role+" · "+toolLabelVi(op)+" · "+status));
     });
     group.appendChild(details);
     items.scrollTop=scroll;
     function tick(){
-      var label="Lịch sử công cụ";
+      var label="Tool history";
       if(current){
         label=toolLabelVi(current.operation);
-        if(running.length>1)label+=" + "+(running.length-1)+" thao tác khác đang chạy";
-        if(current.since!==null)label+=" · "+Math.max(0,Math.floor((Date.now()-current.since)/1000))+" giây";
+        if(running.length>1)label+=" + "+(running.length-1)+" other operations running";
+        if(current.since!==null)label+=" · "+Math.max(0,Math.floor((Date.now()-current.since)/1000))+"s";
       }else if(timing)label=waitText(rec.observedAt,Date.now());
       details.firstElementChild.textContent=label+" · "+calls.length+(calls.length===1?" call":" calls")+(partial?" · Partial history":"");
       if(timing)setActivityTitle(toggle,details.firstElementChild.textContent);
@@ -101,8 +101,8 @@ ${CONVERSATION_COMMENTARY}
   }
 
   function waitText(since, now) {
-    if (since == null) return "Đang chờ cập nhật";
-    return "Đang chờ cập nhật · " + Math.max(0, Math.floor((now-since)/1000)) + " giây kể từ cập nhật gần nhất";
+    if (since == null) return "Waiting for an update";
+    return "Waiting for an update · " + Math.max(0, Math.floor((now-since)/1000)) + "s since last update";
   }
 
   var stepTimer;
@@ -114,27 +114,27 @@ ${CONVERSATION_COMMENTARY}
 
   function stepLabel(event) {
     var labels = {
-      experiment_started:"Đã tiếp nhận thử nghiệm",workspace_setup:"Đang chuẩn bị môi trường Docker",workspace_ready:"Môi trường Docker đã sẵn sàng",workspace_failed:"Chuẩn bị môi trường Docker",resumed:"Đã tiếp tục sửa lỗi",
-      admitted:"Đã tiếp nhận yêu cầu", investigating:"Đã bắt đầu điều tra", investigate:"Điều tra mã nguồn",
-      failing_check:"Kiểm tra ban đầu", proposed_plan:"Đã đề xuất kế hoạch", approval_pending:"Đang chờ phê duyệt",
-      approval_recorded:"Đã ghi nhận phê duyệt", clarification_pending:"Cần bổ sung thông tin",
-      answers_recorded:"Đã ghi nhận câu trả lời", direction_recorded:"Đã ghi nhận chỉ đạo", rejected:"Đã từ chối",
-      patch_applied:"Áp dụng bản vá", diff_available:"Đã có khác biệt mã nguồn", verify:"Kiểm tra xác minh", review:"Đánh giá mã nguồn",
-      replan:"Điều chỉnh kế hoạch", deliver:"Bàn giao kết quả", ended:"Đã dừng", running:"Ghi nhận đang chạy lần cuối",
-      status_unknown:"Chưa rõ trạng thái"
+      experiment_started:"Experiment admitted",workspace_setup:"Preparing Docker workspace",workspace_ready:"Docker workspace ready",workspace_failed:"Prepare Docker workspace",resumed:"Repair resumed",
+      admitted:"Request admitted", investigating:"Investigation started", investigate:"Investigating repository",
+      failing_check:"Baseline check", proposed_plan:"Plan proposed", approval_pending:"Waiting for approval",
+      approval_recorded:"Approval recorded", clarification_pending:"Needs information",
+      answers_recorded:"Answer recorded", direction_recorded:"Direction recorded", rejected:"Rejected",
+      patch_applied:"Applying patch", diff_available:"Diff available", verify:"Verification check", review:"Verified review",
+      replan:"Replanning", deliver:"Delivering result", ended:"Stopped", running:"Last seen running",
+      status_unknown:"Status uncertain"
     };
     var check=/^(baseline|verification)_([1-9][0-9]{0,2})_(preparing|validating|pass|fail|timeout|error|not-run)$/.exec(event.stage);
-    if(check)return (check[1]==="baseline"?"Kiểm tra ban đầu":"Kiểm tra xác minh")+" "+check[2]+" · "+({preparing:"đang chuẩn bị",validating:"chờ xác nhận",pass:"đạt",fail:"không đạt",timeout:"quá thời gian",error:"lỗi","not-run":"chưa chạy"})[check[3]];
-    var name = Object.hasOwn(labels,event.stage) ? labels[event.stage] : "Cập nhật sửa lỗi";
-    if (event.kind === "failed" || event.details?.outcome === "failure") return name+" · thất bại";
-    if (event.details?.outcome === "success") return name+" · thành công";
+    if(check)return (check[1]==="baseline"?"Baseline check":"Verification check")+" "+check[2]+" · "+({preparing:"preparing",validating:"waiting for confirmation",pass:"passed",fail:"failed",timeout:"timed out",error:"error","not-run":"not started"})[check[3]];
+    var name = Object.hasOwn(labels,event.stage) ? labels[event.stage] : "Repair update";
+    if (event.kind === "failed" || event.details?.outcome === "failure") return name+" · failed";
+    if (event.details?.outcome === "success") return name+" · succeeded";
     return name;
   }
 
   var activityKinds = {
-    "read-file":"lượt đọc tệp", "search-code":"lượt tìm mã nguồn", "run-check":"lượt kiểm tra",
-    "list-dir":"lượt liệt kê thư mục", "run-command":"lượt chạy lệnh",
-    "inspect-diff":"lượt xem khác biệt", "apply-patch":"lượt áp dụng bản vá"
+    "read-file":"file reads", "search-code":"code searches", "run-check":"checks",
+    "list-dir":"directory listings", "run-command":"commands",
+    "inspect-diff":"diff inspections", "apply-patch":"patch applications"
   };
 
   function renderSuccess(group, rec, index, batch, role, operation) {
@@ -176,7 +176,7 @@ ${CONVERSATION_COMMENTARY}
     var latest = rec.events.at(-1);
     var active = state.repair.pendingActivityId === id;
     var group = h("section","repair-steps");
-    group.setAttribute("aria-label","Lịch sử sửa lỗi");
+    group.setAttribute("aria-label","Repair history");
     var timing = active && !rec.terminal && !rec.interrupted && !rec.reconnecting && !state.streamBroken;
     // Keep the original event order and keyboard focus when the stream redraws.
     if (!rec.toggle) {
@@ -194,16 +194,16 @@ ${CONVERSATION_COMMENTARY}
     group.appendChild(toggle);
     var hasTools = renderTools(group,rec,id,timing,toggle);
     var truncated = rec.events.some(function(event){return event.stage === "tool_partial";});
-    if (rec.partial || rec.unavailable) group.appendChild(h("p","muted","Lịch sử chưa đầy đủ"));
+    if (rec.partial || rec.unavailable) group.appendChild(h("p","muted","Partial history"));
     if (active) {
       var interrupted = rec.interrupted || latest?.stage === "status_unknown";
       var uncertain = state.streamBroken || rec.reconnecting || (interrupted && (!state.repair.experiment || state.repair.experiment.status === "running"));
       var label = h("div","repair-wait");
       if (uncertain) {
-        label.textContent = "Trạng thái chưa xác định · " + (rec.reconnecting && !state.streamBroken ? "Đang kết nối lại…" :
-          state.repair.experimentId ? "Tải lại trạng thái từ hệ thống" : "Kiểm tra yêu cầu ban đầu trước khi tiếp tục");
+        label.textContent = "Unknown status · " + (rec.reconnecting && !state.streamBroken ? "Reconnecting..." :
+          state.repair.experimentId ? "Reload owner state" : "Check the original request before continuing");
       } else if (interrupted) {
-        label.textContent = "Trạng thái từ hệ thống · " + ownerStatusLabelVi(state.repair.experiment.status);
+        label.textContent = "Owner state · " + ownerStatusLabelVi(state.repair.experiment.status);
       } else if (latest && !rec.terminal && !hasTools) {
         label.className += " repair-routine";
         function tick() {
@@ -214,7 +214,7 @@ ${CONVERSATION_COMMENTARY}
         }
         tick();
       } else if (latest && rec.terminal) {
-        label.textContent = (latest.stage === "running" ? "Cần làm mới" : latest.kind === "waiting" ? "Đang tạm dừng" : "Hoạt động đã kết thúc") + " · " + latest.summary;
+        label.textContent = (latest.stage === "running" ? "Refresh required" : latest.kind === "waiting" ? "Pausing" : "Activity ended") + " · " + latest.summary;
       }
       if (label.textContent) group.appendChild(label);
     }
@@ -225,7 +225,7 @@ ${CONVERSATION_COMMENTARY}
       if (event.stage === "resumed") segment = event.sequence;
       if (event.stage === "tool_partial") {
         batch = null;
-        group.appendChild(h("p","muted","Lịch sử chưa đầy đủ"));
+        group.appendChild(h("p","muted","Partial history"));
         return;
       }
       if (event.stage==="tool") {
@@ -238,12 +238,12 @@ ${CONVERSATION_COMMENTARY}
           if (next?.stage !== "tool" || next.details.invocation !== d.invocation) batch = null;
           if (rec.tools.get(segment+":"+d.invocation)?.phase !== "start") return;
           var running = timing && !truncated && segment === (rec.resumeSequence || 0);
-          group.appendChild(h("p",running ? "repair-routine" : "bad-text",role+" · "+toolLabels[d.operation]+(running ? " · running" : " · outcome unknown")));
+          group.appendChild(h("p",running ? "repair-routine" : "bad-text",role+" · "+toolLabelVi(d.operation)+(running ? " · running" : " · outcome unknown")));
         } else if (d.phase === "end") {
           batch = renderSuccess(group,rec,i,batch,role,d.operation);
         } else {
           batch = null;
-          var status = d.phase === "error" ? "lỗi" : d.phase === "cancelled" ? "đã hủy" : "chưa rõ kết quả";
+          var status = d.phase === "error" ? "error" : d.phase === "cancelled" ? "cancelled" : "outcome unknown";
           group.appendChild(h("p","bad-text",role+" · "+toolLabelVi(d.operation)+" · "+status));
         }
         return;
