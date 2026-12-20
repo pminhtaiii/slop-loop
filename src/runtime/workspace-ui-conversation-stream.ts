@@ -167,6 +167,7 @@ export const CONVERSATION_STREAM = String.raw`
           failStream("Browser streaming unsupported.", true);
           return;
         }
+        var replayThrough = res.headers?.get?.("X-Studio-Replay-Through");
         if (rec.reconnecting && state.workflow === "repair") {
           rec.reconnecting = false;
           renderAll();
@@ -209,6 +210,7 @@ export const CONVERSATION_STREAM = String.raw`
           }
           var changed = false;
           do {
+            if (rec.replay && replayThrough != null && valid.sequence > Number(replayThrough)) rec.replay = false;
             var status = appendActivityEvent(activityId, valid);
             if (status === "gap" || status === "malformed") return status;
             if (status === "ok") {

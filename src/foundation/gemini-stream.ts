@@ -61,7 +61,8 @@ export async function readGemini(response: Response, turn: Stream, limit: number
     if (part == null || invalid) return;
     if (typeof part !== 'string') throw new Error('INVALID_DELTA');
     content += part;
-    if (content.length > 65536) throw new Error('OVERSIZE');
+    // Reviewer streams have a bounded response and a separate configured UTF-8 output limit.
+    if (turn.role !== 'reviewer' && content.length > 65536) throw new Error('OVERSIZE');
     if (finish == null) observe(content);
   }
   await boundedBody(response, limit, timeout, chunk => {

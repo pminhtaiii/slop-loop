@@ -6,6 +6,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 export const REPAIR_PROGRESS_TYPE = 'application/vnd.studio.repair-progress';
 type RepairUpdate = BoundCommentaryUpdate | { preview: true; role: string; runId: string; eventId: string; assignment: number; turn: number; revision: number; text: string };
 const updates = new AsyncLocalStorage<(update: RepairUpdate) => void>();
+const deferred = new WeakMap<ServerResponse, string[]>();
 
 export function reportRepairUpdate(update: RepairUpdate): void {
   updates.getStore()?.(update);
@@ -14,7 +15,9 @@ export function reportRepairUpdate(update: RepairUpdate): void {
 /** Only an opted-in, already started progress response uses a status line before the final JSON. */
 export function finishRepairProgress(res: ServerResponse, status: number, body: unknown): boolean {
   if (!res.headersSent || res.getHeader('content-type') !== REPAIR_PROGRESS_TYPE) return false;
-  res.end(status + '\n' + JSON.stringify(body));
+  const pending = deferred.get(res);
+  deferred.delete(res);
+  res.end((pending?.join('') ?? '') + status + '\n' + JSON.stringify(body));
   return true;
 }
 
@@ -30,28 +33,44 @@ export function withRepairProgress<T>(req: IncomingMessage, res: ServerResponse,
   const framed = req.headers['x-studio-milestones'] === '1';
   let streaming = false;
   let blocked = false;
+  let displayed: string | undefined;
+  function write(line: string) {
+    if (res.write(line)) return;
+    blocked = true;
+    res.once('drain', () => {
+      blocked = false;
+      const pending = deferred.get(res);
+      deferred.delete(res);
+      if (pending && !res.destroyed && !res.writableEnded) write(pending.join(''));
+    });
+  }
   function send(operation?: Operation, tool?: string, update?: RepairUpdate) {
     if (!id || res.destroyed || res.writableEnded || (res.headersSent && !streaming)) return;
     if (update && 'preview' in update && (req.headers['x-studio-previews'] !== '1' || (update.text && res.writableNeedDrain))) return;
     try {
       // Keep ordinary 103 hints until the first complete message. No prose in headers.
       if (streaming || update) {
-        if (blocked) return;
+        const preview = update && 'preview' in update ? update : undefined;
+        const closing = preview && !preview.text && displayed === preview.eventId;
+        if (blocked && !closing && !operation && !tool) return;
         // The tracker has already intersected these references with admitted evidence.
         const line = JSON.stringify({ id, operation, tool, update, admittedRefs: update && 'evidenceRefs' in update ? update.evidenceRefs : undefined }) + '\n';
         if (Buffer.byteLength(line) > 4096) return;
+        if (preview) displayed = preview.text ? preview.eventId : undefined;
+        if (blocked) {
+          // Retain check and tool history up to Studio's activity budget, plus one visible draft closure.
+          const pending = deferred.get(res) ?? [];
+          if (closing || pending.length < 256) pending.push(line);
+          deferred.set(res, pending);
+          return;
+        }
         if (!streaming) {
           res.setHeader('content-type', REPAIR_PROGRESS_TYPE);
           res.setHeader('cache-control', 'no-store');
           res.setHeader('x-content-type-options', 'nosniff');
           streaming = true;
         }
-        if (!res.write(line)) {
-          blocked = true;
-          res.once('drain', () => {
-            blocked = false;
-          });
-        }
+        write(line);
         return;
       }
       res.writeEarlyHints({

@@ -387,7 +387,7 @@ test('only the compatible profile separates prose before strict review, preservi
   });
   const admission = createFixtureProviderAdmissionContextV02({ providerRequest: request, role: 'reviewer', runnableNode: 'Review' });
   const prose = 'I will review the patch. I will check the requirements.';
-  async function run(status: string, include: boolean, profile: 'stream' | 'legacy' | 'missing' = 'stream', admitted = true) {
+  async function run(status: string, include: boolean, profile: 'stream' | 'legacy' | 'missing' = 'stream', admitted = true, padding = 0) {
     const drafts: string[] = [];
     const bodies: string[] = [];
     const content = JSON.stringify({
@@ -400,7 +400,7 @@ test('only the compatible profile separates prose before strict review, preservi
       apiKey: 'controlled-test-key',
       pricing,
       controlledStreaming: true,
-      reviewPrompt: profile === 'missing' ? undefined : { ...(profile === 'legacy' ? DEEPSEEK_REVIEW_PROMPT : STREAM_REVIEW_PROMPT), maxOutputBytes: 8192, maxResponseBytes: 32768 },
+      reviewPrompt: profile === 'missing' ? undefined : { ...(profile === 'legacy' ? DEEPSEEK_REVIEW_PROMPT : STREAM_REVIEW_PROMPT), maxOutputBytes: 131072, maxResponseBytes: 262144 },
       fetch: async (_, init) => {
         bodies.push(String(init?.body));
         return profile === 'legacy'
@@ -408,7 +408,7 @@ test('only the compatible profile separates prose before strict review, preservi
           : new Response(
               (include
                 ? packet(start + 'I will review the patch.') + packet(' I will check the requirements.') + packet(content.slice(start.length + prose.length), 'stop')
-                : packet(content, 'stop')) + done,
+                : packet(content + ' '.repeat(padding), 'stop')) + done,
             );
       },
     });
@@ -439,4 +439,6 @@ test('only the compatible profile separates prose before strict review, preservi
   assert.equal((await run('accepted', false, 'legacy')).status, 'accepted');
   assert.equal((await run('accepted', true, 'missing')).status, 'invalid');
   assert.equal((await run('accepted', true, 'stream', false)).status, 'invalid');
+  assert.equal((await run('accepted', false, 'stream', true, 65536)).status, 'accepted');
+  assert.equal((await run('accepted', false, 'stream', true, 131072)).status, 'invalid');
 });

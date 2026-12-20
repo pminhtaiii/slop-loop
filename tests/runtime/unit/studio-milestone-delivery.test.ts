@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { IncomingMessage, ServerResponse } from 'node:http';
 import { Socket } from 'node:net';
 import test from 'node:test';
-import { finishRepairProgress, reportRepairUpdate, withRepairProgress } from '../../../src/runtime/repair-progress.ts';
+import { finishRepairProgress, observeRepair, reportRepairUpdate, withRepairProgress } from '../../../src/runtime/repair-progress.ts';
+import { deliverPreview } from '../../../src/runtime/workspace-ui-preview.ts';
 import { createCommentaryTracker } from '../../../src/runtime/specialist-commentary.ts';
 import { createWorkspaceActivityRegistry } from '../../../src/runtime/workspace-ui-activity.ts';
 import { commentarySeenSet, progressProjector, projectRepair } from '../../../src/runtime/workspace-ui-repair-projection.ts';
@@ -65,4 +66,77 @@ test('a full progress buffer drops optional updates and still ends with the auth
   assert.equal(res.destroyed, false);
   assert.equal(finishRepairProgress(res, 409, { ok: false }), true);
   assert.equal(end.mock.calls[0]?.arguments[0], '409\n{"ok":false}');
+});
+
+const draft = { role: 'coder', runId: 'run1', eventId: 'run1:preview:1:1:coder', assignment: 1, turn: 1, revision: 1, text: 'I will prepare the patch.' } as const;
+
+test('console congestion retains the displayed draft closure and individual check result in order', t => {
+  const req = new IncomingMessage(new Socket());
+  req.headers = { 'x-studio-progress': '1', 'x-studio-milestones': '1', 'x-studio-previews': '1' };
+  const res = new ServerResponse(req);
+  const writes: string[] = [];
+  t.mock.method(res, 'write', (line: string) => writes.push(line) > 1);
+  withRepairProgress(
+    req,
+    res,
+    () => {
+      reportRepairUpdate({ ...draft, preview: true });
+      reportRepairUpdate({ ...draft, preview: true, revision: 2, text: '' });
+      observeRepair('verification_1_fail');
+      res.emit('drain');
+    },
+    'exp',
+  );
+  assert.deepEqual(
+    writes
+      .join('')
+      .trim()
+      .split('\n')
+      .map(line => JSON.parse(line).update?.text ?? JSON.parse(line).operation),
+    [draft.text, '', 'verification_1_fail'],
+  );
+});
+
+test('a final reply flushes retained check history even before drain', t => {
+  const req = new IncomingMessage(new Socket());
+  req.headers = { 'x-studio-progress': '1', 'x-studio-milestones': '1' };
+  const res = new ServerResponse(req);
+  const write = t.mock.method(res, 'write', () => {
+    res.flushHeaders();
+    return false;
+  });
+  const end = t.mock.method(res, 'end', () => res);
+  withRepairProgress(
+    req,
+    res,
+    () => {
+      createCommentaryTracker('run1', reportRepairUpdate).assign('coder', 'assignment_start');
+      observeRepair('baseline_1_fail');
+    },
+    'exp',
+  );
+  assert.equal(finishRepairProgress(res, 409, { ok: false }), true);
+  assert.match(String(end.mock.calls[0]?.arguments[0]), /"operation":"baseline_1_fail"}\n409\n{"ok":false}$/);
+  res.emit('drain');
+  assert.equal(write.mock.callCount(), 1);
+});
+
+test('a blocked SSE reader gets one closure for the visible turn after drain', async t => {
+  const res = new ServerResponse(new IncomingMessage(new Socket()));
+  let blocked = false;
+  Object.defineProperty(res, 'writableNeedDrain', { get: () => blocked });
+  const writes: string[] = [];
+  t.mock.method(res, 'write', (line: string) => writes.push(line) > 0);
+  const channel = { activityId: 'activity', workflow: 'repair', finishedAtMs: null, events: [], subscribers: new Set([{ nonce: 'test', res }]) };
+  const preview = { ...draft, experimentId: 'exp' };
+  deliverPreview(channel, preview);
+  await Promise.resolve();
+  blocked = true;
+  deliverPreview(channel, { ...preview, revision: 2, text: '' });
+  await Promise.resolve();
+  assert.equal(writes.length, 2);
+  blocked = false;
+  res.emit('drain');
+  assert.equal(writes.length, 3);
+  assert.match(writes[2] ?? '', /"text":""/);
 });

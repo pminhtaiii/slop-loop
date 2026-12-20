@@ -21,18 +21,19 @@ export function previewOf(update: Record<string, unknown>, experimentId: string,
   return { runId, experimentId, eventId, role, assignment, turn, revision, text };
 }
 
-interface Reader {
+export interface PreviewReader {
   readonly res: ServerResponse;
   runSent?: boolean;
   readonly nonce?: string | undefined;
-  pending?: string | undefined;
+  pending?: { frame: string; eventId: string } | undefined;
+  displayed?: string | undefined;
   readonly blocked?: string | undefined;
 }
 
 interface Channel {
   readonly activityId: string;
   readonly workflow: string;
-  readonly subscribers: Set<Reader>;
+  readonly subscribers: Set<PreviewReader>;
   readonly events: readonly unknown[];
   readonly finishedAtMs: number | null;
 }
@@ -58,12 +59,23 @@ export function deliverPreview(entry: Channel | undefined, value: Preview): void
   current.set(entry, { ...identity, closed: !text });
   for (const sub of entry.subscribers) {
     const { res, nonce } = sub;
-    if (!nonce || sub.blocked === value.eventId || res.destroyed || res.writableEnded || res.writableNeedDrain) continue;
+    if (!nonce || sub.blocked === value.eventId || res.destroyed || res.writableEnded || (text && res.writableNeedDrain)) continue;
     const frame =
       'event: preview\ndata: ' + JSON.stringify({ ...value, kind: value.role === 'assistant' ? 'answer' : 'specialist', nonce, activityId: entry.activityId, cursor: entry.events.length }) + '\n\n';
     if (Buffer.byteLength(frame) > 4096) continue;
+    if (!text) {
+      sub.pending = undefined;
+      if (sub.displayed !== value.eventId) continue;
+      sub.displayed = undefined;
+      const close = () => {
+        if (entry.subscribers.has(sub) && !res.destroyed && !res.writableEnded && !sub.displayed) res.write(frame);
+      };
+      if (res.writableNeedDrain) res.once('drain', close);
+      else close();
+      continue;
+    }
     const scheduled = !!sub.pending;
-    sub.pending = frame;
+    sub.pending = { frame, eventId: value.eventId };
     if (!scheduled)
       queueMicrotask(() => {
         const latest = sub.pending;
@@ -75,7 +87,8 @@ export function deliverPreview(entry: Channel | undefined, value: Preview): void
           sub.runSent = true;
           if (!res.write('event: repair-run\ndata: ' + JSON.stringify(binding) + '\n\n')) return;
         }
-        res.write(latest);
+        sub.displayed = latest.eventId;
+        res.write(latest.frame);
       });
   }
 }

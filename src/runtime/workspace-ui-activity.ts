@@ -4,7 +4,7 @@
  * atomic snapshot+live subscription, Last-Event-ID replay, 15s heartbeats, and slow-reader eviction.
  */
 
-import { previewCompletion, type ControlledAnswer, interruptedTurn, deliverPreview, type previewOf } from './workspace-ui-preview.ts';
+import { previewCompletion, type ControlledAnswer, interruptedTurn, deliverPreview, type previewOf, type PreviewReader } from './workspace-ui-preview.ts';
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
@@ -79,11 +79,7 @@ export interface WorkspaceActivityRegistryOptions {
   readonly clearIntervalFn?: (handle: ReturnType<typeof setInterval>) => void;
 }
 
-interface Subscriber {
-  readonly nonce?: string | undefined;
-  readonly blocked?: string | undefined;
-  pending?: string | undefined;
-  readonly res: ServerResponse;
+interface Subscriber extends PreviewReader {
   readonly cleanup: () => void;
 }
 
@@ -439,6 +435,7 @@ export function createWorkspaceActivityRegistry(options: WorkspaceActivityRegist
 
       res.writeHead(200, {
         'Content-Type': 'text/event-stream; charset=utf-8',
+        ...(entry.workflow === 'repair' ? { 'X-Studio-Replay-Through': String(entry.events.length) } : {}),
         'Cache-Control': 'no-store',
         'X-Content-Type-Options': 'nosniff',
         'Referrer-Policy': 'no-referrer',

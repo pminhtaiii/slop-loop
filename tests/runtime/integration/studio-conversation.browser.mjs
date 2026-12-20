@@ -594,6 +594,7 @@ try {
         assert.equal(await page.locator('[aria-live="polite"] [data-announcement]').filter({ hasText: full }).count(), 1);
       }
       await visible('I will validate the divisor before rounding.');
+      assert.equal(await page.locator('[aria-live="polite"] [data-announcement]').filter({ hasText: 'I will validate the divisor before rounding.' }).count(), 1);
       await cancelled.send('{"commentary":{"purpose":"intention","text":"I will prepare the patch.');
       await draft.waitFor();
       const latePreview = await page.evaluate(() => window.previews.at(-1));
