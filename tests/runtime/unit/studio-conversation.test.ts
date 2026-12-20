@@ -24,6 +24,7 @@ test('recovery renders checkpoint, task references, budget and compaction using 
 test('recent task selection fills the form without dispatching and keeps workflow histories separate', () => {
   class Element {
     children: Element[] = [];
+    readonly attributes = new Map<string, string>();
     value = '';
     textContent = '';
     focused = false;
@@ -33,9 +34,13 @@ test('recent task selection fills the form without dispatching and keeps workflo
     readonly tag: string;
     constructor(tag = '') { this.tag = tag; }
     append(node: Element) { this.children.push(node); }
-    insertBefore() {}
+    insertBefore(node: Element, reference: Element) {
+      this.children = this.children.filter(child => child !== node);
+      const position = this.children.indexOf(reference);
+      this.children.splice(position === -1 ? this.children.length : position, 0, node);
+    }
     replaceChildren() { this.children = []; }
-    setAttribute() {}
+    setAttribute(name: string, value: string) { this.attributes.set(name, value); }
     focus() { this.focused = true; }
     reportValidity() { return true; }
   }
@@ -58,6 +63,7 @@ test('recent task selection fills the form without dispatching and keeps workflo
   assert.equal(element('task').value, 'demo-review');
   assert.equal(element('version').value, 'v1');
   assert.equal(element('task-submit').focused, true);
+  assert.equal(element('task-history').children.find(node => node.tag === 'button')?.attributes.get('aria-current'), 'true');
   assert.equal(fetches, 0);
   state.workflow = 'recovery';
   view.select('recovery');
