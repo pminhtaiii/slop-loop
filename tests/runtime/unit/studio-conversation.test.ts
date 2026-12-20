@@ -12,13 +12,13 @@ test('recovery renders checkpoint, task references, budget and compaction using 
     recoverySummaryText: (summary: string) => string;
     recoveryDetailText: (detail: string) => readonly [string, string];
   };
-  assert.equal(recoverySummaryText('Checkpoint only. Last state was waiting_approval.'), 'Chỉ có checkpoint. Trạng thái gần nhất: đang chờ phê duyệt.');
-  assert.equal(recoverySummaryText('Task is pending.'), 'Tác vụ đang chờ xử lý.');
-  assert.deepEqual(Array.from(recoveryDetailText('Task task-49 · Run run_007')), ['Tác vụ', 'task-49 · Lượt chạy run_007']);
-  assert.deepEqual(Array.from(recoveryDetailText('run tokens used 93 of 100')), ['Ngân sách', 'Lượt chạy · token đã dùng 93 / 100']);
-  assert.deepEqual(Array.from(recoveryDetailText('task cost used 0.4 of 2.5')), ['Ngân sách', 'Tác vụ · chi phí đã dùng 0.4 / 2.5']);
-  assert.deepEqual(Array.from(recoveryDetailText('2 of 7 steps done · 3 open risks · 0 constraints')), ['Rút gọn ngữ cảnh', '2 / 7 bước đã xong · 3 rủi ro còn mở · 0 ràng buộc']);
-  assert.deepEqual(Array.from(recoveryDetailText('Report used upstream figures')), ['Chi tiết', 'Report used upstream figures']);
+  assert.equal(recoverySummaryText('Checkpoint only. Last state was waiting_approval.'), 'Checkpoint only. Last state was waiting for approval.');
+  assert.equal(recoverySummaryText('Task is pending.'), 'Task pending.');
+  assert.deepEqual(Array.from(recoveryDetailText('Task task-49 · Run run_007')), ['Task', 'task-49 · Run run_007']);
+  assert.deepEqual(Array.from(recoveryDetailText('run tokens used 93 of 100')), ['Budget', 'Run · token used 93 / 100']);
+  assert.deepEqual(Array.from(recoveryDetailText('task cost used 0.4 of 2.5')), ['Budget', 'Task · cost used 0.4 / 2.5']);
+  assert.deepEqual(Array.from(recoveryDetailText('2 of 7 steps done · 3 open risks · 0 constraints')), ['Compact', '2 / 7 steps done · 3 open risks · 0 constraints']);
+  assert.deepEqual(Array.from(recoveryDetailText('Report used upstream figures')), ['Details', 'Report used upstream figures']);
 });
 
 test('recent task selection fills the form without dispatching and keeps workflow histories separate', () => {
@@ -77,7 +77,7 @@ test('recent task selection fills the form without dispatching and keeps workflo
     },
   }) as { select(name: string): void };
   view.select('review');
-  assert.equal(element('task-submit').textContent, 'Xem đánh giá');
+  assert.equal(element('task-submit').textContent, 'Inspect review');
   element('task-history')
     .children.find(node => node.tag === 'button')
     ?.onclick?.();
@@ -93,7 +93,7 @@ test('recent task selection fills the form without dispatching and keeps workflo
   assert.equal(fetches, 0);
   state.workflow = 'recovery';
   view.select('recovery');
-  assert.equal(element('task-submit').textContent, 'Tra cứu tác vụ');
+  assert.equal(element('task-submit').textContent, 'Inspect task');
   assert.deepEqual(
     element('task-history')
       .children.filter(node => node.tag === 'button')
@@ -146,7 +146,7 @@ test('the conversation keeps credentials out of the document and reports the abs
   const doc = await fetch(new URL('/conversation', server.url));
   assert.equal(doc.status, 200);
   const html = await doc.text();
-  assert.match(html, /Đánh giá mã nguồn/);
+  assert.match(html, /Verified review/);
   assert.ok(!html.includes(headers['x-operator-token']));
   const start = await fetch(new URL('/api/studio', server.url), { method: 'POST', headers, body: JSON.stringify({ workflow: 'UC-06', taskId: 'task-a', version: 'v1', action: 'review' }) });
   const { activityId } = (await start.json()) as { activityId: string };

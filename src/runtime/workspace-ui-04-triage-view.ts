@@ -11,16 +11,16 @@ export const TRIAGE_VIEW_HELPERS = String.raw`
       return txt.replace(/^(?:Triage repository|Kho phân tích)\s*:\s*/u, '').trim();
     }
     function mapClass(val) {
-      var map = { defect: 'Lỗi phần mềm', bug: 'Lỗi phần mềm', enhancement: 'Cải tiến', feature: 'Tính năng', question: 'Câu hỏi', docs: 'Tài liệu', documentation: 'Tài liệu', undetermined: 'Chưa xác định' };
-      return typeof val === 'string' && Object.hasOwn(map, val) ? map[val] + ' (' + val + ')' : String(val || 'Chưa xác định');
+      var map = { defect: 'Defect', bug: 'Defect', enhancement: 'Enhancement', feature: 'Feature', question: 'Question', docs: 'Documentation', documentation: 'Documentation', undetermined: 'Unknown' };
+      return typeof val === 'string' && Object.hasOwn(map, val) ? map[val] + ' (' + val + ')' : String(val || 'Unknown');
     }
     function mapDest(val) {
-      var map = { 'uc03-repair': 'Đề xuất Sửa lỗi', repair: 'Đề xuất Sửa lỗi', 'uc02-question': 'Hỏi về mã nguồn', 'needs-info': 'Cần bổ sung thông tin', 'human-review': 'Xem xét thủ công', undetermined: 'Chưa xác định' };
-      return typeof val === 'string' && Object.hasOwn(map, val) ? map[val] + ' (' + val + ')' : String(val || 'Chưa xác định');
+      var map = { 'uc03-repair': 'Recommend repair', repair: 'Recommend repair', 'uc02-question': 'Ask codebase', 'needs-info': 'Needs information', 'human-review': 'Human review', undetermined: 'Unknown' };
+      return typeof val === 'string' && Object.hasOwn(map, val) ? map[val] + ' (' + val + ')' : String(val || 'Unknown');
     }
     function mapBasis(val) {
-      var map = { observation: 'Quan sát', inference: 'Suy luận', hypothesis: 'Giả thuyết', fact: 'Sự kiện đã kiểm chứng' };
-      return typeof val === 'string' && Object.hasOwn(map, val) ? map[val] : 'Nhận định';
+      var map = { observation: 'Observation', inference: 'Inference', hypothesis: 'Hypothesis', fact: 'Verified fact' };
+      return typeof val === 'string' && Object.hasOwn(map, val) ? map[val] : 'Assessment';
     }
     function hasRepoLocation(c) {
       return !!(c && c.kind === 'repository' && c.repository && typeof c.repository.path === 'string' && c.repository.path.trim() &&
@@ -28,47 +28,47 @@ export const TRIAGE_VIEW_HELPERS = String.raw`
         Number.isSafeInteger(c.repository.endLine) && c.repository.endLine >= c.repository.startLine);
     }
     function renderAssessmentCards(ctx, thread, result, card) {
-      if (result.controlled) card(ctx, thread, 'Dữ liệu kiểm soát cục bộ', ['Dữ liệu từ máy chủ kiểm soát; không chứng minh chất lượng mô hình thực tế.']);
+      if (result.controlled) card(ctx, thread, 'Local controlled data', ['These results come from a controlled host. Live model quality was not evaluated.']);
       if (result.status !== 'assessed' && result.status !== 'needs-info') {
-        card(ctx, thread, 'Chưa thể đọc kết quả phân tích', [result.message || 'Chưa rõ kết quả. Vui lòng tải lại tác vụ hiện tại trước khi thao tác tiếp. Hệ thống không tự gửi lại.']);
+        card(ctx, thread, 'Assessment unavailable', [result.message || 'Outcome unknown. Reload the current task before continuing. The request will not be retried automatically.']);
         return;
       }
-      var summary = card(ctx, thread, result.status === 'needs-info' ? 'Cần bổ sung thông tin' : 'Kết luận phân tích', [
-        'Phân loại: ' + mapClass(result.classification.value),
-        'Đề xuất luồng: ' + mapDest(result.destination.value),
+      var summary = card(ctx, thread, result.status === 'needs-info' ? 'Needs information' : 'Assessment recommendation', [
+        'Classification: ' + mapClass(result.classification.value),
+        'Recommended workflow: ' + mapDest(result.destination.value),
       ]);
       (result.destination.rationale || []).forEach(function (line) { summary.appendChild(ctx.h('p', null, line)); });
-      var sev = result.severity.value === 'undetermined' ? 'Chưa xác định' : result.severity.value;
-      card(ctx, thread, 'Mức ưu tiên và tác động', [
-        'Mức ưu tiên: ' + sev,
-        'Chức năng: ' + (result.severity.functionality.known ? '' : 'Chưa rõ — ') + result.severity.functionality.summary,
-        'Người dùng bị ảnh hưởng: ' + (result.severity.affectedUsers.known ? '' : 'Chưa rõ — ') + result.severity.affectedUsers.summary,
-        'Cách khắc phục tạm: ' + (result.severity.workaround.known ? '' : 'Chưa rõ — ') + result.severity.workaround.summary,
+      var sev = result.severity.value === 'undetermined' ? 'Unknown' : result.severity.value;
+      card(ctx, thread, 'Severity and impact', [
+        'Severity: ' + sev,
+        'Functionality: ' + (result.severity.functionality.known ? '' : 'Unknown: ') + result.severity.functionality.summary,
+        'Affected users: ' + (result.severity.affectedUsers.known ? '' : 'Unknown: ') + result.severity.affectedUsers.summary,
+        'Workaround: ' + (result.severity.workaround.known ? '' : 'Unknown: ') + result.severity.workaround.summary,
       ]);
       result.assertions.forEach(function (a) {
-        card(ctx, thread, mapBasis(a.basis), [a.text, a.evidenceIds.length ? 'Căn cứ: ' + a.evidenceIds.join(', ') : 'Chưa có bằng chứng kèm theo']);
+        card(ctx, thread, mapBasis(a.basis), [a.text, a.evidenceIds.length ? 'Evidence: ' + a.evidenceIds.join(', ') : 'No evidence attached']);
       });
-      if (result.uncertainties.length) card(ctx, thread, 'Điểm chưa chắc chắn', result.uncertainties);
+      if (result.uncertainties.length) card(ctx, thread, 'Uncertainties', result.uncertainties);
       result.citations.forEach(function (c) {
-        var source = card(ctx, thread, c.kind === 'repository' ? 'Nguồn mã nguồn đã xác minh' : 'Bằng chứng do người báo cáo cung cấp', [c.id]);
+        var source = card(ctx, thread, c.kind === 'repository' ? 'Verified repository evidence' : 'Reporter evidence', [c.id]);
         if (hasRepoLocation(c)) {
           source.appendChild(ctx.h('p', 'mono', c.repository.path + ':' + c.repository.startLine + '-' + c.repository.endLine));
           var details = ctx.h('details', 'conv-artifact');
-          details.appendChild(ctx.h('summary', 'conv-artifact-head', c.preview ? 'Xem đoạn mã' : 'Đoạn mã bị ẩn'));
+          details.appendChild(ctx.h('summary', 'conv-artifact-head', c.preview ? 'View code excerpt' : 'Excerpt withheld'));
           if (c.preview) details.appendChild(ctx.h('pre', null, c.preview));
-          else details.appendChild(ctx.h('p', null, 'Hệ thống giữ kín đoạn mã này và không suy diễn nội dung.'));
+          else details.appendChild(ctx.h('p', null, 'This code excerpt is withheld.'));
           source.appendChild(details);
         }
       });
       var nextLines = [];
       if (result.questions.length) {
         result.questions.forEach(function (q) {
-          nextLines.push('Câu hỏi bổ sung: ' + q.text);
-          if (q.reason) nextLines.push('Lý do: ' + q.reason);
+          nextLines.push('Clarification question: ' + q.text);
+          if (q.reason) nextLines.push('Reason: ' + q.reason);
         });
-        nextLines.push('Trả lời câu hỏi ở ô bên dưới để tiếp tục trên cùng tác vụ.');
+        nextLines.push('Answer below to continue with the same task.');
       }
-      nextLines.push('Chỉ mang tính khuyến nghị. Hệ thống không tự chuyển sang Sửa lỗi; hãy chọn luồng tiếp theo một cách tường minh.');
-      card(ctx, thread, 'Bước tiếp theo', nextLines);
+      nextLines.push('This is a recommendation. Select the next workflow to proceed.');
+      card(ctx, thread, 'Next step', nextLines);
     }
 `;

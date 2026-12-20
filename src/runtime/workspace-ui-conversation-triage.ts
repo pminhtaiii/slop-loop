@@ -29,10 +29,10 @@ ${TRIAGE_VIEW_HELPERS}
         if (mode === 'start') {
           if (admittedRepositoryId) {
             var projectName = fixedProjectName() || admittedRepositoryId;
-            host.appendChild(ctx.h('div', 'muted', 'Dự án đã nhận: ' + projectName));
+            host.appendChild(ctx.h('div', 'muted', 'Admitted project: ' + projectName));
             var repoDet = ctx.h('details', 'conv-artifact');
-            repoDet.appendChild(ctx.h('summary', 'conv-artifact-head', 'Chi tiết dự án'));
-            var repoLbl = ctx.h('label', 'muted', 'Mã kho nội bộ ');
+            repoDet.appendChild(ctx.h('summary', 'conv-artifact-head', 'Project details'));
+            var repoLbl = ctx.h('label', 'muted', 'Internal repository ID ');
             repoLbl.htmlFor = 'triage-repository';
             var repoInput = ctx.h('input', 'conv-input');
             repoInput.id = 'triage-repository';
@@ -44,41 +44,41 @@ ${TRIAGE_VIEW_HELPERS}
             repoDet.appendChild(repoLbl);
             host.appendChild(repoDet);
           } else {
-            var rLbl = ctx.h('label', 'muted', 'Mã kho phân tích ');
+            var rLbl = ctx.h('label', 'muted', 'Admitted repository ID ');
             rLbl.htmlFor = 'triage-repository';
             var rIn = ctx.h('input', 'conv-input');
             rIn.id = 'triage-repository';
             rIn.value = t.repositoryId;
             rIn.required = true;
-            rIn.placeholder = 'Ví dụ: booking';
+            rIn.placeholder = 'Example: booking';
             rIn.addEventListener('input', function () { t.repositoryId = rIn.value; });
             rLbl.appendChild(rIn);
             host.appendChild(rLbl);
           }
-          var tLbl = ctx.h('label', 'muted', 'Tiêu đề vấn đề ');
+          var tLbl = ctx.h('label', 'muted', 'Issue title ');
           tLbl.htmlFor = 'triage-title';
           var tIn = ctx.h('input', 'conv-input');
           tIn.id = 'triage-title';
           tIn.value = t.title;
           tIn.required = true;
-          tIn.placeholder = 'Ví dụ: Đặt lịch bị trùng khi hai khung giờ chạm biên';
+          tIn.placeholder = 'Example: Adjacent bookings are flagged as overlapping';
           tIn.addEventListener('input', function () { t.title = tIn.value; });
           tLbl.appendChild(tIn);
           host.appendChild(tLbl);
         } else {
-          var label=ctx.h('label','muted','Câu hỏi cần làm rõ ');label.htmlFor='triage-question';var select=ctx.h('select','conv-input');select.id='triage-question';
+          var label=ctx.h('label','muted','Clarification question ');label.htmlFor='triage-question';var select=ctx.h('select','conv-input');select.id='triage-question';
           t.current.questions.forEach(function(q) { var option=ctx.h('option',null,q.text);option.value=q.id;select.appendChild(option); });
           if (!t.current.questions.some(function(q){return q.id===t.questionId;})) t.questionId=t.current.questions[0].id;
           select.value=t.questionId;select.addEventListener('change',function(){t.questionId=select.value;});label.appendChild(select);host.appendChild(label);
         }
       }
       var prompt=ctx.byId('conv-prompt-input');var button=ctx.byId('conv-submit-btn');
-      if(prompt){prompt.setAttribute('aria-label',mode==='answer'?'Câu trả lời bổ sung':'Mô tả vấn đề');prompt.placeholder=mode==='answer'?'Nhập câu trả lời cho câu hỏi đang chọn…':'Ví dụ: Khi tạo hai lịch liền nhau, hệ thống báo trùng sai. Nêu bước tái hiện và kết quả mong đợi…';prompt.required=true;
+      if(prompt){prompt.setAttribute('aria-label',mode==='answer'?'Clarification answer':'Issue description');prompt.placeholder=mode==='answer'?'Enter your answer to the current question…':'Example: Two adjacent bookings are incorrectly flagged as overlapping. Include reproduction steps and the expected result…';prompt.required=true;
         if(rebuild||prompt.getAttribute('data-triage-mode')!==mode){prompt.value=mode==='answer'?t.answer:t.draft;prompt.setAttribute('data-triage-mode',mode);}
         prompt.oninput=function(){if(mode==='answer')t.answer=prompt.value;else t.draft=prompt.value;};
         prompt.disabled=!!t.pending || t.fetching || t.blocked || !!(t.current && mode==='start');
       }
-      if(button){button.textContent=mode==='answer'?'Gửi câu trả lời':'Phân tích vấn đề';button.disabled=!!t.pending || t.fetching || t.blocked || !!(t.current && mode==='start');}
+      if(button){button.textContent=mode==='answer'?'Submit answer':'Triage issue';button.disabled=!!t.pending || t.fetching || t.blocked || !!(t.current && mode==='start');}
       Array.prototype.forEach.call(host.querySelectorAll('input,select'),function(input){input.disabled=!!t.pending||t.fetching||t.blocked||!!(t.current&&mode==='start');});
       if(!t.pending&&(rebuild||t.focusId)){var focused=ctx.byId(t.focusId||focusedId);if(focused&&!focused.disabled)focused.focus();t.focusId=null;}
     }
@@ -93,7 +93,7 @@ ${TRIAGE_VIEW_HELPERS}
       try {
         var response=await ctx.apiCall('conversationTriageOperation',{id:entry.activityId});
         if(!isActive(ctx,t)||t.attempt!==entry||t.pending!==entry.activityId)return;
-        if(response.state!=='completed'){t.blocked=true;ctx.state.error='Kết quả đang chờ xử lý. Hãy tải lại trạng thái sau khi kiểm tra hoạt động.';return;}
+        if(response.state!=='completed'){t.blocked=true;ctx.state.error='The result is still pending. Check the activity, then reload the state.';return;}
         entry.result=response.result;
         if(response.result.triageId)t.current=response.result;
         t.blocked=response.result.status!=='assessed'&&response.result.status!=='needs-info';
@@ -101,12 +101,12 @@ ${TRIAGE_VIEW_HELPERS}
         ctx.state.streamBroken=false;
         if(response.result.status==='needs-info')t.questionId='';
       } catch (_) {
-        if(isActive(ctx,t)&&t.attempt===entry&&t.pending===entry.activityId){t.blocked=true;ctx.state.error='Không thể đọc kết quả phân tích hiện tại. Hãy tải lại trước khi trả lời; hệ thống không tự gửi lại.';}
+        if(isActive(ctx,t)&&t.attempt===entry&&t.pending===entry.activityId){t.blocked=true;ctx.state.error='Unable to read the current assessment. Reload before answering. The request will not be retried automatically.';}
       } finally {t.fetching=false;if(isActive(ctx,t))ctx.renderAll();}
     }
     function connect(ctx,t,entry) {
       ctx.connectActivityStream(entry.activityId,{
-        onEvent:function(ev){if(!isActive(ctx,t)||t.attempt!==entry||t.pending!==entry.activityId)return;if(ev.workflow!=='triage'){t.blocked=true;ctx.state.streamBroken=true;ctx.state.error='Đã từ chối sự kiện không thuộc luồng hiện tại. Vui lòng tải lại tác vụ.';return;}if(ev.kind==='completed'||ev.kind==='waiting'||ev.kind==='failed')void finish(ctx,t,entry);},
+        onEvent:function(ev){if(!isActive(ctx,t)||t.attempt!==entry||t.pending!==entry.activityId)return;if(ev.workflow!=='triage'){t.blocked=true;ctx.state.streamBroken=true;ctx.state.error='An event for a different workflow was rejected. Reload the task.';return;}if(ev.kind==='completed'||ev.kind==='waiting'||ev.kind==='failed')void finish(ctx,t,entry);},
         onFailure:function(){if(isActive(ctx,t)&&t.attempt===entry&&t.pending===entry.activityId)t.blocked=true;}
       });
     }
@@ -134,7 +134,7 @@ ${TRIAGE_VIEW_HELPERS}
         t.entries.push({text:item.title,result:result});
         t.blocked=result.status!=='needs-info'&&result.status!=='assessed';
       } catch {
-        if(isActive(ctx,t)){t.blocked=true;state.error='Không thể đọc kết quả phân tích hiện tại. Mở lại vấn đề để thử đọc lại.';}
+        if(isActive(ctx,t)){t.blocked=true;state.error='Unable to read the current assessment. Reopen the issue to try again.';}
       } finally {
         t.fetching=false;
         if(isActive(ctx,t))ctx.renderAll();
@@ -148,11 +148,11 @@ ${TRIAGE_VIEW_HELPERS}
         list.unshift({id:current,title:t.title,repositoryId:t.repositoryId});
         if(list.length>20)list.pop();
       }
-      ctx.byId('rag-title').textContent='Phân tích vấn đề';
+      ctx.byId('rag-title').textContent='Triage issue';
       var busy=Boolean(t.pending||t.fetching||t.blocked&&t.current||state.streamBroken);
       fresh.disabled=busy;
       fresh.onclick=function(){if(isActive(ctx,t)&&!busy)void selectIssue(ctx);};
-      if(list.length)host.appendChild(ctx.h('div','conv-label','Phân tích vấn đề'));
+      if(list.length)host.appendChild(ctx.h('div','conv-label','Triage issue'));
       list.forEach(function(item){
         var label=item.title+' / '+item.repositoryId+' / '+item.id;
         var button=ragButton(label,label,function(){
@@ -170,13 +170,13 @@ ${TRIAGE_VIEW_HELPERS}
         var t=model(ctx);fields(ctx,t);
         t.entries.forEach(function(entry){thread.appendChild(ctx.h('div','conv-bubble',entry.text));if(entry.activityId)ctx.renderActivityDetails(thread,entry.activityId,false);if(entry.result)assessment(ctx,thread,entry.result);});
         if(t.current || t.pending){
-          var actions=card(ctx,thread,'Tác vụ hiện tại',[t.current?'Mã tác vụ: '+t.current.triageId:t.pending==='submitting'?'Chưa rõ kết quả gửi; chưa xác định được mã tác vụ hiện tại.':'Yêu cầu đã tiếp nhận; chưa xác định được mã tác vụ hiện tại.']);
-          var reload=ctx.h('button',null,'Tải lại trạng thái hiện tại');reload.type='button';reload.disabled=t.fetching;
+          var actions=card(ctx,thread,'Current task',[t.current?'Task ID: '+t.current.triageId:t.pending==='submitting'?'Submission outcome unknown. The current task ID could not be determined.':'Request admitted. The current task ID could not be determined.']);
+          var reload=ctx.h('button',null,'Reload current state');reload.type='button';reload.disabled=t.fetching;
           reload.onclick=async function(){
             if(t.fetching)return;ctx.state.error=null;
-            if(t.pending==='submitting'&&!t.current){t.blocked=true;ctx.state.error='Chưa rõ kết quả gửi. Chưa có mã tác vụ để đọc lại từ hệ thống; không tự gửi lại.';ctx.renderAll();return;}
+            if(t.pending==='submitting'&&!t.current){t.blocked=true;ctx.state.error='Submission outcome unknown. No task ID is available to look up. The request will not be retried automatically.';ctx.renderAll();return;}
             if(t.pending&&t.pending!=='submitting'){var entry=t.entries.find(function(e){return e.activityId===t.pending;});var rec=ctx.state.activities[t.pending];
-              if(!entry){t.blocked=true;ctx.state.error='Không tìm thấy biên nhận thao tác. Các hành động tiếp theo đang tạm khóa.';ctx.renderAll();return;}
+              if(!entry){t.blocked=true;ctx.state.error='Activity receipt unavailable. Further actions are paused.';ctx.renderAll();return;}
               if(rec&&rec.terminal)await finish(ctx,t,entry);else {t.blocked=false;connect(ctx,t,entry);}return;}
             // A read owns only the attempt, admission phase and task snapshot it inspected.
             var readPending=t.pending;var readCurrent=t.current;var readAttempt=t.attempt;
@@ -184,9 +184,9 @@ ${TRIAGE_VIEW_HELPERS}
             t.fetching=true;t.inspecting=true;ctx.renderAll();
             try{var current=await ctx.apiCall('conversationTriageSession',{id:readCurrent.triageId});if(!ownsRead())return;
               // The prior task snapshot can remain readable while an answer is still running.
-              if(t.pending==='submitting'&&!(current.version>t.current.version)){t.blocked=true;ctx.state.error='Chưa rõ kết quả gửi. Hệ thống chưa ghi nhận phiên bản mới hơn; hãy tải lại sau khi kiểm tra, không tự gửi lại.';return;}
+              if(t.pending==='submitting'&&!(current.version>t.current.version)){t.blocked=true;ctx.state.error='Submission outcome unknown. No newer version is recorded. Check the task, then reload its state.';return;}
               t.current=current;t.pending=null;t.attempt=null;ctx.state.pendingSubmit=false;var latest=t.entries[t.entries.length-1];if(latest&&!latest.result)latest.result=current;t.blocked=current.status!=='needs-info'&&current.status!=='assessed';ctx.state.streamBroken=false;ctx.byId('conv-slice-fields').removeAttribute('data-triage-mode');}
-            catch(_){if(ownsRead()){t.blocked=true;ctx.state.error='Không thể đọc tác vụ hiện tại; các hành động tiếp theo đang tạm khóa.';}}
+            catch(_){if(ownsRead()){t.blocked=true;ctx.state.error='Unable to read the current task. Further actions are paused.';}}
             finally{t.fetching=false;t.inspecting=false;var deferred=t.deferredResult;t.deferredResult=null;if(deferred)void finish(ctx,t,deferred);if(isActive(ctx,t))ctx.renderAll();}
           };actions.appendChild(reload);
         }
@@ -194,9 +194,9 @@ ${TRIAGE_VIEW_HELPERS}
       submit:async function(ctx){
         var t=model(ctx);if(t.pending||t.fetching||t.blocked||ctx.state.streamBroken)return;
         var answering=!!(t.current&&t.current.status==='needs-info');var prompt=ctx.byId('conv-prompt-input');var value=prompt?prompt.value.trim():'';
-        if(!value||(!answering&&(!t.repositoryId.trim()||!t.title.trim()))){ctx.state.error='Vui lòng nhập đầy đủ mã kho, tiêu đề và mô tả vấn đề.';ctx.renderAll();return;}
+        if(!value||(!answering&&(!t.repositoryId.trim()||!t.title.trim()))){ctx.state.error='Repository, title and issue description are required.';ctx.renderAll();return;}
         if(t.current&&!answering)return;
-        var entry={text:answering?'Trả lời: '+value:t.title+'\n'+value,activityId:null,result:null};
+        var entry={text:answering?'Answer: '+value:t.title+'\n'+value,activityId:null,result:null};
         t.focusId=document.activeElement&&document.activeElement.id;t.attempt=entry;t.entries.push(entry);t.pending='submitting';t.blocked=false;ctx.state.pendingSubmit=true;ctx.state.error=null;ctx.renderAll();
         var payload=answering?{idempotencyKey:'triage-answer-'+crypto.randomUUID(),expectedVersion:t.current.version,questionId:t.questionId,answers:[value]}:{idempotencyKey:'triage-start-'+crypto.randomUUID(),repositoryId:t.repositoryId.trim(),issue:{title:t.title.trim(),body:value}};
         try {
@@ -213,7 +213,7 @@ ${TRIAGE_VIEW_HELPERS}
           var refused=error&&error.status>=400&&error.status<500;
           if(refused){t.pending=null;t.attempt=null;}
           t.blocked=refused?!!t.current:true;
-          if(isActive(ctx,t)){ctx.state.pendingSubmit=false;ctx.state.error=refused?'Yêu cầu bị từ chối. Bản nháp vẫn được giữ; hãy kiểm tra tác vụ hiện tại trước khi gửi lại.':'Chưa rõ kết quả gửi. Không tự gửi lại; hãy kiểm tra trạng thái từ hệ thống trước khi thao tác mới.';}
+          if(isActive(ctx,t)){ctx.state.pendingSubmit=false;ctx.state.error=refused?'Request refused. Your draft is saved. Check the current task before submitting again.':'Submission outcome unknown. Check the current state before sending another request.';}
         }
         finally{if(isActive(ctx,t))ctx.renderAll();}
       }

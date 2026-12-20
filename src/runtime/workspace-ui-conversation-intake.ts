@@ -22,24 +22,24 @@ export const CONVERSATION_INTAKE = String.raw`
       d=r.intake={id:r.receipt.id,state:"unknown"};
       ctx.state.error=null;
     }
-    if(r.autoTarget)thread.appendChild(mk("strong",null,"Tự động chọn Sửa lỗi cho "+r.autoTarget));
+    if(r.autoTarget)thread.appendChild(mk("strong",null,"Auto selected Fix bug for "+r.autoTarget));
     if(d||repairActive(r)){
       ctx.byId("conv-submit-btn").disabled=Boolean(!d||d.state!=="clarify");
     }
     if(!d){
-      card.appendChild(mk("p","muted","Mô tả mục tiêu, kết quả thực tế và kết quả mong đợi. Groq có thể trích thông tin và bắt đầu lượt sửa ngay."));
+      card.appendChild(mk("p","muted","Describe the goal, actual result and expected result. Send uses Groq for extraction and may start a repair immediately."));
     }else{
       var waiting=d.state==="clarify";
       if(waiting){
-        var fields={goal:"mục tiêu",observedBehavior:"điều đã xảy ra",expectedBehavior:"kết quả mong đợi"};
-        card.appendChild(mk("strong",null,"Bản nháp cho "+d.target));
+        var fields={goal:"goal",observedBehavior:"observed behavior",expectedBehavior:"expected behavior"};
+        card.appendChild(mk("strong",null,"Draft for "+d.target));
         Object.keys(fields).forEach(function(k){if(d.facts[k])card.appendChild(mk("p",null,fields[k]+": "+d.facts[k]));});
-        if(d.confirmText)card.appendChild(mk("p",null,d.version===1?"Sửa mô tả hoặc gửi nguyên văn để bắt đầu.":"Gửi nguyên văn để bắt đầu hoặc hủy để chỉnh sửa thêm."));
-        else if(d.mode==="repair"&&d.facts.goal&&d.facts.observedBehavior&&!d.facts.expectedBehavior)card.appendChild(mk("p",null,"Bạn mong đợi điều gì?"));
-        else card.appendChild(mk("p",null,"Vui lòng bổ sung "+Object.keys(fields).filter(function(k){return !d.facts[k];}).map(function(k){return fields[k];}).join(", ")+"."));
-      }else card.appendChild(mk("p",null,d.state==="unknown"?"Chưa rõ kết quả. Kiểm tra trạng thái hoặc liên hệ người vận hành.":"Đang kiểm tra mô tả…"));
-      if(d.state==="unknown")card.appendChild(btn(ctx,null,"Kiểm tra trạng thái",false,function(){void submitDescription(ctx,"status");}));
-      else card.appendChild(btn(ctx,null,"Hủy bản nháp",false,function(){void submitDescription(ctx,"cancel");}));
+        if(d.confirmText)card.appendChild(mk("p",null,d.version===1?"Edit your description or send it unchanged to start.":"Send unchanged to start, or cancel to edit further."));
+        else if(d.mode==="repair"&&d.facts.goal&&d.facts.observedBehavior&&!d.facts.expectedBehavior)card.appendChild(mk("p",null,"What did you expect?"));
+        else card.appendChild(mk("p",null,"Please provide"+Object.keys(fields).filter(function(k){return !d.facts[k];}).map(function(k){return fields[k];}).join(", ")+"."));
+      }else card.appendChild(mk("p",null,d.state==="unknown"?"Outcome unknown. Check status or contact the operator.":"Checking description…"));
+      if(d.state==="unknown")card.appendChild(btn(ctx,null,"Check status",false,function(){void submitDescription(ctx,"status");}));
+      else card.appendChild(btn(ctx,null,"Cancel draft",false,function(){void submitDescription(ctx,"cancel");}));
     }
     thread.appendChild(card);
   }

@@ -32,84 +32,84 @@ export function renderConversationUiHtml(
     review: svgIcon('<path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/>'),
   };
   return `<!DOCTYPE html>
-<html lang="vi">
+<html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>slop-loop — Studio Tác nhân Lập trình</title>
+  <title>slop-loop — Conversational Agent Studio</title>
   <style>${CONVERSATION_UI_STYLE}
 ${TASK_STYLE}</style>
 </head>
 <body class="studio-chat" data-repository="${/^[a-zA-Z0-9._:-]+$/u.test(repositoryId) ? repositoryId : ''}" data-initial-wf="${initialWorkflow}">
   <aside class="conv-sidebar">
     <div class="conv-brand">${svgIcon('<path d="M18.178 8c5.096 0 5.096 8 0 8-5.095 0-7.133-8-12.739-8-4.585 0-4.585 8 0 8 5.606 0 7.644-8 12.74-8z"/>')}<span>slop-loop</span></div>
-    <button id="rag-new" class="rag-only" type="button">${plusIcon}Đoạn chat mới</button>
-    ${repositoryName ? '<div class="muted">Kho mã phân tích: ' + escape(repositoryName) + '</div>' : ''}
-    <button type="button" id="task-new" class="task-only" lang="vi">${plusIcon}Đoạn chat mới</button>
-    <div class="conv-label">Chức năng</div>
-    <nav class="conv-nav" id="conv-wf-nav" aria-label="Điều hướng chức năng">
-      <button type="button" data-conv-wf="questions">${navIcons.questions}Hỏi về mã nguồn</button>
-      <button type="button" data-conv-wf="triage">${navIcons.triage}Phân tích vấn đề</button>
-      <button type="button" data-conv-wf="repair">${navIcons.repair}Sửa lỗi</button>
-      <button type="button" data-conv-wf="approval">${navIcons.approval}Phê duyệt</button>
-      <button type="button" data-conv-wf="recovery">${navIcons.recovery}Khôi phục tác vụ</button>
-      <button type="button" data-conv-wf="review">${navIcons.review}Đánh giá mã nguồn</button>
+    <button id="rag-new" class="rag-only" type="button">${plusIcon}New chat</button>
+    ${repositoryName ? '<div class="muted">Repository: ' + escape(repositoryName) + '</div>' : ''}
+    <button type="button" id="task-new" class="task-only" lang="en">${plusIcon}New chat</button>
+    <div class="conv-label">Workflows</div>
+    <nav class="conv-nav" id="conv-wf-nav" aria-label="Workflow navigation">
+      <button type="button" data-conv-wf="questions">${navIcons.questions}Ask codebase</button>
+      <button type="button" data-conv-wf="triage">${navIcons.triage}Triage issue</button>
+      <button type="button" data-conv-wf="repair">${navIcons.repair}Fix bug</button>
+      <button type="button" data-conv-wf="approval">${navIcons.approval}Inspect approval</button>
+      <button type="button" data-conv-wf="recovery">${navIcons.recovery}Task recovery</button>
+      <button type="button" data-conv-wf="review">${navIcons.review}Verified review</button>
     </nav>
     <div id="rag-history" class="rag-only"></div>
-    <div id="task-history" class="task-only" lang="vi"></div>
+    <div id="task-history" class="task-only" lang="en"></div>
     <details id="conv-operator">
-      <summary>Quyền truy cập</summary>
+      <summary>Operator access</summary>
       <div class="conv-operator-fields">
-        <label class="muted" for="conv-token-input">Mã truy cập (chỉ lưu trong bộ nhớ)</label>
-        <input class="conv-input" id="conv-token-input" type="password" placeholder="Nhập mã truy cập" autocomplete="off" />
-        <button type="button" id="conv-btn-token">Áp dụng</button>
+        <label class="muted" for="conv-token-input">Operator token (memory only)</label>
+        <input class="conv-input" id="conv-token-input" type="password" placeholder="Enter operator token" autocomplete="off" />
+        <button type="button" id="conv-btn-token">Apply token</button>
       </div>
     </details>
   </aside>
-  <aside hidden id="rag-panel" aria-label="Nguồn tham chiếu"></aside>
+  <aside hidden id="rag-panel" aria-label="Source references"></aside>
   <main class="conv-main">
     <header class="conv-topbar">
-      <strong class="other-title">Studio hội thoại</strong>
-      <strong class="rag-only" id="rag-project">${escape(questionRepo || 'Hỏi về mã nguồn')}</strong><span id="rag-title" class="rag-only"></span><span class="rag-only muted question-only">Chỉ đọc</span>
-      ${controlled ? '<span class="conv-badge">Dữ liệu kiểm soát</span>' : ''}
-      <span class="conv-badge" id="conv-status-badge">Sẵn sàng</span>
-      <div class="task-only task-heading" lang="vi"><strong id="task-title"></strong><span id="task-scope"></span></div>
+      <strong class="other-title">Conversational Studio</strong>
+      <strong class="rag-only" id="rag-project">${escape(questionRepo || 'Ask codebase')}</strong><span id="rag-title" class="rag-only"></span><span class="rag-only muted question-only">Read-only</span>
+      ${controlled ? '<span class="conv-badge">Controlled data</span>' : ''}
+      <span class="conv-badge" id="conv-status-badge">Ready</span>
+      <div class="task-only task-heading" lang="en"><strong id="task-title"></strong><span id="task-scope"></span></div>
       <span class="grow"></span>
-      <a class="conv-badge" href="/workspace">Không gian cũ (/workspace)</a>
-      <select id="conv-theme" aria-label="Giao diện" lang="vi">
-        <option value="paper">Giao diện · Sáng</option>
-        <option value="slate">Giao diện · Slate</option>
-        <option value="obsidian">Giao diện · Tối</option>
+      <a class="conv-badge" href="/workspace">Previous workspace (/workspace)</a>
+      <select id="conv-theme" aria-label="Theme" lang="en">
+        <option value="paper">Theme · Light</option>
+        <option value="slate">Theme · Slate</option>
+        <option value="obsidian">Theme · Dark</option>
       </select>
     </header>
     <section class="conv-thread" id="conv-thread" aria-live="polite"></section>
     <div class="conv-inspector">
       <details id="conv-inspector">
-        <summary>Chi tiết kỹ thuật &amp; giới hạn</summary>
+        <summary>Technical details &amp; limits</summary>
         <div id="conv-inspector-body" class="muted"></div>
       </details>
     </div>
     <div class="conv-composer-wrap">
       <form id="task-form" class="conv-composer hidden" autocomplete="off">
         <div class="conv-fields">
-          <label>Mã tác vụ<input class="conv-input" id="task" placeholder="Nhập mã tác vụ" required maxlength="128" /></label>
-          <label hidden>Phiên bản đã xác minh<input class="conv-input" id="version" placeholder="Phiên bản đã xác minh" maxlength="256" /></label>
-          <button id="task-submit" class="primary">Kiểm tra tác vụ</button>
+          <label>Task ID<input class="conv-input" id="task" placeholder="Enter task ID" required maxlength="128" /></label>
+          <label hidden>Verified version<input class="conv-input" id="version" placeholder="Verified version" maxlength="256" /></label>
+          <button id="task-submit" class="primary">Inspect task</button>
         </div>
         <div class="conv-actions" id="actions"></div>
         <div id="task-status" role="status"></div>
       </form>
       <form class="conv-composer hidden" id="approval-form" autocomplete="off">
-        <label>Mã phiên sửa lỗi<input class="conv-input" id="experiment" placeholder="Nhập mã phiên" required pattern="[A-Za-z0-9][A-Za-z0-9._:&#45;]{0,127}" /></label>
-        <button class="primary">Mở phê duyệt</button>
+        <label>Experiment ID<input class="conv-input" id="experiment" placeholder="Enter experiment ID" required pattern="[A-Za-z0-9][A-Za-z0-9._:&#45;]{0,127}" /></label>
+        <button class="primary">Open approval</button>
       </form>
       <form class="conv-composer" id="conv-composer-form">
-        ${prepared ? '<div id="target-controls" class="conv-fields"><label>Dự án Python<select class="conv-input" id="python-target" required disabled></select></label><span id="target-workflows" role="status">Nhập mã truy cập để tải danh sách dự án.</span></div>' : ''}
-        ${auto ? '<div id="auto-controls" class="hidden"><label><input type="checkbox" id="auto-mode"> Tự động</label> <span>Gemini phân loại yêu cầu ở dịch vụ bên ngoài. Groq trích xuất thông tin sửa lỗi. Nhấn Gửi có thể bắt đầu hỏi đáp hoặc sửa lỗi ngay.</span></div>' : ''}
+        ${prepared ? '<div id="target-controls" class="conv-fields"><label>Python project<select class="conv-input" id="python-target" required disabled></select></label><span id="target-workflows" role="status">Apply an operator token to load projects.</span></div>' : ''}
+        ${auto ? '<div id="auto-controls" class="hidden"><label><input type="checkbox" id="auto-mode"> Auto</label> <span>Gemini classifies requests through an external service. Groq extracts repair details. Send can start a question or repair immediately.</span></div>' : ''}
         <div class="conv-fields hidden" id="conv-slice-fields"></div>
         <div class="conv-composer-row">
-          <textarea id="conv-prompt-input" rows="2" aria-label="Yêu cầu hội thoại" placeholder="Đặt câu hỏi về mã nguồn hoặc mô tả lỗi cần sửa..."></textarea>
-          <button type="submit" class="primary" id="conv-submit-btn">Gửi</button>
+          <textarea id="conv-prompt-input" rows="2" aria-label="Conversation request" placeholder="Ask a repository question or describe the bug..."></textarea>
+          <button type="submit" class="primary" id="conv-submit-btn">Send</button>
         </div>
         <div class="rag-only rag-meta question-only"><span id="rag-repo"></span><span>${escape(questionModel)}</span></div>
       </form>

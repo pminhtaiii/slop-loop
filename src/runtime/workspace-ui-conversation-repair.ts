@@ -35,40 +35,40 @@ ${REPAIR_OUTCOME}
 ${CONVERSATION_INTAKE}
 ${REPAIR_FIELDS}
   var approvalMessages=new Map([
-    ["Stream broken or pending","Đang gửi quyết định hoặc mất kết nối."],
-    ["No pending approval","Không có yêu cầu chờ phê duyệt."],
-    ["No approval loaded","Chưa tải được yêu cầu phê duyệt."],
-    ["Control not waiting","Tác vụ hiện không chờ phê duyệt."],
-    ["Control versions disagree. Reload owner state.","Phiên bản điều khiển không khớp. Hãy tải lại trạng thái."],
-    ["Invalid digest","Mã kiểm tra nội dung không hợp lệ."],
-    ["Invalid request version","Phiên bản yêu cầu không hợp lệ."],
-    ["Invalid page count","Số trang đối chiếu không hợp lệ."],
-    ["Missing summary elements","Thiếu nội dung cần thiết để phê duyệt."],
-    ["Inspection missing or mismatched","Nội dung đối chiếu bị thiếu hoặc không khớp."]
+    ["Stream broken or pending","A decision is pending or the connection was lost."],
+    ["No pending approval","No pending approval."],
+    ["No approval loaded","Approval request unavailable."],
+    ["Control not waiting","The task is not waiting for approval."],
+    ["Control versions disagree. Reload owner state.","Control versions disagree. Reload owner state."],
+    ["Invalid digest","Invalid presentation digest."],
+    ["Invalid request version","Invalid request version."],
+    ["Invalid page count","Invalid inspection page count."],
+    ["Missing summary elements","Required approval details are missing."],
+    ["Inspection missing or mismatched","Inspection missing or mismatched."]
   ]);
   function renderApproval(thread,ctx,exp){
     var r=ctx.state.repair,app=r.approval,h=ctx.h,card=h("div","conv-card approval");
-    add(card,[add(h("div","conv-actions"),[h("strong",null,"Phê duyệt và điều khiển"),btn(ctx,null,"Tải lại trạng thái",r.admitting||(r.busy&&!ctx.state.streamBroken),function(){void reloadState(ctx,r.experimentId);})])]);
+    add(card,[add(h("div","conv-actions"),[h("strong",null,"Approval and control"),btn(ctx,null,"Reload owner state",r.admitting||(r.busy&&!ctx.state.streamBroken),function(){void reloadState(ctx,r.experimentId);})])]);
     if(r.supersededAlert){var sup=h("div","conv-card error");sup.setAttribute("role","alert");card.appendChild(add(sup,[h("p",null,r.supersededAlert)]));}
     var ctrl=app&&app.control;
     if(ctrl&&exp&&exp.control&&
         (ctrl.mode==="rejected"||(ctrl.version===exp.control.controlVersion&&(exp.status==="waiting-approval"||(exp.status==="waiting-info"&&clarificationAnswered(exp)))&&(ctrl.mode==="runnable"||ctrl.mode==="approved")))){
-      var fb=mk("textarea","conv-input");fb.placeholder="Hướng dẫn điều chỉnh (không bắt buộc)";fb.setAttribute("aria-label","Hướng dẫn điều chỉnh");fb.value=r.reviseFeedback||"";fb.addEventListener("input",function(){r.reviseFeedback=fb.value;});
+      var fb=mk("textarea","conv-input");fb.placeholder="Revision instructions (optional)";fb.setAttribute("aria-label","Revision instructions");fb.value=r.reviseFeedback||"";fb.addEventListener("input",function(){r.reviseFeedback=fb.value;});
       var dr=h("div","conv-actions");
-      (ctrl.mode==="rejected"?[["revise",null,"Điều chỉnh tác vụ"]]:[["resume","primary","Tiếp tục tác vụ"]]).forEach(function(c){dr.appendChild(btn(ctx,c[1],c[2],r.decisionSubmitting||ctx.state.streamBroken,function(){var ec=exp&&exp.control;if(!ec||!Number.isSafeInteger(ec.taskVersion)||ec.taskVersion<1||!Number.isSafeInteger(ec.controlVersion)||ec.controlVersion<0){ctx.state.error="Chưa có phiên bản điều khiển hợp lệ. Hãy tải lại trạng thái.";return void ctx.renderAll();}var b={kind:c[0],expectedTaskVersion:ec.taskVersion,expectedControlVersion:ec.controlVersion,idempotencyKey:key("dir")};if(r.decisionRef&&c[0]==="resume")b.decisionRef=r.decisionRef;if(hasT(fb.value))b.feedback=fb.value.trim();void postAct(ctx,"repairContinueAsync",{id:r.experimentId},b,"decisionSubmitting",false);}));});
-      return void thread.appendChild(add(card,[ctrl.mode!=="rejected"?h("p","ok-text",(exp.status==="waiting-info"?"Đã ghi câu trả lời. Bấm Tiếp tục tác vụ để chạy tiếp.":"Đã chấp thuận. Bấm Tiếp tục tác vụ để chạy tiếp.")):h("p","bad-text","Đã từ chối. Tác vụ chờ chỉ dẫn."),fb,dr]));
+      (ctrl.mode==="rejected"?[["revise",null,"Revise task"]]:[["resume","primary","Resume task"]]).forEach(function(c){dr.appendChild(btn(ctx,c[1],c[2],r.decisionSubmitting||ctx.state.streamBroken,function(){var ec=exp&&exp.control;if(!ec||!Number.isSafeInteger(ec.taskVersion)||ec.taskVersion<1||!Number.isSafeInteger(ec.controlVersion)||ec.controlVersion<0){ctx.state.error="Control versions unavailable. Reload owner state.";return void ctx.renderAll();}var b={kind:c[0],expectedTaskVersion:ec.taskVersion,expectedControlVersion:ec.controlVersion,idempotencyKey:key("dir")};if(r.decisionRef&&c[0]==="resume")b.decisionRef=r.decisionRef;if(hasT(fb.value))b.feedback=fb.value.trim();void postAct(ctx,"repairContinueAsync",{id:r.experimentId},b,"decisionSubmitting",false);}));});
+      return void thread.appendChild(add(card,[ctrl.mode!=="rejected"?h("p","ok-text",(exp.status==="waiting-info"?"Answer recorded. Select Resume task to continue.":"Approved. Select Resume task to continue.")):h("p","bad-text","Rejected. The task is waiting for direction."),fb,dr]));
     }
     var pres=app&&app.presentation;
-    if(!pres||!ctrl||ctrl.mode!=="waiting"||(exp&&exp.status!=="waiting-approval"))return void thread.appendChild(add(card,[h("p","muted",(!exp||(exp.status==="waiting-approval"&&(!ctrl||ctrl.mode==="waiting"))?"Chưa có chi tiết phê duyệt. Hãy tải lại trạng thái.":"Không có yêu cầu chờ phê duyệt.")+(ctrl&&ctrl.mode?" Trạng thái điều khiển: "+ctrl.mode:"")),add(h("div","conv-actions"),[btn(ctx,"primary","Chấp thuận",true),btn(ctx,"danger","Từ chối",true)])]));
+    if(!pres||!ctrl||ctrl.mode!=="waiting"||(exp&&exp.status!=="waiting-approval"))return void thread.appendChild(add(card,[h("p","muted",(!exp||(exp.status==="waiting-approval"&&(!ctrl||ctrl.mode==="waiting"))?"Approval details unavailable. Reload owner state.":"No pending approval.")+(ctrl&&ctrl.mode?" Control: "+ctrl.mode:"")),add(h("div","conv-actions"),[btn(ctx,"primary","Approve Action",true),btn(ctx,"danger","Reject",true)])]));
     var el=pres.elements||{},grid=h("div","conv-kv");
-    [["Hành động",el.action],["Lý do",el.necessity],["Phạm vi",Array.isArray(el.targets)?el.targets.join(", "):el.targets],["Hệ quả và rủi ro",el.consequences],["Xác minh",el.verificationStatus],["Mã kiểm tra nội dung",pres.presentationDigest],["Phiên bản yêu cầu / điều khiển",String(pres.requestVersion||"?")+" / "+String(ctrl.version)]].forEach(function(p){kv(grid,ctx,p[0],String(p[1]||"Chưa có"));});
+    [["Action",el.action],["Reason",el.necessity],["Scope",Array.isArray(el.targets)?el.targets.join(", "):el.targets],["Consequences and risks",el.consequences],["Verification",el.verificationStatus],["Presentation digest",pres.presentationDigest],["Request / control version",String(pres.requestVersion||"?")+" / "+String(ctrl.version)]].forEach(function(p){kv(grid,ctx,p[0],String(p[1]||"Unavailable"));});
     card.appendChild(grid);
     var ins=app.inspection;
-    if(ins&&Array.isArray(ins.pages)&&ins.pages.length){var det=mk("details","conv-artifact");det.appendChild(h("summary","conv-artifact-head","Xem hành động chính xác ("+ins.pages.length+" trang)"));ins.pages.forEach(function(pg,i){add(det,[h("div","conv-artifact-head","Trang "+(i+1)+" / "+ins.pages.length),h("pre",null,String(pg))]);});card.appendChild(det);}
-    else card.appendChild(h("p","bad-text","Không có nội dung hành động để đối chiếu."));
-    var err=consentErr(ctx.state,app,exp);if(err)card.appendChild(h("p","bad-text","Chưa thể phê duyệt: "+(approvalMessages.get(err)||"Hãy tải lại trạng thái.")));
+    if(ins&&Array.isArray(ins.pages)&&ins.pages.length){var det=mk("details","conv-artifact");det.appendChild(h("summary","conv-artifact-head","Inspect exact action ("+ins.pages.length+" pages)"));ins.pages.forEach(function(pg,i){add(det,[h("div","conv-artifact-head","Page "+(i+1)+" / "+ins.pages.length),h("pre",null,String(pg))]);});card.appendChild(det);}
+    else card.appendChild(h("p","bad-text","Inspection pages unavailable."));
+    var err=consentErr(ctx.state,app,exp);if(err)card.appendChild(h("p","bad-text","Approval unavailable: "+(approvalMessages.get(err)||"Reload owner state.")));
     var acts=h("div","conv-actions");
-    [["Chấp thuận","primary","approve"],["Từ chối","danger","reject"]].forEach(function(c){acts.appendChild(btn(ctx,c[1],c[0],Boolean(err),function(){if(ctx.state.workflow==="repair"&&r.approval===app&&r.experiment===exp&&!consentErr(ctx.state,app,exp))void postAct(ctx,"repairDecisionAsync",{id:r.experimentId},{presentationDigest:pres.presentationDigest,expectedVersion:pres.requestVersion,decision:c[2],idempotencyKey:key("dec")},"decisionSubmitting",true);}));});
+    [["Approve Action","primary","approve"],["Reject","danger","reject"]].forEach(function(c){acts.appendChild(btn(ctx,c[1],c[0],Boolean(err),function(){if(ctx.state.workflow==="repair"&&r.approval===app&&r.experiment===exp&&!consentErr(ctx.state,app,exp))void postAct(ctx,"repairDecisionAsync",{id:r.experimentId},{presentationDigest:pres.presentationDigest,expectedVersion:pres.requestVersion,decision:c[2],idempotencyKey:key("dec")},"decisionSubmitting",true);}));});
     if(picker&&!err&&det){
       for(var action of acts.children)action.disabled=true;
       det.addEventListener("toggle",function(){if(det.open)for(var action of acts.children)action.disabled=false;});
@@ -86,26 +86,30 @@ ${REPAIR_FIELDS}
       initMeta(ctx.state.repair);if(!ctx.state.repair.inspectOnly){ensureFields(ctx);void loadCatalog(ctx);}
       var r=ctx.state.repair,exp=r.experiment,h=ctx.h;
       intakeControls(ctx,thread);
-      if(r.hostMissing){var hc=h("div","conv-card error");hc.setAttribute("role","alert");thread.appendChild(add(hc,[h("strong",null,"REAL_REPAIR_HOST_REQUIRED"),h("p",null,"Khởi động Studio với --host hoặc --target.")]));}
-      if(r.submittedBug||r.experimentId){var b=r.submittedBug;thread.appendChild(b?add(h("div","conv-bubble"),[h("strong",null,"Phạm vi sửa: "+b.repositoryId+(b.checkSetId?" ("+b.checkSetId+")":"")),h("p",null,b.goal),h("p","muted","Thực tế: "+b.observedBehavior+" | Mong đợi: "+b.expectedBehavior),b.reproduction?h("p","mono","Kiểm thử: "+b.reproduction):null]):add(h("div","conv-bubble"),[h("strong",null,"Lượt sửa "+r.experimentId),h("p","muted","Lượt sửa lỗi")]));}
+      if(r.hostMissing){var hc=h("div","conv-card error");hc.setAttribute("role","alert");thread.appendChild(add(hc,[h("strong",null,"REAL_REPAIR_HOST_REQUIRED"),h("p",null,"Start Studio with --host or --target.")]));}
+      if(r.submittedBug||r.experimentId){var b=r.submittedBug;thread.appendChild(b?add(h("div","conv-bubble"),[h("strong",null,"Repair target: "+b.repositoryId+(b.checkSetId?" ("+b.checkSetId+")":"")),h("p",null,b.goal),h("p","muted","Observed: "+b.observedBehavior+" | Expected: "+b.expectedBehavior),b.reproduction?h("p","mono","Checks: "+b.reproduction):null]):add(h("div","conv-bubble"),[h("strong",null,"Experiment "+r.experimentId),h("p","muted","Repair experiment")]));}
       else if(!r.hostMissing){
         var repositories=r.catalog&&r.catalog.repositoryIds;
         var project=!picker&&Array.isArray(repositories)&&repositories.length===1?repositories[0]:null;
-        thread.appendChild(add(h("div","conv-card rag-welcome"),[h("strong",null,"Sửa lỗi"),project?h("p","muted","Kho mã nguồn: "+project):null]));
+        thread.appendChild(add(h("div","conv-card rag-welcome"),[
+          h("strong",null,"Fix bug"),
+          !picker?h("p","muted","Describe the bug below, then select Continue to add details."):null,
+          project?h("p","muted","Repository: "+project):null
+        ]));
       }
-      if(r.experimentId&&r.submittedBug){var link=h("a","muted","Mở lại lượt sửa "+r.experimentId);link.href="/conversation/repair?experimentId="+encodeURIComponent(r.experimentId);thread.appendChild(link);}
+      if(r.experimentId&&r.submittedBug){var link=h("a","muted","Reopen experiment "+r.experimentId);link.href="/conversation/repair?experimentId="+encodeURIComponent(r.experimentId);thread.appendChild(link);}
       r.commentarySeen={};r.activityIds.forEach(function(aid){ctx.renderActivityDetails(thread,aid,aid===r.pendingActivityId);});
-      if(r.readUncertain)thread.appendChild(h("p","bad-text","Chưa rõ kết quả. Tải lại trạng thái trước khi bắt đầu lượt sửa khác."));
+      if(r.readUncertain)thread.appendChild(h("p","bad-text","Outcome unknown. Reload owner state before starting another repair."));
       if(exp){
         var st=stageState(exp);
         var answer=h("div","conv-card rag-answer");
         answer.appendChild(h("div","rag-name","slop-loop"));
         renderResult(answer,ctx,exp,st);
         var tools=h("div","rag-tools");
-        tools.appendChild(ragCopy("Sao chép mã lượt sửa",exp.id));
+        tools.appendChild(ragCopy("Copy experiment ID",exp.id));
         answer.appendChild(tools);
         thread.appendChild(answer);
-        if(st.ms.length){var md=mk("details","conv-activity");md.appendChild(h("summary",null,"Các mốc đã ghi ("+st.ms.length+")"));st.ms.forEach(function(m){if(m)md.appendChild(h("div","conv-event",(m.kind||"event")+": "+(m.summary||m.outcome||"")));});thread.appendChild(md);}
+        if(st.ms.length){var md=mk("details","conv-activity");md.appendChild(h("summary",null,"Recorded milestones ("+st.ms.length+")"));st.ms.forEach(function(m){if(m)md.appendChild(h("div","conv-event",(m.kind||"event")+": "+(m.summary||m.outcome||"")));});thread.appendChild(md);}
         if(exp.status==="waiting-info")renderClarification(thread,ctx,exp);
       }
       if(tasklessIntake(exp)){if(exp.status==="waiting-info")renderIntake(thread,ctx,exp);}
@@ -123,21 +127,21 @@ ${REPAIR_FIELDS}
       if(goal&&!r.manualDetails&&(!obs||!ex)){
         r.manualDetails=true;ctx.state.error="";ctx.renderAll();var next=!obs?oEl:eEl;if(next)next.focus();return;
       }
-      var bad=[[!goal,pEl,"Bạn muốn sửa lỗi gì?"],[!obs,oEl,"Đã xảy ra điều gì?"],[!ex,eEl,"Bạn mong đợi điều gì?"]].find(function(x){return x[0];});
+      var bad=[[!goal,pEl,"What would you like to fix?"],[!obs,oEl,"What happened?"],[!ex,eEl,"What did you expect?"]].find(function(x){return x[0];});
       if(bad){ctx.state.error=bad[2];if(bad[1]&&bad[1].focus)bad[1].focus();return void ctx.renderAll();}
       var repoEl=byId("conv-repair-repo"),checkEl=byId("conv-repair-checkset");
       var repo=val(repoEl),cs=val(checkEl),catalog=r.catalog;
       if(!catalog){
-        ctx.state.error="Chưa có danh mục sửa lỗi. Kiểm tra quyền vận hành và máy chủ sửa lỗi.";
+        ctx.state.error="Repair catalog unavailable. Check operator access and the repair host.";
         return void ctx.renderAll();
       }
       if(!repo||!Array.isArray(catalog.repositoryIds)||!catalog.repositoryIds.includes(repo)){
-        r.manualDetails=true;ctx.state.error="Chọn kho mã nguồn trong danh mục.";
+        r.manualDetails=true;ctx.state.error="Choose a repository from the catalog.";
         repoEl.focus();
         return void ctx.renderAll();
       }
       if(!cs||!Array.isArray(catalog.checkSetIds)||!catalog.checkSetIds.includes(cs)){
-        r.manualDetails=true;ctx.state.error="Chọn bộ kiểm thử trong danh mục.";
+        r.manualDetails=true;ctx.state.error="Choose a check set from the catalog.";
         checkEl.focus();
         return void ctx.renderAll();
       }

@@ -412,13 +412,12 @@ test('Unsupported answers show limitations, follow-up opens distinct stream, exp
   const uiInsuff = await startWorkspaceUiServer({ standalone: true, token, port: 0, uc02TargetUrl: uc02Insuff.origin });
   try {
     const dom = mountStudioDom({ baseUrl: uiInsuff.url, token, innerWidth: 390 });
-    assert.match(dom.html, /@media \(max-width: 840px\)/u);
-    assert.match(dom.html, /overflow-x: auto/u);
+    assert.match(dom.html, /@media \(max-width: 760px\)\s*\{[^]*?\.conv-nav\s*\{[^}]*overflow-x: auto/u);
 
     required(dom.ids.get('conv-prompt-input')).value = 'Are retries tested?';
     required(dom.ids.get('conv-composer-form')).submit();
     await settle(15);
-    assert.match(dom.thread().textContent, /Giới hạn/u);
+    assert.match(dom.thread().textContent, /Limitations/u);
     assert.match(dom.thread().textContent, /Fixture tests are excluded from index/u);
   } finally {
     await uiInsuff.close();
@@ -449,9 +448,9 @@ test('Unsupported answers show limitations, follow-up opens distinct stream, exp
     required(dom.ids.get('conv-prompt-input')).value = 'Third question after expiry';
     required(dom.ids.get('conv-composer-form')).submit();
     await settle(15);
-    assert.match(dom.thread().textContent, /Phiên đã hết hạn/u);
+    assert.match(dom.thread().textContent, /This session expired/u);
     const postsBeforeFreshClick = dom.requests.filter(r => r.method === 'POST').length;
-    dom.button('Tạo câu hỏi mới').click();
+    dom.button('New question').click();
     await settle(4);
     assert.equal(dom.requests.filter(r => r.method === 'POST').length, postsBeforeFreshClick, 'Must not auto-submit fresh question');
     assert.equal(required(dom.ids.get('conv-prompt-input')).value, 'Third question after expiry');
@@ -529,8 +528,8 @@ test('Malformed SSE frame disables actions pending authorized refresh, and share
   required(malformedDom.ids.get('conv-composer-form')).submit();
   await settle(10);
   assert.equal(required(malformedDom.ids.get('conv-submit-btn')).disabled, true, 'Malformed SSE must disable submit');
-  assert.match(malformedDom.thread().textContent, /Sự kiện hoạt động không hợp lệ/u);
-  malformedDom.button('Làm mới trạng thái phiên').click();
+  assert.match(malformedDom.thread().textContent, /Invalid activity event/u);
+  malformedDom.button('Refresh session state').click();
   await settle(10);
   assert.equal(refreshCount, 1);
   assert.equal(required(malformedDom.ids.get('conv-submit-btn')).disabled, false);
@@ -606,7 +605,7 @@ test('Malformed SSE frame disables actions pending authorized refresh, and share
   }
   assert.equal(lastEventHeaders[0], null);
   assert.equal(lastEventHeaders[1], '1', 'Reconnect must send Last-Event-ID: 1');
-  assert.match(sseDom.thread().textContent, /Mất kết nối lịch sử hoạt động sau các lần thử lại giới hạn/u);
+  assert.match(sseDom.thread().textContent, /The activity stream disconnected after retries/u);
 
   // Triggering the 45s silence timer on a quiet open stream aborts and schedules reconnect (1000ms).
   const silenceDelays: number[] = [];
@@ -659,7 +658,7 @@ test('Malformed SSE frame disables actions pending authorized refresh, and share
   assert.equal(silenceDelays.includes(1000), true, '45s silence must schedule 1000ms reconnect');
 });
 
-test('Vietnamese questions welcome fills examples without submitting, separates outcome kinds, isolates sources across sessions, and restores focus', () => {
+test('questions welcome omits suggestions, separates outcome kinds, isolates sources across sessions, and restores focus', () => {
   class QEl {
     tagName: string;
     className = '';
@@ -809,11 +808,7 @@ test('Vietnamese questions welcome fills examples without submitting, separates 
      bindRagKeys();
      sliceHandlers.questions.render(thread, ctx);
      var welcomeText = thread.allText();
-     var exBtn = thread.querySelector('.rag-example');
-     exBtn.click();
-     var filledText = nodes['conv-prompt-input'].value;
-     var promptFocusedAfterExample = nodes['conv-prompt-input'].focused;
-     var turnsAfterExample = state.questions.turns.length;
+     var hasExample = Boolean(thread.querySelector('.rag-example'));
 
      // Render answered turn with citation, open via button, close via Escape -> focus restored
      state.questions.turns = [{
@@ -860,7 +855,7 @@ test('Vietnamese questions welcome fills examples without submitting, separates 
      syncRagShell();
      var repairTitle = nodes['rag-title'].textContent;
 
-     ({ welcomeText, filledText, promptFocusedAfterExample, turnsAfterExample, panelOpen, panelClosedOnSync, focusRestored, kinds, repairTitle })`,
+     ({ welcomeText, hasExample, panelOpen, panelClosedOnSync, focusRestored, kinds, repairTitle })`,
     {
       thread,
       ctx,
@@ -889,9 +884,7 @@ test('Vietnamese questions welcome fills examples without submitting, separates 
     },
   ) as {
     welcomeText: string;
-    filledText: string;
-    promptFocusedAfterExample: boolean;
-    turnsAfterExample: number;
+    hasExample: boolean;
     panelOpen: boolean;
     panelClosedOnSync: boolean;
     focusRestored: boolean;
@@ -899,21 +892,19 @@ test('Vietnamese questions welcome fills examples without submitting, separates 
     repairTitle: string;
   };
 
-  assert.match(result.welcomeText, /Dự án: Demo Repo/u);
-  assert.match(result.welcomeText, /Chỉ đọc/u);
-  assert.ok(result.filledText.length > 0);
-  assert.equal(result.promptFocusedAfterExample, true);
-  assert.equal(result.turnsAfterExample, 0, 'Example button must not auto-submit');
+  assert.match(result.welcomeText, /Project: Demo Repo/u);
+  assert.match(result.welcomeText, /Read-only/u);
+  assert.equal(result.hasExample, false);
   assert.equal(result.panelOpen, true);
   assert.equal(result.panelClosedOnSync, true, 'Switching sessions must close open source panel');
   assert.equal(result.focusRestored, true, 'Escape must restore focus to citation trigger');
   assert.equal(triageHistoryCalled, true, 'syncRagShell must preserve triage history branch');
-  assert.equal(result.repairTitle, 'Sửa lỗi', 'syncRagShell must preserve repair history branch');
+  assert.equal(result.repairTitle, 'Fix bug', 'syncRagShell must preserve repair history branch');
   assert.equal(lastStatus, '');
 
   for (const row of result.kinds) {
     assert.equal(row.hasSources, false, `${row.kind} must not show fake citations`);
-    assert.doesNotMatch(row.text, /Đã trả lời/u, `${row.kind} must not report Answered`);
+    assert.doesNotMatch(row.text, /\bAnswered\b/u, `${row.kind} must not report Answered`);
   }
 
   // Default static workflow heading in #rag-project must not be labeled as a project name.
@@ -921,7 +912,7 @@ test('Vietnamese questions welcome fills examples without submitting, separates 
     'conv-slice-fields': new QEl('div'),
     'conv-submit-btn': new QEl('button'),
     'conv-prompt-input': new QEl('textarea'),
-    'rag-project': Object.assign(new QEl('strong'), { textContent: 'Hỏi đáp mã nguồn' }),
+    'rag-project': Object.assign(new QEl('strong'), { textContent: 'Ask codebase' }),
   };
   const noRepoThread = new QEl('section');
   const noRepoState = { ...state, target: null, questions: { ...state.questions, project: null, turns: [] } };
@@ -944,6 +935,6 @@ test('Vietnamese questions welcome fills examples without submitting, separates 
       document: { body: new QEl('body'), createElement: (tag: string) => new QEl(tag), addEventListener: () => undefined },
     },
   );
-  assert.doesNotMatch(noRepoThread.allText(), /Dự án:\s*Hỏi đáp mã nguồn/u, 'Default workflow heading must not be presented as a project name');
-  assert.match(noRepoThread.allText(), /Chỉ đọc/u);
+  assert.doesNotMatch(noRepoThread.allText(), /Project:\s*Ask codebase/u, 'Default workflow heading must not be presented as a project name');
+  assert.match(noRepoThread.allText(), /What would you like to know about the codebase\?/u);
 });

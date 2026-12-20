@@ -153,8 +153,8 @@ ${CONVERSATION_STEPS}
         else rec.expanded = details.open;
       }
     });
-    var sum = h("summary", null, rec.terminal ? (rec.events.length + " bước · " + displayKind(rec.events[rec.events.length - 1].kind)) : "Đang xử lý… (" + rec.events.length + " bước)");
-    if (answered) sum.textContent="Chi tiết · "+rec.events.length+" bước";
+    var sum = h("summary", null, rec.terminal ? (rec.events.length + " steps · " + displayKind(rec.events[rec.events.length - 1].kind)) : "Working… (" + rec.events.length + " steps)");
+    if (answered) sum.textContent="Details · "+rec.events.length+" steps";
     details.appendChild(sum);
     rec.events.forEach(function (ev) {
       var row = h("div", "conv-log");
@@ -206,7 +206,7 @@ ${TASK_CONVERSATION_SCRIPT}
     var prompt = byId("conv-prompt-input");
     if(state.workflow==="triage"){
       clearEl(byId("conv-slice-fields"));
-      byId("conv-submit-btn").textContent="Gửi";
+      byId("conv-submit-btn").textContent="Send";
     }else if(state.workflow==="questions"||state.workflow==="repair"){
       prev.draft = prev.intake?"":prompt && prompt.value;
       prev.blocked = state.streamBroken || state.pendingSubmit || Boolean(prev.busy);
@@ -231,7 +231,7 @@ ${TASK_CONVERSATION_SCRIPT}
       prompt.oninput = null;
       prompt.required = prompt.disabled = false;
       prompt.value = next.draft || "";
-      prompt.setAttribute("aria-label","Yêu cầu hội thoại");
+      prompt.setAttribute("aria-label","Conversation request");
     }
     prev.error = state.error;
     prev.statusLabel = state.statusLabel;
@@ -280,7 +280,7 @@ ${TASK_CONVERSATION_SCRIPT}
     if (state.error) {
       var errCard = h("div", "conv-card error");
       errCard.setAttribute("role", "alert");
-      errCard.appendChild(h("strong", null, "Thông báo"));
+      errCard.appendChild(h("strong", null, "Notice"));
       errCard.appendChild(h("p", null, formatSafeError(state.error)));
       thread.appendChild(errCard);
     }
