@@ -3,6 +3,7 @@
  * Keeps credentials in memory only, detaches readers cleanly on switch, and forbids status polling.
  */
 
+import { CONVERSATION_FEEDBACK_VI } from './workspace-ui-03-feedback.ts';
 import { CONVERSATION_AUTO } from './workspace-ui-conversation-auto.ts';
 import { CONVERSATION_TARGETS } from './workspace-ui-conversation-targets.ts';
 import { CONVERSATION_STREAM } from './workspace-ui-conversation-stream.ts';
@@ -84,7 +85,11 @@ export const CONVERSATION_UI_SCRIPT = String.raw`(function () {
     if (state.workflow === "repair" && label.startsWith("Running (")) label = "Waiting for an update";
     state.statusLabel = label;
     var badge = byId("conv-status-badge");
-    if (badge) badge.textContent = label;
+    if (badge) {
+      badge.setAttribute("role", "status");
+      badge.setAttribute("aria-live", "polite");
+      badge.textContent = displayStatus(label);
+    }
   }
 
   function routeUrl(name, params) {
@@ -120,11 +125,13 @@ export const CONVERSATION_UI_SCRIPT = String.raw`(function () {
       err.status = res.status;
       err.code = typeof code === "string" ? code : "HTTP_" + res.status;
       err.payload = parsed;
+      err.safeMessage = formatSafeError(msg, res.status, err.code);
       throw err;
     }
     return parsed && Object.prototype.hasOwnProperty.call(parsed, "result") ? parsed.result : parsed;
   }
 
+${CONVERSATION_FEEDBACK_VI}
 ${CONVERSATION_TARGETS}
 ${CONVERSATION_AUTO}
 ${CONVERSATION_STREAM}
@@ -146,7 +153,7 @@ ${CONVERSATION_STEPS}
         else rec.expanded = details.open;
       }
     });
-    var sum = h("summary", null, rec.terminal ? (rec.events.length + " steps · " + rec.events[rec.events.length - 1].kind) : "Working… (" + rec.events.length + " steps)");
+    var sum = h("summary", null, rec.terminal ? (rec.events.length + " bước · " + displayKind(rec.events[rec.events.length - 1].kind)) : "Đang xử lý… (" + rec.events.length + " bước)");
     if (answered) sum.textContent="Chi tiết · "+rec.events.length+" bước";
     details.appendChild(sum);
     rec.events.forEach(function (ev) {
@@ -199,7 +206,7 @@ ${TASK_CONVERSATION_SCRIPT}
     var prompt = byId("conv-prompt-input");
     if(state.workflow==="triage"){
       clearEl(byId("conv-slice-fields"));
-      byId("conv-submit-btn").textContent="Send";
+      byId("conv-submit-btn").textContent="Gửi";
     }else if(state.workflow==="questions"||state.workflow==="repair"){
       prev.draft = prev.intake?"":prompt && prompt.value;
       prev.blocked = state.streamBroken || state.pendingSubmit || Boolean(prev.busy);
@@ -224,7 +231,7 @@ ${TASK_CONVERSATION_SCRIPT}
       prompt.oninput = null;
       prompt.required = prompt.disabled = false;
       prompt.value = next.draft || "";
-      prompt.setAttribute("aria-label","Conversation request");
+      prompt.setAttribute("aria-label","Yêu cầu hội thoại");
     }
     prev.error = state.error;
     prev.statusLabel = state.statusLabel;
@@ -273,19 +280,16 @@ ${TASK_CONVERSATION_SCRIPT}
     if (state.error) {
       var errCard = h("div", "conv-card error");
       errCard.setAttribute("role", "alert");
-      errCard.appendChild(h("strong", null, "Notice"));
-      errCard.appendChild(h("p", null, state.error));
+      errCard.appendChild(h("strong", null, "Thông báo"));
+      errCard.appendChild(h("p", null, formatSafeError(state.error)));
       thread.appendChild(errCard);
     }
     var handler = sliceHandlers[state.workflow];
     if (handler && handler.render) {
       handler.render(thread, ctx);
-    } else if (state.workflow === "approval") {
-      var infoCard = h("div", "conv-card");
-      infoCard.appendChild(h("strong", null, "Inspect a pending approval"));
-      infoCard.appendChild(h("p", "muted", "Enter an experiment ID to read its current state. Only a separate decision can approve or reject it."));
-      thread.appendChild(infoCard);
     }
+    renderApprovalNotices(thread);
+    syncDefaultSubmitButton();
     renderTargets();
     renderAuto(thread);
     if (focused?.isConnected && focused.closest?.('.repair-step, .repair-toggle')) focused.focus({preventScroll:true});
@@ -294,11 +298,7 @@ ${TASK_CONVERSATION_SCRIPT}
         if (item.getAttribute("data-activity") === focusId) item.querySelector("summary").focus({preventScroll:true});
       }
     }
-    var inspectorSummary = byId("conv-inspector-body");
-    if (inspectorSummary) {
-      clearEl(inspectorSummary);
-      inspectorSummary.appendChild(h("div", "muted", "Controlled / host capability diagnostics (never hides approvals): Workflow=" + state.workflow + " · Status=" + state.statusLabel));
-    }
+    renderInspectorSummary();
   }
 
 ${CONVERSATION_TRIAGE_SCRIPT}
@@ -356,11 +356,15 @@ ${CONVERSATION_REPAIR_SCRIPT}
       if (state.workflow !== "approval") return;
       var id = byId("experiment").value.trim(), r = state.repair;
       if (!memToken || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(id)) {
-        setStatus("Apply a token and enter a valid experiment ID.");
+        state.error = APPROVAL_INVALID_VI;
+        setStatus("Error");
+        renderAll();
         return;
       }
       if (r.busy || r.admitting || r.blocked || r.intake) {
-        setStatus("A repair is open. Inspect another experiment in a separate tab.");
+        state.error = APPROVAL_BUSY_VI;
+        setStatus("Error");
+        renderAll();
         return;
       }
       switchWorkflow("repair", true);
@@ -421,7 +425,7 @@ ${CONVERSATION_REPAIR_SCRIPT}
         if (ev && ev.preventDefault) ev.preventDefault();
         if (state.repair.inspectOnly) return;
         if (!memToken) {
-          state.error = "Apply an operator token before submitting.";
+          state.error = TOKEN_REQUIRED_VI;
           renderAll();
           return;
         }
@@ -435,6 +439,7 @@ ${CONVERSATION_REPAIR_SCRIPT}
     if (memToken && state.workflow === "repair") {
       sliceHandlers.repair.initFromQuery(ctx);
     }
+    setStatus(state.statusLabel);
     renderAll();
   }
 

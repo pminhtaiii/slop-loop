@@ -418,7 +418,7 @@ test('Unsupported answers show limitations, follow-up opens distinct stream, exp
     required(dom.ids.get('conv-prompt-input')).value = 'Are retries tested?';
     required(dom.ids.get('conv-composer-form')).submit();
     await settle(15);
-    assert.match(dom.thread().textContent, /Limitations/u);
+    assert.match(dom.thread().textContent, /Giới hạn/u);
     assert.match(dom.thread().textContent, /Fixture tests are excluded from index/u);
   } finally {
     await uiInsuff.close();
@@ -449,9 +449,9 @@ test('Unsupported answers show limitations, follow-up opens distinct stream, exp
     required(dom.ids.get('conv-prompt-input')).value = 'Third question after expiry';
     required(dom.ids.get('conv-composer-form')).submit();
     await settle(15);
-    assert.match(dom.thread().textContent, /Session expired/u);
+    assert.match(dom.thread().textContent, /Phiên đã hết hạn/u);
     const postsBeforeFreshClick = dom.requests.filter(r => r.method === 'POST').length;
-    dom.button('Start fresh question').click();
+    dom.button('Tạo câu hỏi mới').click();
     await settle(4);
     assert.equal(dom.requests.filter(r => r.method === 'POST').length, postsBeforeFreshClick, 'Must not auto-submit fresh question');
     assert.equal(required(dom.ids.get('conv-prompt-input')).value, 'Third question after expiry');
@@ -529,8 +529,8 @@ test('Malformed SSE frame disables actions pending authorized refresh, and share
   required(malformedDom.ids.get('conv-composer-form')).submit();
   await settle(10);
   assert.equal(required(malformedDom.ids.get('conv-submit-btn')).disabled, true, 'Malformed SSE must disable submit');
-  assert.match(malformedDom.thread().textContent, /Malformed activity event/u);
-  malformedDom.button('Refresh session state').click();
+  assert.match(malformedDom.thread().textContent, /Sự kiện hoạt động không hợp lệ/u);
+  malformedDom.button('Làm mới trạng thái phiên').click();
   await settle(10);
   assert.equal(refreshCount, 1);
   assert.equal(required(malformedDom.ids.get('conv-submit-btn')).disabled, false);
@@ -606,7 +606,7 @@ test('Malformed SSE frame disables actions pending authorized refresh, and share
   }
   assert.equal(lastEventHeaders[0], null);
   assert.equal(lastEventHeaders[1], '1', 'Reconnect must send Last-Event-ID: 1');
-  assert.match(sseDom.thread().textContent, /connection lost after bounded retries/iu);
+  assert.match(sseDom.thread().textContent, /Mất kết nối lịch sử hoạt động sau các lần thử lại giới hạn/u);
 
   // Triggering the 45s silence timer on a quiet open stream aborts and schedules reconnect (1000ms).
   const silenceDelays: number[] = [];
@@ -657,4 +657,293 @@ test('Malformed SSE frame disables actions pending authorized refresh, and share
   activeSilence[1].cb();
   for (let i = 0; i < 10; i++) await new Promise<void>(resolve => setImmediate(resolve));
   assert.equal(silenceDelays.includes(1000), true, '45s silence must schedule 1000ms reconnect');
+});
+
+test('Vietnamese questions welcome fills examples without submitting, separates outcome kinds, isolates sources across sessions, and restores focus', () => {
+  class QEl {
+    tagName: string;
+    className = '';
+    textContent = '';
+    value = '';
+    title = '';
+    placeholder = '';
+    type = '';
+    hidden = false;
+    disabled = false;
+    focused = false;
+    tabIndex = 0;
+    isConnected = true;
+    dataset: Record<string, string> = {};
+    attrs = new Map<string, string>();
+    children: QEl[] = [];
+    listeners = new Map<string, ((ev?: unknown) => void)[]>();
+    trigger: QEl | null = null;
+    constructor(tag: string) {
+      this.tagName = tag.toLowerCase();
+    }
+    get firstChild(): QEl | undefined {
+      return this.children[0];
+    }
+    classList = {
+      add: (n: string) => {
+        if (!this.className.split(/\s+/u).includes(n)) this.className = `${this.className} ${n}`.trim();
+      },
+      remove: (n: string) => {
+        this.className = this.className
+          .split(/\s+/u)
+          .filter(x => x && x !== n)
+          .join(' ');
+      },
+      contains: (n: string) => this.className.split(/\s+/u).includes(n),
+      toggle: (n: string, force?: boolean) => {
+        const on = force ?? !this.classList.contains(n);
+        this.classList.remove(n);
+        if (on) this.classList.add(n);
+        return on;
+      },
+    };
+    appendChild(child: QEl): QEl {
+      this.children.push(child);
+      return child;
+    }
+    replaceChildren(): void {
+      this.children.length = 0;
+    }
+    setAttribute(k: string, v: string): void {
+      this.attrs.set(k, String(v));
+      if (k.startsWith('data-')) this.dataset[k.slice(5)] = String(v);
+    }
+    getAttribute(k: string): string | null {
+      return this.attrs.get(k) ?? null;
+    }
+    addEventListener(k: string, fn: (ev?: unknown) => void): void {
+      this.listeners.set(k, [...(this.listeners.get(k) ?? []), fn]);
+    }
+    click(): void {
+      if (!this.disabled) {
+        for (const fn of this.listeners.get('click') ?? []) fn.call(this, { preventDefault: () => undefined });
+      }
+    }
+    focus(): void {
+      this.focused = true;
+    }
+    querySelector(sel: string): QEl | null {
+      return this.querySelectorAll(sel)[0] ?? null;
+    }
+    querySelectorAll(sel: string): QEl[] {
+      const out: QEl[] = [];
+      const walk = (n: QEl) => {
+        for (const c of n.children) {
+          if ((sel.startsWith('.') && c.classList.contains(sel.slice(1))) || (sel.startsWith('[') && c.attrs.has(sel.slice(1, -1))) || c.tagName === sel) out.push(c);
+          walk(c);
+        }
+      };
+      walk(this);
+      return out;
+    }
+    allText(): string {
+      return this.textContent + this.children.map(c => c.allText()).join(' ');
+    }
+  }
+  const nodes: Record<string, QEl> = {};
+  for (const id of ['conv-slice-fields', 'conv-submit-btn', 'conv-prompt-input', 'rag-panel', 'rag-history', 'rag-title', 'rag-repo', 'rag-project', 'rag-new']) {
+    nodes[id] = new QEl(id === 'conv-prompt-input' ? 'textarea' : id === 'conv-submit-btn' || id === 'rag-new' ? 'button' : 'div');
+  }
+  required(nodes['rag-project'], 'rag-project').textContent = 'Demo Repo';
+  required(nodes['rag-panel'], 'rag-panel').hidden = true;
+  const thread = new QEl('section');
+  const docListeners = new Map<string, ((ev: unknown) => void)[]>();
+  const body = new QEl('body');
+  let lastStatus = '';
+  let triageHistoryCalled = false;
+  const state = {
+    workflow: 'questions',
+    statusLabel: 'Ready',
+    error: null as string | null,
+    streamBroken: false,
+    pendingSubmit: false,
+    target: { name: 'Demo Repo', selection: 'sel-1', questions: true, repair: true },
+    recent: [] as unknown[],
+    questions: {
+      generation: 0,
+      sessionId: null as string | null,
+      sessionVersion: 0,
+      taskId: null as string | null,
+      turnId: null as string | null,
+      repositoryId: '',
+      expired: false,
+      draft: '',
+      turns: [] as unknown[],
+      pendingActivityId: null,
+      lastResult: null,
+      project: null,
+    },
+    repair: { experimentId: null },
+  };
+  const h = (tag: string, cls: string | null, txt?: string) => {
+    const el = new QEl(tag);
+    if (cls) el.className = cls;
+    if (txt !== undefined) el.textContent = txt;
+    return el;
+  };
+  const ctx = {
+    state,
+    h,
+    byId: (id: string) => nodes[id] ?? null,
+    clearEl: (el: QEl) => el.replaceChildren(),
+    renderActivityDetails: () => undefined,
+    setStatus: (s: string) => {
+      lastStatus = s;
+      state.statusLabel = s;
+    },
+    renderAll: () => undefined,
+  };
+  const result = runInNewContext(
+    `var sliceHandlers = { triage: { history: function () { onTriageHistory(); } } };
+     var auto = null, picker = null;
+     function isTask(wf) { return wf === 'review' || wf === 'recovery'; }
+     function clearAuto() {}
+     function initialState() { return { questions: { generation: 0, sessionId: null, sessionVersion: 0, taskId: null, turnId: null, repositoryId: '', expired: false, draft: '', turns: [], pendingActivityId: null, lastResult: null } }; }
+     function renderAll() {}
+     ${CONVERSATION_QUESTIONS_SCRIPT}
+     bindRagKeys();
+     sliceHandlers.questions.render(thread, ctx);
+     var welcomeText = thread.allText();
+     var exBtn = thread.querySelector('.rag-example');
+     exBtn.click();
+     var filledText = nodes['conv-prompt-input'].value;
+     var promptFocusedAfterExample = nodes['conv-prompt-input'].focused;
+     var turnsAfterExample = state.questions.turns.length;
+
+     // Render answered turn with citation, open via button, close via Escape -> focus restored
+     state.questions.turns = [{
+       question: 'Where is overlap?',
+       activityId: 'a1',
+       result: {
+         kind: 'answered',
+         status: 'completed',
+         claims: [{ claimId: 'c1', text: 'Uses inclusive check', kind: 'observation', sources: [0] }],
+         citations: [{ path: 'src/overlap.py', startLine: 1, endLine: 3, excerpt: 'return a <= b' }],
+         limitations: [],
+       },
+     }];
+     thread.replaceChildren();
+     sliceHandlers.questions.render(thread, ctx);
+     var srcBtn = thread.querySelector('.rag-sources');
+     srcBtn.click();
+     var panelOpen = !nodes['rag-panel'].hidden;
+     // Simulate switching sessions closes the panel (no cross-session source leak)
+     syncRagShell();
+     var panelClosedOnSync = nodes['rag-panel'].hidden;
+     // Open again and dismiss with Escape -> restores focus to trigger
+     srcBtn.focused = false;
+     srcBtn.click();
+     escapeKey();
+     var focusRestored = srcBtn.focused;
+
+     // Outcome kinds: insufficient-evidence, budget-exhausted, blocked, failed must not report Answered
+     var kinds = ['insufficient-evidence', 'budget-exhausted', 'blocked', 'failed'].map(function (k) {
+       state.questions.turns = [{ question: 'Q', activityId: 'a-' + k, result: { kind: k, status: 'completed', claims: [], citations: [], limitations: [] } }];
+       thread.replaceChildren();
+       sliceHandlers.questions.render(thread, ctx);
+       return {
+         kind: k,
+         text: thread.allText(),
+         hasSources: Boolean(thread.querySelector('.rag-sources')),
+       };
+     });
+
+     // syncRagShell preserves triage and repair history branches
+     state.workflow = 'triage';
+     syncRagShell();
+     state.workflow = 'repair';
+     syncRagShell();
+     var repairTitle = nodes['rag-title'].textContent;
+
+     ({ welcomeText, filledText, promptFocusedAfterExample, turnsAfterExample, panelOpen, panelClosedOnSync, focusRestored, kinds, repairTitle })`,
+    {
+      thread,
+      ctx,
+      nodes,
+      state,
+      h,
+      byId: (id: string) => nodes[id] ?? null,
+      clearEl: (el: QEl) => el.replaceChildren(),
+      setStatus: (s: string) => {
+        lastStatus = s;
+        state.statusLabel = s;
+      },
+      document: {
+        body,
+        createElement: (tag: string) => new QEl(tag),
+        addEventListener: (k: string, fn: (ev: unknown) => void) => {
+          docListeners.set(k, [...(docListeners.get(k) ?? []), fn]);
+        },
+      },
+      onTriageHistory: () => {
+        triageHistoryCalled = true;
+      },
+      escapeKey: () => {
+        for (const fn of docListeners.get('keydown') ?? []) fn({ key: 'Escape' });
+      },
+    },
+  ) as {
+    welcomeText: string;
+    filledText: string;
+    promptFocusedAfterExample: boolean;
+    turnsAfterExample: number;
+    panelOpen: boolean;
+    panelClosedOnSync: boolean;
+    focusRestored: boolean;
+    kinds: { kind: string; text: string; hasSources: boolean }[];
+    repairTitle: string;
+  };
+
+  assert.match(result.welcomeText, /Dự án: Demo Repo/u);
+  assert.match(result.welcomeText, /Chỉ đọc/u);
+  assert.ok(result.filledText.length > 0);
+  assert.equal(result.promptFocusedAfterExample, true);
+  assert.equal(result.turnsAfterExample, 0, 'Example button must not auto-submit');
+  assert.equal(result.panelOpen, true);
+  assert.equal(result.panelClosedOnSync, true, 'Switching sessions must close open source panel');
+  assert.equal(result.focusRestored, true, 'Escape must restore focus to citation trigger');
+  assert.equal(triageHistoryCalled, true, 'syncRagShell must preserve triage history branch');
+  assert.equal(result.repairTitle, 'Sửa lỗi', 'syncRagShell must preserve repair history branch');
+  assert.equal(lastStatus, '');
+
+  for (const row of result.kinds) {
+    assert.equal(row.hasSources, false, `${row.kind} must not show fake citations`);
+    assert.doesNotMatch(row.text, /Đã trả lời/u, `${row.kind} must not report Answered`);
+  }
+
+  // Default static workflow heading in #rag-project must not be labeled as a project name.
+  const noRepoNodes: Record<string, QEl> = {
+    'conv-slice-fields': new QEl('div'),
+    'conv-submit-btn': new QEl('button'),
+    'conv-prompt-input': new QEl('textarea'),
+    'rag-project': Object.assign(new QEl('strong'), { textContent: 'Hỏi đáp mã nguồn' }),
+  };
+  const noRepoThread = new QEl('section');
+  const noRepoState = { ...state, target: null, questions: { ...state.questions, project: null, turns: [] } };
+  runInNewContext(
+    `var sliceHandlers = {};
+     var auto = null, picker = null;
+     function isTask() { return false; }
+     function clearAuto() {}
+     function initialState() { return { questions: {} }; }
+     function renderAll() {}
+     ${CONVERSATION_QUESTIONS_SCRIPT}
+     sliceHandlers.questions.render(thread, ctx);`,
+    {
+      thread: noRepoThread,
+      ctx: { ...ctx, state: noRepoState, byId: (id: string) => noRepoNodes[id] ?? null },
+      state: noRepoState,
+      h,
+      byId: (id: string) => noRepoNodes[id] ?? null,
+      clearEl: (el: QEl) => el.replaceChildren(),
+      document: { body: new QEl('body'), createElement: (tag: string) => new QEl(tag), addEventListener: () => undefined },
+    },
+  );
+  assert.doesNotMatch(noRepoThread.allText(), /Dự án:\s*Hỏi đáp mã nguồn/u, 'Default workflow heading must not be presented as a project name');
+  assert.match(noRepoThread.allText(), /Chỉ đọc/u);
 });

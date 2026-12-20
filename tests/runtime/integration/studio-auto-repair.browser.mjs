@@ -54,9 +54,9 @@ try {
         await page.goto(ui.url + '/conversation');
         await authorize();
         await page.selectOption('#python-target', { label: 'Calculator' });
-        await visible('Controlled data');
+        await visible(/Controlled data|Dữ liệu kiểm soát/u);
         await auto.press('Space');
-        await visible(/Gemini.*Groq.*immediately/);
+        await visible(/Gemini.*Groq.*(?:immediately|ngay)/u);
       };
       const send = async text => {
         await prompt.fill(text);
@@ -92,27 +92,27 @@ try {
       for (const text of vetoes.slice(0, 3)) {
         before = counts();
         await send(text);
-        await visible(/Choose Fix bug/);
+        await visible(/Choose Fix bug|chọn Sửa lỗi/);
         assert.ok(await prompt.evaluate(el => el === document.activeElement));
         check(before, [1, 0, 0], text);
         await auto.press('Space');
       }
       policy.decision = unsupported;
       await send('Deploy the site');
-      await visible(/Choose a workflow manually/);
+      await visible(/Choose a workflow manually|chọn luồng thủ công/);
       policy.decision = clear;
       await page.selectOption('#python-target', { label: 'Other' });
       await auto.press('Space');
       await send(question);
       await visible(/calculator.py:3/);
-      await visible(/Auto selected Ask codebase for Other/);
+      await visible(/Auto selected Ask codebase for Other|Chế độ tự động đã chọn Hỏi về mã nguồn cho Other/);
       assert.equal(questions.length, 1);
       check(before, [3, 0, 0], 'veto, unsupported and cited question');
       for (const changeTarget of [false, true]) {
         await open();
-        await button('Fix bug').click();
+        await button(/Fix bug|Sửa lỗi/u).click();
         await prompt.fill('Unsent old repair');
-        await button('Ask codebase').click();
+        await button(/Ask codebase|Hỏi về mã nguồn/u).click();
         await auto.check();
         policy.decision = low;
         await send(positive);
@@ -143,7 +143,7 @@ try {
       await send('Fix subtraction. Five minus three gives eight');
       await visible(/Please provide expected behavior/);
       await send('unclear');
-      await visible(/Send a fresh description/);
+      await visible(/Send a fresh description|gửi mô tả mới/);
       check(before, [1, 2, 0], 'unresolved');
       await open();
       before = counts();
@@ -162,7 +162,7 @@ try {
       };
       before = counts();
       await send(positive);
-      await visible(/Choose Fix bug/);
+      await visible(/Choose Fix bug|chọn Sửa lỗi/);
       await page.locator('[data-conv-wf="repair"]').press('Enter');
       await visible(/Send uses Groq/);
       assert.equal(await page.locator('#conv-slice-fields input').count(), 0);
@@ -185,7 +185,7 @@ try {
       check(before, [1, 1, 0], 'double Send and target switch');
       await open();
       for (const manual of [true, false]) {
-        if (manual) await button('Fix bug').press('Enter');
+        if (manual) await button(/Fix bug|Sửa lỗi/u).press('Enter');
         const extracting = Promise.withResolvers(),
           resume = Promise.withResolvers();
         options.extract = async input => {
@@ -224,7 +224,7 @@ try {
       };
       before = counts();
       await send(positive);
-      await visible(/Choose Fix bug/);
+      await visible(/Choose Fix bug|chọn Sửa lỗi/);
       check(before, [1, 1, 0], 'timeout');
       options.timeoutMs = 5000;
       options.extract = async input => extract(input);
@@ -258,7 +258,7 @@ try {
       await inspect();
       options.changed = true;
       await approve.press('Enter');
-      await visible(/Approval changed/);
+      await visible(/Approval changed|Thông tin phê duyệt đã thay đổi/);
       assert.deepEqual(actions, []);
       options.changed = false;
       await button('Reload owner state').press('Enter');
@@ -330,11 +330,11 @@ try {
       before = counts();
       options.lose = true;
       await send(positive);
-      await visible(/Outcome unknown/);
+      await visible(/Outcome unknown|Chưa rõ kết quả/);
       await page.reload();
       await authorize();
       await button('Check status').press('Enter');
-      await visible(/Outcome unknown/);
+      await visible(/Outcome unknown|Chưa rõ kết quả/);
       await page.selectOption('#python-target', { label: 'Calculator' });
       assert.equal(await page.isVisible('#conv-repair-observed'), false);
       await prompt.fill('Fix subtraction');

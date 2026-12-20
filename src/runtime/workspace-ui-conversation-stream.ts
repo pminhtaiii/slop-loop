@@ -121,7 +121,7 @@ export const CONVERSATION_STREAM = String.raw`
       var rec = state.activities[activityId];
       if (rec && rec.terminal) return;
       if (retries >= RETRY_DELAYS_MS.length) {
-        failStream("Activity history connection lost after bounded retries. Refresh state before acting.", true);
+        failStream("Mất kết nối lịch sử hoạt động sau các lần thử lại giới hạn. Hãy làm mới trạng thái trước khi thao tác tiếp.", true);
         return;
       }
       var delay = RETRY_DELAYS_MS[retries++];
@@ -157,14 +157,17 @@ export const CONVERSATION_STREAM = String.raw`
         if (!res.ok) {
           clearSilence();
           if (res.status === 401 || res.status === 403 || res.status === 404 || res.status === 410 || res.status === 400) {
-            failStream("Activity unavailable (" + res.status + "). Use an authorized refresh where supported.", res.status === 404 || res.status === 410);
+            var accessMsg = res.status === 401 || res.status === 403
+              ? "Thiếu quyền truy cập luồng hoạt động (" + res.status + "). Vui lòng kiểm tra mã truy cập trước khi làm mới."
+              : "Lịch sử hoạt động không khả dụng hoặc đã hết hạn (" + res.status + "). Hãy làm mới trạng thái từ hệ thống.";
+            failStream(accessMsg, res.status === 404 || res.status === 410);
             return;
           }
           scheduleReconnect();
           return;
         }
         if (!res.body || typeof res.body.getReader !== "function") {
-          failStream("Browser streaming unsupported.", true);
+          failStream("Trình duyệt không hỗ trợ đọc luồng cập nhật trực tiếp.", true);
           return;
         }
         var replayThrough = res.headers?.get?.("X-Studio-Replay-Through");
@@ -245,7 +248,7 @@ export const CONVERSATION_STREAM = String.raw`
               var outcome = flushBlock();
               if (outcome === "malformed") {
                 try { await reader.cancel(); } catch (_) {}
-                failStream("Malformed activity event received; pending actions disabled.", false);
+                failStream("Sự kiện hoạt động không hợp lệ; các thao tác đang chờ đã bị khóa cho tới khi làm mới.", false);
                 return;
               }
               if (state.activities[activityId].terminal) {
@@ -275,14 +278,14 @@ export const CONVERSATION_STREAM = String.raw`
               curData.push(line.slice(5).trimStart());
             } else if (line.indexOf("event:") !== 0 && line.indexOf("retry:") !== 0) {
               try { await reader.cancel(); } catch (_) {}
-              failStream("Malformed SSE frame line; pending actions disabled.", false);
+              failStream("Dữ liệu luồng SSE không hợp lệ; các thao tác đang chờ đã bị khóa.", false);
               return;
             }
           }
         }
         clearSilence();
         if (buffer.trim() !== "") {
-          failStream("Truncated SSE frame received; pending actions disabled.", false);
+          failStream("Khung dữ liệu SSE bị cắt cụt; các thao tác đang chờ đã bị khóa.", false);
           return;
         }
         // EOF without terminal frame is an interruption, never inferred success.
