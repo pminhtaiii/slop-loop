@@ -403,10 +403,7 @@ try {
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     };
     const visible = text => page.getByText(taskText(text), { exact: true }).filter({ visible: true }).first().waitFor();
-    const reviewFinding = () =>
-      tasksLocalized
-        ? page.getByRole('row', { name: 'Cảnh báo · Dòng 12 evidence-12', exact: true })
-        : page.getByText('warning at line 12 (evidence-12)', { exact: true });
+    const reviewFinding = () => (tasksLocalized ? page.getByRole('row', { name: 'Cảnh báo · Dòng 12 evidence-12', exact: true }) : page.getByText('warning at line 12 (evidence-12)', { exact: true }));
     try {
       if (locale === 'vi-fixture') {
         await page.addInitScript(labels => {
@@ -468,7 +465,10 @@ try {
       await visible('Controlled data');
       assert.equal(await page.getByLabel('Verified version').isVisible(), false);
       const navigation = page.getByRole('navigation', { name: 'Workflow navigation' });
-      assert.deepEqual(await navigation.getByRole('button').allTextContents(), Object.values(navigationLabels).map(labels => labels[Number(localized)]));
+      assert.deepEqual(
+        await navigation.getByRole('button').allTextContents(),
+        Object.values(navigationLabels).map(labels => labels[Number(localized)]),
+      );
       for (const [workflow, labels] of Object.entries(navigationLabels)) {
         const navButton = button(labels[0]);
         const accessibleName = RegExp(`^(?:[☵◎⚒↺✓]\\s*)?${labels[Number(localized)]}$`, 'u');
@@ -519,7 +519,10 @@ try {
           const next = page.locator('#conv-submit-btn').and(page.getByRole('button', { name: 'Tiếp tục', exact: true }));
           await next.click();
         }
-        for (const [id, value] of [['#conv-repair-repo', 'calc'], ['#conv-repair-checkset', 'unit']]) {
+        for (const [id, value] of [
+          ['#conv-repair-repo', 'calc'],
+          ['#conv-repair-checkset', 'unit'],
+        ]) {
           await page.locator(id).waitFor({ state: 'visible' });
           const select = page.locator(`select${id}`);
           if (await select.count()) await select.selectOption(value);
@@ -849,9 +852,7 @@ try {
       gate.resolve();
       await visible('Changes requested');
       await visible('Phát hiện và bằng chứng');
-      const evidence = tasksLocalized
-        ? page.getByRole('row', { name: 'Bằng chứng evidence-12', exact: true })
-        : page.getByText('Evidence: evidence-12', { exact: true });
+      const evidence = tasksLocalized ? page.getByRole('row', { name: 'Bằng chứng evidence-12', exact: true }) : page.getByText('Evidence: evidence-12', { exact: true });
       await evidence.waitFor();
       assert.ok(
         await page
