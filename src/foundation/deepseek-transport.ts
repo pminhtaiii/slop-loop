@@ -11,6 +11,7 @@ import type { ExecuteTransportOptions, HostModelTransport, HostModelTransportPay
 import { admitReviewProfile, type DeepSeekReviewPrompt } from './deepseek-review-profile.ts';
 import { admit, ANTHROPIC_VERSION, DEFAULT_ENDPOINT, isNonNegativeInteger, microUsd, pinnedEndpointUrl, validationError, type Admission, type DeepSeekPricing } from './deepseek-transport-request.ts';
 import { GROQ_ENDPOINT, groqAnswer, strictGroqCoder } from './groq.ts';
+import { unwrapGroq } from './groq-stream.ts';
 import { separateCommentary, boundedBody, readGemini } from './gemini-stream.ts';
 import { GEMINI_ENDPOINT } from './gemini.ts';
 import type { RunUsageLimiter } from './run-usage-limit.ts';
@@ -141,7 +142,7 @@ function invalidContent(path: string, code: string, message: string, observedUsa
 }
 
 /** One text block carrying one JSON object; tool calls, extra blocks and reasoning blocks refuse. */
-function parseMessage(raw: unknown, pricing: DeepSeekPricing, request: ProviderRequest, groq: boolean, gemini: boolean, maxOutputBytes?: number): ParsedMessage {
+function parseMessage(raw: unknown, pricing: DeepSeekPricing, request: ProviderRequest, groq: boolean, gemini: boolean, maxOutputBytes?: number, streaming = false): ParsedMessage {
   if (!isRecord(raw)) return invalidContent('message', 'INVALID_TYPE', 'Provider response must be a JSON object');
   const usage = parseUsage(raw['usage'], pricing, groq || gemini, gemini);
   const observedUsage = usage.ok ? usage.usage : undefined;
@@ -174,8 +175,9 @@ function parseMessage(raw: unknown, pricing: DeepSeekPricing, request: ProviderR
   }
   if (!isRecord(contentValue)) return invalidContent('content', 'CONTENT_NOT_OBJECT', 'Provider content must be one JSON object', observedUsage);
   if (groq && strictGroqCoder(request.modelId, request.role)) {
-    if (Object.keys(contentValue).length !== 1 || !isRecord(contentValue['proposal'])) return invalidContent('content', 'UNEXPECTED_CONTENT', 'Expected a single coder proposal', observedUsage);
-    text = JSON.stringify(contentValue['proposal']);
+    const unwrapped = unwrapGroq(text, contentValue, streaming);
+    if (!unwrapped) return invalidContent('content', 'UNEXPECTED_CONTENT', 'Expected a single coder proposal', observedUsage);
+    text = unwrapped;
   }
   const responseId = typeof raw['id'] === 'string' && RESPONSE_ID.test(raw['id']) ? raw['id'] : request.providerRequestId;
   return { ok: true, proposal: { proposalId: responseId, content: text }, usage: usage.usage, model: model.trim() };
@@ -218,7 +220,7 @@ export function createDeepSeekTransport(options: DeepSeekTransportOptions): Deep
     identityForRequest,
     identityForRun,
     async execute(payload: HostModelTransportPayload, dispatchOptions?: ExecuteTransportOptions): Promise<DeepSeekTransportResult> {
-      const admission: Admission = admit(payload, pricing, endpoint, reviewPrompt, liveStreaming || (options.controlledStreaming === true && !!options.fetch));
+      const admission: Admission = admit(payload, pricing, endpoint, reviewPrompt, liveStreaming || (gemini && options.controlledStreaming === true && !!options.fetch), liveStreaming);
       if (!admission.ok) return { outcome: 'denied', reason: admission.reason };
       if (admission.target !== endpoint) return { outcome: 'denied', reason: 'ENDPOINT_DRIFT: the call target no longer matches the pinned endpoint' };
 
@@ -308,7 +310,15 @@ export function createDeepSeekTransport(options: DeepSeekTransportOptions): Deep
         runLimiter?.settle(call);
         return { outcome: 'invalid', errors: [validationError('body', 'MALFORMED_JSON', 'Provider response body is not JSON')] };
       }
-      const parsed = parseMessage(body, pricing, admission.request, groq, gemini, admission.request.role === 'reviewer' ? reviewPrompt?.maxOutputBytes : admission.turn ? 65536 : undefined);
+      const parsed = parseMessage(
+        body,
+        pricing,
+        admission.request,
+        groq,
+        gemini,
+        admission.request.role === 'reviewer' ? reviewPrompt?.maxOutputBytes : admission.turn ? 65536 : undefined,
+        Boolean(admission.turn),
+      );
       // Only parsed usage from a validated 2xx replaces the provisional charge; anything else keeps it.
       runLimiter?.settle(call, parsed.ok ? parsed.usage : parsed.observedUsage);
       if (!parsed.ok) {

@@ -32,7 +32,7 @@ export function withSpecialistTurn<T>(request: ProviderRequest, publish: Turn['p
 
 export function eligibleTurn(request: ProviderRequest, enabled: boolean, reviewer: boolean): (Turn & { role: PreviewRole }) | undefined {
   const turn = turns.getStore();
-  if (!enabled || !turn || request.modelId !== 'gemini-3.5-flash-lite') return;
+  if (!enabled || !turn) return;
   const bound = turn.request;
   if (
     bound.runId !== request.runId ||
@@ -67,11 +67,23 @@ export function publicSnapshot(role: PreviewRole, text: string): boolean {
 export function publicPrefix(role: PreviewRole, text: string): boolean {
   if (!text || text.length > 480) return false;
   const parts = text.split('. ');
-  const partial = parts.pop()!;
+  const partial = parts.pop() ?? '';
   return parts.every(part => phrases[role].some(sentence => sentence === part + '.')) && phrases[role].some(sentence => sentence.startsWith(partial));
 }
 
-export function guidance(role: PreviewRole): string {
+export function guidance(role: PreviewRole, live = false, wrapped = false): string {
+  if (live) {
+    const opening = '{"commentary":{"purpose":"intention","text":"' + phrases[role].join(' ') + '"},';
+    return (
+      ' Every reply, including inspect, must start with this exact JSON prefix: ' +
+      opening +
+      ' Copy the commentary text verbatim, exactly ' +
+      phrases[role].join(' ').length +
+      ' characters. Close its quote immediately after the second period. No additions, repetition, substitutions or task details in commentary. Then include ' +
+      (wrapped ? 'the "proposal" field containing the selected object' : 'all fields of the selected object directly at the root, starting with "kind"') +
+      ' and close the root object. No other fields.'
+    );
+  }
   return ' Optional exception: put "commentary" first, as {"purpose":"intention","text":"' + phrases[role].join(' ') + '"} using one or both sentences if applicable. No evidence claims.';
 }
 

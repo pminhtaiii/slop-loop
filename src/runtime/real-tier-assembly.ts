@@ -1,3 +1,4 @@
+import { previewRoute } from '../foundation/groq-stream.ts';
 import { GROQ_ENDPOINT } from '../foundation/groq.ts';
 import { GEMINI_ENDPOINT } from '../foundation/gemini.ts';
 import { dockerProfileOf } from './real-tier-docker-profile.ts';
@@ -211,7 +212,7 @@ function build(profile: RealTierProfile, dependencies: RealTierDependencies, sta
     perRunInputTokens: profile.runLimits.perRunInputTokens,
     perRunOutputTokens: profile.runLimits.perRunOutputTokens,
   });
-  const liveStreaming = (dependencies.env ?? process.env)['UC03_LIVE_PREVIEWS'] === '1' && profile.endpoint.href === GEMINI_ENDPOINT && profile.endpoint.model === 'gemini-3.5-flash-lite';
+  const liveStreaming = (dependencies.env ?? process.env)['UC03_LIVE_PREVIEWS'] === '1' && previewRoute(profile.endpoint.href, profile.endpoint.model);
   const transport = createDeepSeekTransport({
     liveStreaming,
     apiKey: profile.credential,

@@ -6,7 +6,7 @@ function object(value: unknown): value is Record<string, unknown> {
 }
 
 // JSON.parse keeps the last duplicate. Scan complete JSON tokens before trusting a path.
-function ambiguous(text: string): boolean {
+export function ambiguous(text: string): boolean {
   const keys: Set<string>[] = [];
   for (const [token] of text.matchAll(/"(?:[^"\\]|\\.)*"\s*:?|[{}]/gu)) {
     if (token === '{') keys.push(new Set());
@@ -57,6 +57,12 @@ export async function readGemini(response: Response, turn: Stream, limit: number
     if (raw['id'] !== undefined) {
       if (id !== undefined && raw['id'] !== id) throw new Error('IDENTITY_DRIFT');
       id = raw['id'];
+    }
+    const metadata = raw['x_groq'];
+    if (turn.request.modelId.startsWith('openai/') && object(metadata) && metadata['usage'] != null) {
+      const duplicate = metadata['usage'];
+      if (raw['usage'] != null) cumulativeUsage(duplicate, raw['usage'], true);
+      else raw['usage'] = duplicate;
     }
     if (raw['usage'] != null) {
       if (!live && usage !== undefined) throw new Error('DUPLICATE_USAGE');

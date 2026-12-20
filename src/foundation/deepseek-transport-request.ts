@@ -5,6 +5,7 @@
 
 import { validateProviderRequest, type ClarificationRecord, type ProviderRequest, type ValidationError } from '../contracts/foundation/uc03.ts';
 import { validateClarification } from '../contracts/foundation/uc03/v01/validation/state/clarification.ts';
+import { previewRoute, withGroqCommentary } from './groq-stream.ts';
 import { GROQ_ENDPOINT, groqCoderFormat, groqRequestBody, strictGroqCoder } from './groq.ts';
 import { GEMINI_ENDPOINT, geminiRequestBody } from './gemini.ts';
 import { reviewFindingsAreSafe } from './review-findings.ts';
@@ -152,7 +153,7 @@ function requestBody(prompt: string, request: ProviderRequest, system: string): 
 }
 
 /** Conservative pre-dispatch admission; never guesses an unsupported ceiling. */
-export function admit(payload: HostModelTransportPayload, pricing: DeepSeekPricing, target: string, reviewPrompt?: DeepSeekReviewPrompt, enabled = false): Admission {
+export function admit(payload: HostModelTransportPayload, pricing: DeepSeekPricing, target: string, reviewPrompt?: DeepSeekReviewPrompt, enabled = false, live = false): Admission {
   const requestRes = validateProviderRequest(payload.request);
   if (!requestRes.ok) return { ok: false, reason: `INVALID_REQUEST: ${requestRes.errors[0]?.code ?? 'MALFORMED_REQUEST'}` };
   const request = requestRes.value;
@@ -168,11 +169,18 @@ export function admit(payload: HostModelTransportPayload, pricing: DeepSeekPrici
   let system = request.role === 'reviewer' ? REVIEW_SYSTEM_TEXT : SYSTEM_PROMPT;
   if (request.role === 'coder' && (request.purpose === 'propose-patch' || request.purpose === 'propose-repair')) system += PATCH_FORMAT_GUIDANCE;
   const format = target === GROQ_ENDPOINT && strictGroqCoder(request.modelId, request.role) ? groqCoderFormat(request.purpose) : undefined;
-  if (format) system += ' Return the selected object as the sole field "proposal" of the root JSON object.';
   const reviewer = reviewPrompt?.version === STREAM_REVIEW_PROMPT.version;
-  const turn = eligibleTurn(request, enabled && target === GEMINI_ENDPOINT, reviewer);
+  const turn = eligibleTurn(request, enabled && previewRoute(target, request.modelId), reviewer);
+  if (format && turn) {
+    withGroqCommentary(format, turn.role);
+    system += ' Return exactly two fields in order: public "commentary" then the selected object as "proposal".';
+  } else if (format) system += ' Return the selected object as the sole field "proposal" of the root JSON object.';
   if (request.role === 'reviewer' && reviewer && !turn) return { ok: false, reason: 'REVIEW_PROFILE_REQUIRED: incompatible route' };
-  if (turn) system = turn.role === 'reviewer' ? STREAM_REVIEW_TEXT : system + guidance(turn.role);
+  if (turn?.role === 'reviewer') system = STREAM_REVIEW_TEXT;
+  else if (turn && live) {
+    const instructions = system.replace('No other fields.', '').replace('propose-patch has exactly these fields', 'the patch proposal requires these fields');
+    system = instructions + guidance(turn.role, true, Boolean(format));
+  } else if (turn) system += guidance(turn.role);
   const { caps } = payload;
   for (const value of [caps.timeoutMs, caps.maxInputTokens, caps.maxOutputTokens, caps.maxBillableTokens]) {
     if (!isNonNegativeInteger(value) || value <= 0) return { ok: false, reason: 'UNSUPPORTED_BOUND: timeout and token bounds must be finite positive integers' };
@@ -196,5 +204,9 @@ export function admit(payload: HostModelTransportPayload, pricing: DeepSeekPrici
       : target === GROQ_ENDPOINT
         ? groqRequestBody(request.modelId, request.maxOutputTokens, system, prompt, format)
         : requestBody(prompt, request, system);
+  if (turn && target === GROQ_ENDPOINT) {
+    const chat = JSON.parse(body) as Record<string, unknown>;
+    return { ok: true, request, body: JSON.stringify({ ...chat, stream: true }), target, turn };
+  }
   return { ok: true, request, body, target, turn };
 }
