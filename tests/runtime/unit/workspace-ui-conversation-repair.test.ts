@@ -152,7 +152,7 @@ async function mountRepairBrowser(options: {
   const body = new DomElement('body');
   body.setAttribute('data-initial-wf', 'repair');
   for (const el of ids.values()) body.appendChild(el);
-  for (const [, workflow, label] of html.matchAll(/<button[^>]*data-conv-wf="([^"]+)"[^>]*>([^<]+)<\/button>/gu)) {
+  for (const [, workflow, label] of html.matchAll(/<button[^>]*data-conv-wf="([^"]+)"[^>]*>(?:<svg[^>]*>.*?<\/svg>)?([^<]+)<\/button>/gu)) {
     const nav = new DomElement('button');
     nav.setAttribute('data-conv-wf', required(workflow));
     nav.textContent = required(label);
@@ -230,7 +230,7 @@ async function mountRepairBrowser(options: {
 
 test('Studio browser renders repair hierarchy, scrollable diff, missing-host refusal, and 390px layout rules', async t => {
   const html = renderConversationUiHtml('repair');
-  assert.match(html, /@media \(max-width: 840px\)/u);
+  assert.match(html, /@media \(max-width: 760px\)/u);
   assert.match(html, /\.conv-artifact pre[\s\S]*overflow-x:\s*auto/u);
 
   const uiStandalone = await startWorkspaceUiServer({ standalone: true, token: TOKEN, port: 0 });
@@ -242,9 +242,9 @@ test('Studio browser renders repair hierarchy, scrollable diff, missing-host ref
   assert.match(uiMissing.thread.textContent, /REAL_REPAIR_HOST_REQUIRED|Repair host/u);
   assert.equal(uiMissing.ids.get('conv-prompt-input')?.placeholder, 'Bạn muốn sửa lỗi gì?');
   assert.equal(uiMissing.ids.get('conv-slice-fields')?.classList.contains('hidden'), true);
-  uiMissing.button('Ask codebase').click();
+  uiMissing.button('Hỏi về mã nguồn').click();
   assert.match(uiMissing.ids.get('conv-submit-btn')?.textContent ?? '', /^(Send|Gửi)$/u);
-  uiMissing.button('Fix bug').click();
+  uiMissing.button('Sửa lỗi').click();
   uiMissing.setInput('conv-prompt-input', 'Fix divide by zero');
   await uiMissing.submitForm();
   assert.equal(uiMissing.ids.get('conv-slice-fields')?.classList.contains('hidden'), false);
@@ -254,10 +254,10 @@ test('Studio browser renders repair hierarchy, scrollable diff, missing-host ref
     uiMissing.findAll(el => el.tagName === 'option').map(el => el.value),
     ['', ''],
   );
-  uiMissing.button('Ask codebase').click();
+  uiMissing.button('Hỏi về mã nguồn').click();
   assert.match(uiMissing.ids.get('conv-submit-btn')?.textContent ?? '', /^(Send|Gửi)$/u);
   assert.equal(uiMissing.ids.get('conv-slice-fields')?.classList.contains('hidden'), true);
-  uiMissing.button('Fix bug').click();
+  uiMissing.button('Sửa lỗi').click();
   assert.equal(uiMissing.ids.get('conv-submit-btn')?.textContent, 'Gửi yêu cầu sửa lỗi');
   uiMissing.setInput('conv-repair-observed', 'ZeroDivisionError');
   uiMissing.setInput('conv-repair-expected', 'Raise CalculationError');
