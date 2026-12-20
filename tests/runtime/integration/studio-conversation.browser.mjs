@@ -35,6 +35,9 @@ const taskLabels = new Map([
   ['Resume', 'Tiếp tục'],
   ['Compact', 'Rút gọn ngữ cảnh'],
   ['Pause', 'Tạm dừng'],
+  ['Task a · Run one', 'a · Lượt chạy one'],
+  ['Task a · Run two', 'a · Lượt chạy two'],
+  ['Nhập mã tác vụ để xem trạng thái và các thao tác có thể thực hiện.', 'Lấy mã tác vụ từ kết quả công việc hoặc hỏi bên quản lý tác vụ, rồi nhập bên dưới để xem trạng thái.'],
   ['Complete the selection.', 'Nhập đủ thông tin tra cứu.'],
   ['Request admitted', 'Đã tiếp nhận yêu cầu'],
   ['Checking task state…', 'Đang tra cứu trạng thái…'],
@@ -601,7 +604,7 @@ try {
         assert.equal(previews.filter(frame => frame.includes('"kind":"answer"')).length, mode === 'whole' ? 0 : mode === 'settle' ? 2 : 1);
         assert.doesNotMatch(previews.join(''), /private diagnostic|Approval granted/);
         assert.deepEqual([answer.calls, answer.turn.calls, answer.produced], [1, 1, mode === 'whole' ? 0 : 1]);
-        await visible('No pending approval.');
+        await visible(repairLocalized ? 'Không có yêu cầu chờ phê duyệt.' : 'No pending approval.');
         if (mode === 'whole') baselineControls = await controls();
         else assert.deepEqual(await controls(), baselineControls);
         answer = undefined;
@@ -793,11 +796,11 @@ try {
       assert.ok(await page.getByLabel('Task ID').evaluate(el => el === document.activeElement));
       await page.locator('#conv-thread summary').first().press('Enter');
       await visible('Request admitted');
-      assert.equal(await page.getByText('Request admitted').count(), 1);
+      assert.equal(await page.getByText(taskText('Request admitted'), { exact: true }).count(), 1);
       assert.equal(await page.locator('img').count(), 0);
       await button('Resume').click();
       await visible('Task a · Run two');
-      assert.equal(await page.getByText('Task a · Run one', { exact: true }).isVisible(), false);
+      assert.equal(await page.getByText(taskText('Task a · Run one'), { exact: true }).isVisible(), false);
       assert.equal(mutations, 1);
       assert.ok(await page.getByLabel('Task ID').evaluate(el => el === document.activeElement));
       await button('Compact').click();
