@@ -2,12 +2,32 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:http';
 import { startWorkspaceUiServer } from '../../../src/cli/workspace-ui.ts';
+import { repairUsesVietnamese } from './studio-intake-fixture.ts';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
 const browser = await chromium.launch({ channel: 'chrome' });
 const token = 'controlled-decisions-token';
 const digest = 'sha256:' + 'a'.repeat(64);
 const group = { questionId: 'clarify', questionDigest: digest, questions: [{ text: 'Which behavior?' }, { text: 'Which module?' }] };
+const labels = new Map([
+  ['Inspect exact action', 'Xem hành động chính xác'],
+  ['Resume task', 'Tiếp tục tác vụ'],
+  ['Approve Action', 'Chấp thuận'],
+  ['Reject', 'Từ chối'],
+  ['Submit Answer', 'Gửi câu trả lời'],
+  ['Clarification answer 1', 'Câu trả lời làm rõ 1'],
+  ['Clarification answer 2', 'Câu trả lời làm rõ 2'],
+  ['Answer every question before submitting.', 'Trả lời tất cả câu hỏi trước khi gửi.'],
+  ['Reload owner state', 'Tải lại trạng thái'],
+  ['Control: runnable', 'Trạng thái điều khiển: runnable'],
+  ['Control: expired', 'Trạng thái điều khiển: expired'],
+  ['Inspection missing or mismatched', 'Nội dung đối chiếu bị thiếu hoặc không khớp.'],
+  ['Invalid request version', 'Phiên bản yêu cầu không hợp lệ.'],
+  ['Revise task', 'Điều chỉnh tác vụ'],
+  ['Final Outcome: completed', 'Kết quả: Đã hoàn tất'],
+  ['Final Outcome: incomplete', 'Kết quả: Chưa hoàn tất'],
+  ['End intake and edit', 'Kết thúc tiếp nhận và chỉnh sửa'],
+]);
 try {
   for (const width of [1280, 390]) {
     let status = 'waiting-info',
@@ -76,7 +96,10 @@ try {
     const ui = await startWorkspaceUiServer({ port: 0, targetUrl: 'http://127.0.0.1:' + host.address().port, token });
     const page = await browser.newPage({ viewport: { width, height: 850 } });
     page.setDefaultTimeout(12000);
-    const button = name => page.getByRole('button', { name, exact: true });
+    await page.goto(ui.url + '/conversation/repair');
+    const localized = repairUsesVietnamese(await page.locator('#conv-prompt-input').getAttribute('aria-label'));
+    const label = original => (localized ? (labels.get(original) ?? original) : original);
+    const button = name => page.getByRole('button', { name: label(name), exact: true });
     const open = async () => {
       await page.goto(ui.url + '/conversation/repair?experimentId=exp');
       if (!(await page.locator('#conv-token-input').isVisible())) await page.locator('#conv-operator summary').click();
@@ -84,7 +107,7 @@ try {
       await page.click('#conv-btn-token');
     };
     const inspect = async () => {
-      const summary = page.locator('summary').filter({ hasText: 'Inspect exact action' });
+      const summary = page.locator('summary').filter({ hasText: label('Inspect exact action') });
       await summary.press('Enter');
       await page.getByText('second page', { exact: true }).waitFor();
     };
@@ -99,16 +122,16 @@ try {
       submit = button('Submit Answer');
     try {
       await open();
-      const first = page.getByLabel('Clarification answer 1');
+      const first = page.getByLabel(label('Clarification answer 1'), { exact: true });
       await first.fill('Round up');
       await submit.click();
-      await page.getByText('Answer every question before submitting.').waitFor();
+      await page.getByText(label('Answer every question before submitting.'), { exact: true }).waitFor();
       assert.equal(writes.length, 0);
       await button('Reload owner state').click();
-      await page.getByText(/Control: runnable/).waitFor();
+      await page.getByText(label('Control: runnable')).waitFor();
       assert.equal(await first.inputValue(), 'Round up');
       assert.equal(await resume.count(), 0);
-      await page.getByLabel('Clarification answer 2').fill('Calendar');
+      await page.getByLabel(label('Clarification answer 2'), { exact: true }).fill('Calendar');
       await twice(submit);
       await resume.waitFor();
       assert.equal(writes.length, 1);
@@ -117,23 +140,23 @@ try {
       answers = [{ ...writes[0].body, answers: ['Round up'] }];
       version++;
       await open();
-      await page.getByText(/Control: runnable/).waitFor();
+      await page.getByText(label('Control: runnable')).waitFor();
       assert.equal(await resume.count(), 0);
       status = 'waiting-approval';
       version++;
       mode = 'expired';
       await open();
-      await page.getByText(/Control: expired/).waitFor();
+      await page.getByText(label('Control: expired')).waitFor();
       assert.ok((await approve.isDisabled()) && (await reject.isDisabled()));
       mode = 'waiting';
       pages = ['first page'];
       await open();
-      await page.getByText(/Inspection missing or mismatched/).waitFor();
+      await page.getByText(label('Inspection missing or mismatched')).waitFor();
       assert.ok((await approve.isDisabled()) && (await reject.isDisabled()));
       pages.push('second page');
       requestVersion = 0;
       await open();
-      await page.getByText(/Invalid request version/).waitFor();
+      await page.getByText(label('Invalid request version')).waitFor();
       assert.ok(await approve.isDisabled());
       requestVersion = 1;
       await open();
@@ -218,7 +241,7 @@ try {
       await resume.waitFor();
       assert.equal(writes.length, 3);
       await twice(resume);
-      await page.getByText(/Final Outcome: completed/).waitFor();
+      await page.getByText(label('Final Outcome: completed'), { exact: true }).waitFor();
       assert.deepEqual(
         writes.slice(3).map(w => w.path),
         ['/api/experiments/exp/directions', '/api/experiments/exp/continue'],
@@ -230,7 +253,7 @@ try {
       answers = [];
       await open();
       await button('End intake and edit').click();
-      await page.getByText(/Final Outcome: incomplete/).waitFor();
+      await page.getByText(label('Final Outcome: incomplete'), { exact: true }).waitFor();
       assert.deepEqual(
         writes.slice(5).map(w => w.body.kind),
         ['end'],
