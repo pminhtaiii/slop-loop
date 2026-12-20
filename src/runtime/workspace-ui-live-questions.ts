@@ -214,6 +214,7 @@ export async function createLiveUc02Upstream(options: {
             mode: hostTier,
             apiKey: gemini.apiKey,
             modelId: gemini.modelId,
+            responseLanguage: 'en',
             endpointBase: gemini.endpointBase,
             maxResponseBytes: 65_536,
             ...(options.excerpts ? { onRequestObserved: options.excerpts.observe } : {}),
@@ -275,6 +276,7 @@ export async function createLiveUc02Upstream(options: {
             refreshProfile: profile,
             provider: provider.value,
             tier: hostTier,
+            responseLanguage: 'en',
             ...(artifactResolution.mode === 'host' ? { artifacts: artifactResolution.artifacts } : { embedding: createLightweightEmbeddingPort(), reranker: createLightweightRerankerPort() }),
           });
 

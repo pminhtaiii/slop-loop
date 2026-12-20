@@ -45,6 +45,7 @@ export interface Uc01HttpServiceOptions {
   readonly modelAdapter?: Pick<AssessmentPorts, 'proposeAssessment'> | undefined;
   readonly policyOptions?: UC01PolicyGuardOptions | undefined;
   readonly gemini?: { readonly apiKey: string; readonly endpointBase: string; readonly modelId: string } | undefined;
+  readonly responseLanguage?: 'en' | undefined;
   readonly env?: NodeJS.ProcessEnv | undefined;
   readonly fetch?: typeof globalThis.fetch | undefined;
   readonly now?: (() => number) | undefined;
@@ -94,6 +95,7 @@ export function resolveUc01ModelAdapter(
     pricing: options.fetch ? { pricingId: 'uc01-fixture-token-units-v1', inputRate: 1, outputRate: 1, denominator: 1 } : defaultPricing,
     maxInputTokens: options.fetch ? 16384 : ceiling.inputTokens,
     maxOutputTokens: options.fetch ? 250 : ceiling.outputTokens,
+    responseLanguage: options.responseLanguage,
     fetch: options.fetch,
   });
   return { adapter, isControlled: !getTrustedUC01ModelDelivery(adapter) };

@@ -88,6 +88,7 @@ export function createLiveUc06Port(options: { readonly repoRoot: string; readonl
       const prompt = [
         'You are a senior code reviewer. Review the following diff and return ONLY a JSON object:',
         '{"status":"accepted"|"changes-requested","findings":[{"file":"path/to/file","line":1,"side":"new"|"old","severity":"error"|"warn"|"info","message":"concise actionable finding"}]}',
+        'Write all finding messages in English. Preserve quoted code and file paths exactly.',
         'If there are no blocking or noteworthy issues, return {"status":"accepted","findings":[]}.',
         criteria ? `Additional review focus: ${criteria}` : '',
         `Diff:\n${diffText}`,

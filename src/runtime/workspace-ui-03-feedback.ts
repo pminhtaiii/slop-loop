@@ -1,5 +1,5 @@
 /**
- * Display-only Vietnamese labels and safe error formatting for shared Studio feedback (UI-03).
+ * English labels and safe error formatting for shared Studio feedback (UI-03).
  * Raw state.statusLabel, event codes, and API payloads remain unchanged for machine checks.
  */
 export const CONVERSATION_FEEDBACK_VI = String.raw`
@@ -21,6 +21,7 @@ export const CONVERSATION_FEEDBACK_VI = String.raw`
     "Accounting pending": "Accounting pending",
     "Answered": "Answered",
     "Insufficient Evidence": "Insufficient Evidence",
+    "Not Found": "Not Found",
     "Budget Exhausted": "Budget Exhausted",
     "Blocked": "Blocked",
     "Clarification Needed": "Needs information",

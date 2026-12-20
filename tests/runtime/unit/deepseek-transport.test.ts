@@ -89,7 +89,8 @@ test('coder can proceed from observed evidence instead of being told to inspect 
   const body = requestBody(call.init);
   const message = (body['messages'] as { content: string }[])[0];
   assert.ok(message);
-  const prompt = JSON.parse(message.content) as { untrustedEvidence: { path: string; content: string }[] };
+  const prompt = JSON.parse(message.content) as { responseLanguage: string; untrustedEvidence: { path: string; content: string }[] };
+  assert.equal(prompt.responseLanguage, 'English');
   assert.equal(prompt.untrustedEvidence[0]?.path, payload.evidence[0]?.path);
   assert.equal(prompt.untrustedEvidence[0]?.content, payload.evidence[0]?.boundedExcerpt);
   const instruction = String(body['system']);
