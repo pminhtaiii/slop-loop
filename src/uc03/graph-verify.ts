@@ -1,3 +1,4 @@
+import { currentCommentaryTracker } from '../runtime/repair-commentary.ts';
 import { computeCanonicalSha256, computeCheckSetDigest, parseApprovalBinding, type TaskState, type VerificationAuthoritySnapshotV02 } from '../contracts/foundation/uc03.ts';
 import { traceAgentCall } from '../runtime/langsmith-tracing.ts';
 import { executeVerificationChecks } from './verification.ts';
@@ -178,6 +179,7 @@ export function createVerifyNode(ports: UC03GraphPorts, config?: UC03GraphConfig
       nextAction: passing ? 'request-review' : 'repair-failing-checks',
     };
     const persisted = await transitionState(ports.statePort, next, postChecks.state.stateVersion);
+    if (!passing) currentCommentaryTracker()?.confirmed('verification_failed');
     const milestones = addMilestone(
       state.milestones ?? [],
       persisted.taskId,

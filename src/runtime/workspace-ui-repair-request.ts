@@ -1,3 +1,4 @@
+import { REPAIR_PROGRESS_TYPE } from './repair-progress.ts';
 import { randomUUID } from 'node:crypto';
 import { sanitizeActivityText } from './workspace-ui-activity.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -5,17 +6,52 @@ import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { text } from 'node:stream/consumers';
 
+type RepairHint = (id: unknown, operation: unknown, tool?: unknown, update?: unknown) => void;
+interface RepairResponse {
+  readonly status: number;
+  text(): Promise<string>;
+}
+
+/** Decode bounded progress lines, then preserve the original JSON body and HTTP status. */
+async function readProgress(res: IncomingMessage, admitted: RepairHint): Promise<RepairResponse> {
+  let pending = '';
+  let status: number | undefined;
+  res.setEncoding('utf8');
+  for await (const chunk of res) {
+    pending += chunk;
+    while (status === undefined) {
+      const end = pending.indexOf('\n');
+      if (Buffer.byteLength(end < 0 ? pending : pending.slice(0, end)) > 4096) throw new Error('Oversized repair progress');
+      if (end < 0) break;
+      const line = pending.slice(0, end);
+      pending = pending.slice(end + 1);
+      if (/^[2-5][0-9]{2}$/u.test(line)) {
+        status = Number(line);
+        break;
+      }
+      const frame: unknown = JSON.parse(line);
+      if (!isObj(frame)) throw new Error('Invalid repair progress');
+      admitted(frame['id'], frame['operation'], frame['tool'], frame['update']);
+    }
+  }
+  if (!status) throw new Error('Missing repair result');
+  return { status, text: async () => pending };
+}
+
 /** Native HTTP exposes 103 hints and keeps the explicit deadline even when execution takes longer than fetch's header timeout. */
-export function executeRepair(
-  url: URL,
-  headers: Record<string, string>,
-  body: string,
-  signal: AbortSignal,
-  admitted: (id: unknown, operation: unknown, tool?: unknown) => void,
-): Promise<{ status: number; text: () => Promise<string> }> {
-  return new Promise<{ status: number; text: () => Promise<string> }>((resolve, reject) => {
+export function executeRepair(url: URL, headers: Record<string, string>, body: string, signal: AbortSignal, admitted: RepairHint): Promise<RepairResponse> {
+  return new Promise<RepairResponse>((resolve, reject) => {
     const request = url.protocol === 'https:' ? httpsRequest : httpRequest;
-    const req = request(url, { method: 'POST', headers: { ...headers, 'x-studio-progress': '1' }, signal }, res => {
+    const req = request(url, { method: 'POST', headers: { ...headers, 'x-studio-progress': '1', 'x-studio-milestones': '1' }, signal }, res => {
+      if (res.statusCode === 200 && res.headers['content-type'] === REPAIR_PROGRESS_TYPE) {
+        resolve(
+          readProgress(res, admitted).catch(error => {
+            signal.throwIfAborted();
+            throw error;
+          }),
+        );
+        return;
+      }
       resolve({
         status: res.statusCode ?? 502,
         text: async () => {

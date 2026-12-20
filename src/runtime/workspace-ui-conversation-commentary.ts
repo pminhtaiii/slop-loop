@@ -15,7 +15,10 @@ export const CONVERSATION_COMMENTARY = String.raw`
     return ev && (ev.stage === "commentary" || ev.stage === "confirmed_transition");
   }
 
-  function renderCommentaryEntry(ev) {
+  function renderCommentaryEntry(container, ev, seen) {
+    var id = ev.details?.eventId;
+    if (id && seen && Object.hasOwn(seen, id)) return;
+    if (id && seen) seen[id] = true;
     var d = ev.details || {};
     var roleKey = Object.hasOwn(ALLOWED_SPEAKER_ROLES, d.role) ? d.role : "runtime";
     var speaker = ALLOWED_SPEAKER_ROLES[roleKey];
@@ -30,23 +33,6 @@ export const CONVERSATION_COMMENTARY = String.raw`
     if (!isConfirmed && d.fallback === true) head.appendChild(h("span", "conv-tag", "Update"));
     card.appendChild(head);
     card.appendChild(h("p", "conv-commentary-text", ev.summary));
-    return card;
-  }
-
-  function renderCommentaryFeed(container, events, sharedSeen) {
-    if (!Array.isArray(events) || !events.length) return;
-    var seen = sharedSeen || {};
-    var feed = h("section", "conv-commentary-feed");
-    feed.setAttribute("aria-label", "Specialist commentary and confirmed updates");
-    var count = 0;
-    events.forEach(function (ev) {
-      if (!isCommentaryEvent(ev)) return;
-      var eid = ev.details && typeof ev.details.eventId === "string" ? ev.details.eventId : "";
-      if (eid && Object.hasOwn(seen, eid)) return;
-      if (eid) seen[eid] = true;
-      feed.appendChild(renderCommentaryEntry(ev));
-      count += 1;
-    });
-    if (count > 0) container.appendChild(feed);
+    container.appendChild(card);
   }
 `;

@@ -317,12 +317,10 @@ export function createUC03EvaluationGraph(options: UC03EvaluationGraphOptions): 
             current.runId,
             update => commentary.push(update),
             async tracker => {
-              tracker.assign(current.node === 'Investigate' || current.node === 'Validate' ? 'investigator' : 'coder', input.direction === null ? 'assignment_start' : 'handoff');
               const out =
                 readiness.status === 'ready' ? await runUC03GraphV02(task, activePorts, config, graphInitialState) : await runControlledUC03GraphV02(task, activePorts, config, graphInitialState);
               if (out.outcome === 'pending-approval') tracker.confirmed('approval_hold');
               else if (out.outcome === 'needs-info') tracker.confirmed('interrupted');
-              else tracker.flushPendingFallback();
               return out;
             },
             session.commentaryState,

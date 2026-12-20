@@ -1,3 +1,7 @@
+import { executeRepair as postStudioRepair } from '../../../src/runtime/workspace-ui-repair-request.ts';
+import { DEFAULT_CONSOLE_TOKEN, withControlledConsole } from '../support/uc03/controlled-console-journey.ts';
+import { observeCommentary } from '../../../src/runtime/repair-commentary.ts';
+import type { BoundCommentaryUpdate } from '../../../src/runtime/specialist-commentary.ts';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -1055,7 +1059,27 @@ function assertRepairTraversal(fixture: ControlledFixture, repaired: Awaited<Ret
 
 test('a reviewer finding sends the controlled route back to Repair for a second patch', async () => {
   const probe = await controlledGeneratedPlanFixture({ reviewVerdict: REPAIR_VERDICTS });
-  const probeRepaired = await driveRepairRound(probe);
+  const updates: BoundCommentaryUpdate[] = [];
+  const probeRepaired = await observeCommentary(
+    'review-loop',
+    event => updates.push(event),
+    () => driveRepairRound(probe),
+  );
+  assert.deepEqual(
+    updates.filter(event => event.confirmedOutcome).map(event => event.text),
+    [
+      'Assigned to Investigator. Investigate the reported bug and propose a fix.',
+      'Handed off to Coder. Prepare the patch.',
+      'Handed off to Reviewer. Review the verified patch.',
+      'Review requested changes to the patch.',
+      'Handed off to Coder. Address the review findings.',
+      'Handed off to Reviewer. Review the verified patch.',
+    ],
+  );
+  assert.deepEqual(
+    updates.filter(event => !event.confirmedOutcome).map(event => [event.role, event.transition, event.fallback]),
+    [['coder', 'revision_requested', true]],
+  );
   assertRepairTraversal(probe, probeRepaired);
   // Without the owner completion record the repair run halts after both patches with its evidence intact.
   assert.equal(probeRepaired.outcome, 'IMPLEMENTED_UNVERIFIED', JSON.stringify({ reasons: probeRepaired.reasons, node: probeRepaired.state?.node }));
@@ -1590,4 +1614,43 @@ test('the baseline producers refuse an absent owner fact instead of inventing on
   const binding = { taskId: 'task-1', workspaceId: 'ws-1', repositoryId: 'repo-1', baseRevision: DIGEST };
   await assert.rejects(() => retained.loadManifest(binding), /MISSING_FILE/u);
   await assert.rejects(() => retained.loadManifest({ ...binding, baseRevision: `sha256:${'e'.repeat(64)}` }), /REVISION_MISMATCH/u);
+});
+
+test('the authenticated console sends a complete finding alongside tool activity and keeps the same owner result for legacy readers', async () => {
+  const finding = 'The divisor may be zero.';
+  const firstResponse = {
+    proposalId: 'controlled-inspect-1',
+    content: JSON.stringify({
+      kind: 'inspect',
+      proposalId: 'controlled-inspect-1',
+      operation: 'read_file',
+      args: { path: 'src/calculator.py' },
+      commentary: { purpose: 'observation', text: finding },
+    }),
+  };
+  await withControlledConsole({ firstResponse }, async ({ origin, client, composed }) => {
+    const url = new URL('/api/experiments', origin);
+    const body = { source: { kind: 'catalog', caseIds: ['C01'] }, profileId: composed.profile.profileId, idempotencyKey: 'milestone-start' };
+    const headers = { origin, 'content-type': 'application/json' };
+    const denied = await postStudioRepair(url, headers, JSON.stringify(body), AbortSignal.timeout(30000), () => assert.fail('unauthorized progress'));
+    assert.equal(denied.status, 403);
+    await denied.text();
+    const updates: unknown[] = [];
+    const tools: string[] = [];
+    const response = await postStudioRepair(url, { ...headers, 'x-operator-token': DEFAULT_CONSOLE_TOKEN }, JSON.stringify(body), AbortSignal.timeout(30000), (_, operation, tool, update) => {
+      assert.ok(!JSON.stringify([operation, tool]).includes(finding));
+      if (typeof tool === 'string') tools.push(tool);
+      if (update) updates.push(update);
+    });
+    assert.equal(response.status, 200);
+    const legacy = await client.post('/api/experiments', body);
+    assert.equal(legacy.status, 200);
+    const experiment = legacy.body.result.experiment;
+    assert.equal(experiment.status, 'waiting-approval');
+    assert.deepEqual(JSON.parse(await response.text()).result.experiment, experiment);
+    assert.deepEqual(updates, experiment.commentary);
+    assert.equal(experiment.commentary?.filter(item => item.text === finding).length, 1);
+    assert.ok(tools.some(tool => tool.includes(':read-file:start:')));
+    assert.deepEqual(composed.fixture.modelCalls, ['coder:propose-plan', 'coder:propose-plan']);
+  });
 });

@@ -1,6 +1,5 @@
 /** Conversational UC-03 repair & UC-05 approval HTTP/SSE route handler for Studio. */
-import { toolEvent } from './repair-tools.ts';
-import { admitOperation, commentarySeenSet, emitRepairOutcomeNotice, emitRepairStartNotices, projectRepair, repairEmitter } from './workspace-ui-repair-projection.ts';
+import { commentarySeenSet, emitRepairOutcomeNotice, emitRepairStartNotices, progressProjector, projectRepair, repairEmitter } from './workspace-ui-repair-projection.ts';
 import { requestTargets, type StructuredSlot } from './studio-targets.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
@@ -53,6 +52,7 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
 
   const operations = new Set<string>();
   let executionId: string | undefined;
+  const progress = progressProjector(ctx.activity, o, operations);
   async function callUp(m: 'GET' | 'POST', p: string, b?: unknown, aid?: string, remember?: OnAdmission) {
     let status = 502;
     try {
@@ -62,18 +62,11 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
       const body = JSON.stringify(b ?? {});
       const r =
         execution && (!ctx.fetch || ctx.fetch === globalThis.fetch)
-          ? await executeRepair(new URL(o + p), headers, body, signal, (hint, operation, tool) => {
+          ? await executeRepair(new URL(o + p), headers, body, signal, (hint, operation, tool, update) => {
               const id = idOf(hint);
               if (!id || !aid) return;
-              if (tool !== undefined) {
-                const fields = toolEvent(tool);
-                if (fields && id === executionId && operation === undefined) emit(aid, 'progress', 'tool', 'Repository activity', id, undefined, fields);
-                return;
-              }
-              if (operation !== undefined) {
-                if (id !== executionId) return;
-                const event = admitOperation(operations, operation, p !== '/api/experiments');
-                if (event) emit(aid, 'progress', event.stage, 'Confirmed by the repair host.', id, undefined, { outcome: event.outcome });
+              if (update !== undefined || tool !== undefined || operation !== undefined) {
+                if (id === executionId) progress(aid, id, operation, tool, update, p !== '/api/experiments');
                 return;
               }
               if (p === '/api/experiments' && !executionId) {

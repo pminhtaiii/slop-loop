@@ -1,4 +1,6 @@
 /** Run with Playwright and Google Chrome available to Node. Uses only loopback controlled owners. */
+import { finishRepairProgress, observeRepair, withRepairProgress } from '../../../src/runtime/repair-progress.ts';
+import { observeCommentary } from '../../../src/runtime/repair-commentary.ts';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:http';
 import assert from 'node:assert/strict';
@@ -7,6 +9,8 @@ const { chromium } = createRequire(import.meta.url)('playwright');
 const browser = await chromium.launch({ channel: 'chrome' });
 try {
   for (const width of [1280, 390]) {
+    const finishPlan = Promise.withResolvers();
+    const releasePlan = Promise.withResolvers();
     const gate = Promise.withResolvers();
     const late = Promise.withResolvers();
     const previousOperator = Promise.withResolvers();
@@ -18,6 +22,38 @@ try {
     let issue,
       reads = 0;
     const owner = createServer(async (req, res) => {
+      const reply = result => res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: true, result }));
+      if (req.url === '/api/catalog') return reply({ repositoryIds: ['calc'], checkSetIds: ['unit'] });
+      if (req.url === '/api/experiments' || req.url === '/api/experiments/repair1') {
+        if (req.method === 'POST') {
+          const commentary = [];
+          await withRepairProgress(req, res, async admit => {
+            admit('repair1');
+            await observeCommentary(
+              'run1',
+              event => commentary.push(event),
+              async tracker => {
+                tracker.assign('investigator', 'assignment_start');
+                await releasePlan.promise;
+                tracker.onProposal({ role: 'investigator', proposalKind: 'inspect', commentary: { purpose: 'observation', text: 'The denominator can be zero.' } });
+                tracker.assign('coder', 'assignment_start');
+                tracker.assign('reviewer', 'assignment_start');
+                tracker.confirmed('revision_requested');
+                tracker.assign('coder', 'assignment_start');
+                tracker.onProposal({ role: 'coder', proposalKind: 'propose-patch' });
+                observeRepair('verification_1_fail');
+                tracker.confirmed('verification_failed');
+                tracker.onProposal({ role: 'coder', proposalKind: 'propose-patch', commentary: { purpose: 'direction_change', text: 'I will validate the divisor before rounding.' } });
+                await finishPlan.promise;
+              },
+            );
+          });
+          const result = { id: 'repair1', version: 1, status: 'waiting-approval', milestones: [], commentary };
+          if (!finishRepairProgress(res, 200, { ok: true, result })) reply(result);
+          return;
+        }
+        return reply({ id: 'repair1', version: 1, status: 'waiting-approval', milestones: [] });
+      }
       const send = () => res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: true, result: issue }));
       if (req.url === '/api/uc01/triage/booking' && req.method === 'GET') {
         reads++;
@@ -142,6 +178,7 @@ try {
                     pending = pending.slice(end + 2);
                     out.enqueue(frame.slice(0, 6));
                     out.enqueue(frame.slice(6));
+                    if (frame.includes('Assigned to Investigator.')) window.heartbeat = () => out.enqueue(': heartbeat\n\n');
                     if (frame.startsWith('id: 1\n')) out.enqueue(frame);
                   }
                 },
@@ -194,6 +231,46 @@ try {
           }),
         );
       const questionLayout = await shellLayout();
+      await button('Fix bug').click();
+      await page.fill('#conv-repair-repo', 'calc');
+      await page.fill('#conv-repair-checkset', 'unit');
+      await page.fill('#conv-repair-observed', 'ZeroDivisionError');
+      await page.fill('#conv-repair-expected', 'Reject zero');
+      await page.fill('#conv-prompt-input', 'Fix division');
+      await page.click('#conv-submit-btn');
+      const objective = page.locator('.conv-confirmed[data-transition="assignment_start"]');
+      await objective.waitFor();
+      assert.match(await objective.innerText(), /Investigate the reported bug/);
+      const clock = page.locator('.repair-wait');
+      await page.waitForFunction(() => /[1-9]\d*s since/.test(document.querySelector('.repair-wait')?.textContent));
+      const elapsed = Number((await clock.innerText()).match(/(\d+)s since/)[1]);
+      await page.evaluate(() => window.heartbeat());
+      await page.waitForFunction(() => /[2-9]\d*s since/.test(document.querySelector('.repair-wait')?.textContent));
+      assert.ok(Number((await clock.innerText()).match(/(\d+)s since/)[1]) >= elapsed);
+      assert.equal(await clock.count(), 1);
+      assert.equal(await objective.count(), 1);
+      await assertFits();
+      releasePlan.resolve();
+      await visible('I will validate the divisor before rounding.');
+      const messages = page.locator('.conv-commentary-text');
+      assert.deepEqual((await messages.allTextContents()).slice(2), [
+        'The denominator can be zero.',
+        'Handed off to Coder. Prepare the patch.',
+        'Handed off to Reviewer. Review the verified patch.',
+        'Review requested changes to the patch.',
+        'Handed off to Coder. Address the review findings.',
+        'The Coder is responding to review feedback.',
+        'Verification check failed; awaiting next step.',
+        'I will validate the divisor before rounding.',
+      ]);
+      await assertFits();
+      const history = await page.locator('.repair-steps').innerText();
+      assert.match(history, /Review requested changes[\s\S]+Verification check 1 .* failed[\s\S]+I will validate the divisor/);
+      finishPlan.resolve();
+      await visible('Paused for human approval before continuing.');
+      assert.equal(await messages.count(), 11);
+      assert.equal(await page.locator('.conv-commentary .conv-tag:text-is("Update")').count(), 1);
+      assert.doesNotMatch((await clock.allTextContents()).join(''), /\d+s since/);
       await button('Triage issue').press('Enter');
       assert.deepEqual(await shellLayout(), questionLayout);
       await page.getByLabel('Admitted repository ID').fill('workspace');
@@ -369,6 +446,8 @@ try {
       console.log(await page.locator('body').innerText(), errors, reports.length, reads, recoveryCalls);
       throw error;
     } finally {
+      releasePlan.resolve();
+      finishPlan.resolve();
       previousOperator.resolve();
       gate.resolve();
       late.resolve();

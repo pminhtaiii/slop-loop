@@ -124,3 +124,24 @@ test('tracker silences tool-only reads, combines handoff+start, scopes pending r
   // Replay with same eventId emits nothing new.
   assert.equal(tracker.introduce('Again'), undefined);
 });
+
+test('a revision stays pending until the returning Coder explains it once', () => {
+  const events: BoundCommentaryUpdate[] = [];
+  const tracker = createCommentaryTracker('revision', event => events.push(event));
+  tracker.assign('investigator', 'assignment_start');
+  for (let i = 0; i < 20; i++) {
+    tracker.assign('investigator', 'assignment_start');
+    tracker.onProposal({ role: 'investigator', proposalKind: 'inspect', commentary: { purpose: 'intention', text: 'Reading a file.' } });
+  }
+  assert.equal(events.length, 1);
+  tracker.assign('coder', 'assignment_start');
+  tracker.assign('reviewer', 'assignment_start');
+  tracker.confirmed('revision_requested');
+  tracker.assign('coder', 'assignment_start');
+  tracker.assign('coder', 'assignment_start');
+  const fallback = tracker.onProposal({ role: 'coder', proposalKind: 'propose-repair' });
+  assert.equal(fallback?.fallback, true);
+  assert.equal(fallback?.transition, 'revision_requested');
+  assert.equal(tracker.onProposal({ role: 'coder', proposalKind: 'inspect' }), undefined);
+  assert.equal(events.length, 6);
+});

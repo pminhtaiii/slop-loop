@@ -4,7 +4,13 @@ import { prepareControlledUC03Host, prepareUC03Host, type UC03HostInputs } from 
 import { runControlledUC03GraphV02, runUC03GraphV02 } from '../../../src/uc03/graph-v02.ts';
 import { REQUIRED_PORTS_V02_METHODS, UC03_PRODUCTION_COMPONENTS_V02, portDeclarationsV02, type UC03GraphConfigV02, type UC03GraphPortsV02 } from '../../../src/uc03/graph-types-v02.ts';
 import type { OwnerDelivery } from '../../../src/runtime/evaluation-composition.ts';
-import { createFixtureBugTask } from '../support/uc03/port-fixtures.ts';
+import { createDeepSeekTransport } from '../../../src/foundation/deepseek-transport.ts';
+import { GROQ_ENDPOINT } from '../../../src/foundation/groq.ts';
+import { GEMINI_ENDPOINT } from '../../../src/foundation/gemini.ts';
+import { buildTransportPayload } from '../../../src/foundation/model.ts';
+import { parseCoderProposalWithCommentary } from '../../../src/uc03/agent-proposal.ts';
+import { createCommentaryTracker, type BoundCommentaryUpdate } from '../../../src/runtime/specialist-commentary.ts';
+import { createFixtureBugTask, createFixtureProviderRequest, createFixtureTaskState, createFixtureSourceEvidence } from '../support/uc03/port-fixtures.ts';
 import { createWorkflowDriver } from '../../../eval/uc03/workflow-driver.ts';
 import type { EvaluationCaseSpec, WorkflowCaseContext } from '../../../eval/uc03/types.ts';
 
@@ -149,4 +155,66 @@ test('the workflow driver refuses a controlled binding in a real case context', 
   assert.ok(typeof observed === 'object' && observed !== null && 'workflowOutcome' in observed);
   assert.equal(observed.workflowOutcome, 'INCOMPLETE');
   assert.deepEqual(calls, ['statePort.loadTask']);
+});
+
+test('strict and legacy completed responses preserve the action, dispatch and usage with or without narration', async () => {
+  for (const endpoint of [GROQ_ENDPOINT, GEMINI_ENDPOINT]) {
+    const strict = endpoint === GROQ_ENDPOINT;
+    const modelId = strict ? 'openai/gpt-oss-120b' : 'gemini-3.5-flash-lite';
+    const request = createFixtureProviderRequest({ modelId, purpose: 'propose-patch', maxInputTokens: 8192, maxBillableTokens: 10240 });
+    const payload = buildTransportPayload(createFixtureTaskState(), [createFixtureSourceEvidence()], request);
+    const action = { kind: 'inspect', proposalId: 'p1', operation: 'read_file', args: { path: 'src/calculator.py' } };
+    const text = 'I will check the denominator before division.';
+    async function execute(narrate: boolean, required: boolean, prose: boolean) {
+      let calls = 0;
+      const transport = createDeepSeekTransport({
+        endpoint,
+        apiKey: 'controlled-test-key',
+        pricing: { inputRate: 1, outputRate: 1, cacheRate: 1, overheadRate: 0, denominator: 1 },
+        fetch: async (_, init) => {
+          calls++;
+          const body = JSON.parse(String(init?.body)) as { response_format: { type: string }; stream: boolean };
+          assert.equal(body.response_format.type, strict ? 'json_schema' : 'json_object');
+          assert.equal(body.stream, false);
+          // Exercise the decoder even when a controlled response includes extra prose outside the requested strict schema.
+          const proposal = prose ? { ...action, commentary: { purpose: 'direction_change', text } } : action;
+          const content = JSON.stringify(strict ? { proposal } : proposal);
+          return Response.json({
+            model: modelId,
+            choices: [{ finish_reason: 'stop', message: { role: 'assistant', content } }],
+            usage: { prompt_tokens: 120, completion_tokens: 40, total_tokens: 160 },
+          });
+        },
+      });
+      const result = await transport.execute(payload);
+      assert.ok('proposal' in result, JSON.stringify(result));
+      const parsed = parseCoderProposalWithCommentary(result.proposal.content);
+      assert.ok(parsed.result.ok);
+      const messages: BoundCommentaryUpdate[] = [];
+      if (narrate) {
+        const tracker = createCommentaryTracker(request.runId, update => {
+          if (!update.confirmedOutcome) messages.push(update);
+        });
+        tracker.assign('coder', 'assignment_start');
+        if (required) tracker.confirmed('verification_failed');
+        tracker.onProposal({ role: 'coder', proposalKind: parsed.result.value.kind, commentary: parsed.commentary });
+        assert.equal(tracker.flushPendingFallback(), undefined);
+      }
+      return { facts: { calls, action: parsed.result.value, usage: result.observedUsage }, messages };
+    }
+    const baseline = await execute(false, false, false);
+    assert.equal(baseline.facts.calls, 1);
+    assert.deepEqual(baseline.facts.action, action);
+    assert.equal(baseline.facts.usage?.billableTokens, 160);
+    for (const required of [true, false]) {
+      for (const prose of [true, false]) {
+        const { facts, messages } = await execute(true, required, prose);
+        assert.deepEqual(facts, baseline.facts);
+        assert.deepEqual(
+          messages.map(m => [m.text, m.fallback]),
+          prose ? [[text, false]] : required ? [['The previous check did not pass.', true]] : [],
+        );
+      }
+    }
+  }
 });

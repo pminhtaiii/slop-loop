@@ -1,4 +1,5 @@
 /** Review stage: one node factory hides admission, dispatch, and completion handling. */
+import { currentCommentaryTracker } from '../runtime/repair-commentary.ts';
 import {
   computeCanonicalSha256,
   computeCheckSetDigest,
@@ -138,6 +139,7 @@ export function createReviewNode(ports: ReviewPorts, config?: ReviewConfig): UC0
       }
       const beforeReview = await reloadAuthoritativeState(current.state, ports.statePort);
       if (!beforeReview.ok) return { state: current.state, terminalOutcome: 'IMPLEMENTED_UNVERIFIED' as const, reasons: [beforeReview.reason] };
+      currentCommentaryTracker()?.assign('reviewer', 'assignment_start');
       const result = await ports.reviewerPort.review(state.task, diffInfo.diff, evidence, reviewAdmission.request, reviewAdmission.context, undefined, current.state.clarification);
       const afterReview = await reloadAuthoritativeState(current.state, ports.statePort, { allowAccountingChange: true });
       if (!afterReview.ok) return { state: current.state, terminalOutcome: 'IMPLEMENTED_UNVERIFIED' as const, reasons: [afterReview.reason] };
@@ -195,6 +197,7 @@ export function createReviewNode(ports: ReviewPorts, config?: ReviewConfig): UC0
         nextAction: 'repair-review-findings',
       };
       const persisted = await transitionState(ports.statePort, repairState, ownerState.stateVersion);
+      currentCommentaryTracker()?.confirmed('revision_requested');
       return { state: persisted, reviewResult: result, reviewRequest, failureEvidence: [result], milestones };
     }
 

@@ -3,6 +3,7 @@
  * Transports bounded updates through authorized run-scoped activity channels;
  * never writes free text into HTTP hint headers and never alters repair execution.
  */
+import { reportRepairUpdate } from './repair-progress.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createCommentaryTracker, type BoundCommentaryUpdate, type CommentaryTracker, type CommentaryTrackerState } from './specialist-commentary.ts';
 import type { WorkspaceActivityRegistry } from './workspace-ui-activity.ts';
@@ -10,7 +11,14 @@ import type { WorkspaceActivityRegistry } from './workspace-ui-activity.ts';
 const commentaryStore = new AsyncLocalStorage<CommentaryTracker>();
 
 export function observeCommentary<T>(runId: string, emit: (update: BoundCommentaryUpdate) => void, run: (tracker: CommentaryTracker) => T, state?: CommentaryTrackerState): T {
-  const tracker = createCommentaryTracker(runId, emit, state);
+  const tracker = createCommentaryTracker(
+    runId,
+    update => {
+      emit(update);
+      reportRepairUpdate(update);
+    },
+    state,
+  );
   return commentaryStore.run(tracker, () => run(tracker));
 }
 

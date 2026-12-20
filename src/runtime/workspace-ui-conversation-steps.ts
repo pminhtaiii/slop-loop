@@ -132,9 +132,12 @@ ${CONVERSATION_COMMENTARY}
     }
     // Reuse disclosures across stream renders so opening a step never loses its state.
     if (!rec.steps) rec.steps = [];
-    renderCommentaryFeed(group, rec.events, state.repair && state.repair.commentarySeen);
     rec.events.forEach(function(event,i) {
-      if (event.stage==="tool" || isCommentaryEvent(event)) return;
+      if (event.stage==="tool") return;
+      if (isCommentaryEvent(event)) {
+        renderCommentaryEntry(group, event, state.repair.commentarySeen);
+        return;
+      }
       if (!rec.steps[i]) {
         var row = h("details","repair-step");
         var failed = event.kind === "failed" || event.details?.outcome === "failure";

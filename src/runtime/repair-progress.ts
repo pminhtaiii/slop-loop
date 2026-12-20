@@ -1,6 +1,21 @@
+import type { BoundCommentaryUpdate } from './specialist-commentary.ts';
 import { observeTools } from './repair-tools.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+
+export const REPAIR_PROGRESS_TYPE = 'application/vnd.studio.repair-progress';
+const updates = new AsyncLocalStorage<(update: BoundCommentaryUpdate) => void>();
+
+export function reportRepairUpdate(update: BoundCommentaryUpdate): void {
+  updates.getStore()?.(update);
+}
+
+/** Only an opted-in, already started progress response uses a status line before the final JSON. */
+export function finishRepairProgress(res: ServerResponse, status: number, body: unknown): boolean {
+  if (!res.headersSent || res.getHeader('content-type') !== REPAIR_PROGRESS_TYPE) return false;
+  res.end(status + '\n' + JSON.stringify(body));
+  return true;
+}
 
 type Phase = 'baseline' | 'verification';
 type Outcome = 'pass' | 'fail' | 'error' | 'timeout' | 'not-run';
@@ -11,9 +26,24 @@ const observers = new AsyncLocalStorage<{ send: (operation: Operation) => void; 
 export function withRepairProgress<T>(req: IncomingMessage, res: ServerResponse, run: (admit: (id: string) => void) => T, experiment?: string): T {
   if (req.headers['x-studio-progress'] !== '1') return run(() => undefined);
   let id = experiment;
-  function send(operation?: Operation, tool?: string) {
-    if (!id || res.destroyed || res.headersSent) return;
+  const framed = req.headers['x-studio-milestones'] === '1';
+  let streaming = false;
+  function send(operation?: Operation, tool?: string, update?: BoundCommentaryUpdate) {
+    if (!id || res.destroyed || res.writableEnded || (res.headersSent && !streaming)) return;
     try {
+      // Keep ordinary 103 hints until the first complete message. No prose in headers.
+      if (streaming || update) {
+        const line = JSON.stringify({ id, operation, tool, update }) + '\n';
+        if (Buffer.byteLength(line) > 4096) return;
+        if (!streaming) {
+          res.setHeader('content-type', REPAIR_PROGRESS_TYPE);
+          res.setHeader('cache-control', 'no-store');
+          res.setHeader('x-content-type-options', 'nosniff');
+          streaming = true;
+        }
+        if (!res.write(line)) res.destroy();
+        return;
+      }
       res.writeEarlyHints({
         link: `</api/experiments/${encodeURIComponent(id)}>; rel="status"`,
         'x-experiment-id': id,
@@ -25,16 +55,18 @@ export function withRepairProgress<T>(req: IncomingMessage, res: ServerResponse,
       id = undefined;
     }
   }
-  return observeTools(
-    tool => send(undefined, tool),
-    () =>
-      observeOperations(send, () =>
-        run(value => {
-          id = value;
-          send();
-        }),
-      ),
-  );
+  const execute = () =>
+    observeTools(
+      tool => send(undefined, tool),
+      () =>
+        observeOperations(send, () =>
+          run(value => {
+            id = value;
+            send();
+          }),
+        ),
+    );
+  return framed ? updates.run(update => send(undefined, undefined, update), execute) : execute();
 }
 /** Scope operation counters to one execution, including concurrent Studio requests. */
 export function observeOperations<T>(send: (operation: Operation) => void, run: () => T): T {
