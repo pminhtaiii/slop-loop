@@ -1,5 +1,15 @@
 /** Browser fragment for progressive manual repair intake. The owner catalog supplies executable choices. */
 export const REPAIR_FIELDS = String.raw`
+  var previousSubmitLabel;
+  function resetRepairFields(ctx){
+    var box=ctx.byId("conv-slice-fields"),submit=ctx.byId("conv-submit-btn");
+    if(box){
+      ctx.clearEl(box);
+      box.classList.add("hidden");
+    }
+    if(submit&&previousSubmitLabel!==undefined)submit.textContent=previousSubmitLabel;
+    previousSubmitLabel=undefined;
+  }
   function mountRepairChoices(ctx,box,r){
     var choices=mk("div","conv-fields");choices.id="conv-repair-choices";
     [["repo","Kho mã nguồn","targetRepo","repositoryIds"],["checkset","Bộ kiểm thử","checkSetId","checkSetIds"]].forEach(function(cfg){
@@ -19,7 +29,11 @@ export const REPAIR_FIELDS = String.raw`
   function ensureFields(ctx){
     var prompt=ctx.byId("conv-prompt-input"),box=ctx.byId("conv-slice-fields"),submit=ctx.byId("conv-submit-btn"),r=ctx.state.repair;
     if(prompt){prompt.placeholder="Bạn muốn sửa lỗi gì?";prompt.setAttribute("aria-label","Bạn muốn sửa lỗi gì?");}
-    if(submit){submit.disabled=Boolean(ctx.state.pendingSubmit||ctx.state.streamBroken||r.busy||intakePending(r));submit.textContent=picker||!r.manualDetails?"Tiếp tục":"Gửi yêu cầu sửa lỗi";}
+    if(submit){
+      if(previousSubmitLabel===undefined)previousSubmitLabel=submit.textContent;
+      submit.disabled=Boolean(ctx.state.pendingSubmit||ctx.state.streamBroken||r.busy||intakePending(r));
+      submit.textContent=picker||!r.manualDetails?"Tiếp tục":"Gửi yêu cầu sửa lỗi";
+    }
     if(!box)return;
     if(picker){ctx.clearEl(box);box.classList.add("hidden");return;}
     box.classList.toggle("hidden",!r.manualDetails);

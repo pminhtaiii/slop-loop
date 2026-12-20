@@ -76,7 +76,10 @@ ${REPAIR_FIELDS}
     thread.appendChild(add(card,[acts]));
   }
   sliceHandlers.repair={
-    cancelDescription:cancelDescription,
+    cancelDescription:function(ctx){
+      cancelDescription(ctx);
+      if(ctx.state.workflow==="repair")resetRepairFields(ctx);
+    },
     inspect:reloadState,
     initFromQuery:function(ctx){initMeta(ctx.state.repair);var qId=qExpId();if(!qId)recoverDescription(ctx);if(qId){ctx.state.repair.experimentId=qId;void reloadState(ctx,qId);}void loadCatalog(ctx);},
     render:function(thread,ctx){

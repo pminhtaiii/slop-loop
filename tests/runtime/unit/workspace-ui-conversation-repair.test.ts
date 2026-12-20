@@ -144,7 +144,7 @@ async function mountRepairBrowser(options: {
   assert.doesNotThrow(() => new Script(script), 'conversation repair UI script must parse cleanly');
 
   const ids = new Map<string, DomElement>();
-  for (const match of html.matchAll(/<(textarea|input|button|div|section|details|span|header|main|aside|form)\b[^>]*\bid="([^"]+)"/gu)) {
+  for (const match of html.matchAll(/<(textarea|input|button|div|section|details|span|strong|header|main|aside|form)\b[^>]*\bid="([^"]+)"/gu)) {
     const tag = match[1] ?? 'div';
     const id = match[2] ?? '';
     ids.set(id, new DomElement(tag));
@@ -152,6 +152,14 @@ async function mountRepairBrowser(options: {
   const body = new DomElement('body');
   body.setAttribute('data-initial-wf', 'repair');
   for (const el of ids.values()) body.appendChild(el);
+  for (const [, workflow, label] of html.matchAll(/<button[^>]*data-conv-wf="([^"]+)"[^>]*>([^<]+)<\/button>/gu)) {
+    const nav = new DomElement('button');
+    nav.setAttribute('data-conv-wf', required(workflow));
+    nav.textContent = required(label);
+    body.appendChild(nav);
+  }
+  const submit = required(ids.get('conv-submit-btn'));
+  submit.textContent = required(/<button[^>]*id="conv-submit-btn"[^>]*>([^<]+)<\/button>/u.exec(html)?.[1]);
 
   const findById = (id: string): DomElement | null => {
     const direct = ids.get(id);
@@ -234,6 +242,9 @@ test('Studio browser renders repair hierarchy, scrollable diff, missing-host ref
   assert.match(uiMissing.thread.textContent, /REAL_REPAIR_HOST_REQUIRED|Repair host/u);
   assert.equal(uiMissing.ids.get('conv-prompt-input')?.placeholder, 'Bạn muốn sửa lỗi gì?');
   assert.equal(uiMissing.ids.get('conv-slice-fields')?.classList.contains('hidden'), true);
+  uiMissing.button('Ask codebase').click();
+  assert.equal(uiMissing.ids.get('conv-submit-btn')?.textContent, 'Send');
+  uiMissing.button('Fix bug').click();
   uiMissing.setInput('conv-prompt-input', 'Fix divide by zero');
   await uiMissing.submitForm();
   assert.equal(uiMissing.ids.get('conv-slice-fields')?.classList.contains('hidden'), false);
@@ -243,6 +254,11 @@ test('Studio browser renders repair hierarchy, scrollable diff, missing-host ref
     uiMissing.findAll(el => el.tagName === 'option').map(el => el.value),
     ['', ''],
   );
+  uiMissing.button('Ask codebase').click();
+  assert.equal(uiMissing.ids.get('conv-submit-btn')?.textContent, 'Send');
+  assert.equal(uiMissing.ids.get('conv-slice-fields')?.classList.contains('hidden'), true);
+  uiMissing.button('Fix bug').click();
+  assert.equal(uiMissing.ids.get('conv-submit-btn')?.textContent, 'Gửi yêu cầu sửa lỗi');
   uiMissing.setInput('conv-repair-observed', 'ZeroDivisionError');
   uiMissing.setInput('conv-repair-expected', 'Raise CalculationError');
   await uiMissing.submitForm();
