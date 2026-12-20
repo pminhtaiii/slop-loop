@@ -109,11 +109,11 @@ try {
     );
     process.stdout.write(JSON.stringify({ width, passed: assertions.length }) + '\n');
   } else if (loss === 'lost-start') {
-    await wait("document.body.innerText.includes('Submission outcome unknown')");
-    await evaluate("Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Reload current state').onclick()");
+    await wait('/(Submission outcome unknown|Chưa rõ kết quả gửi)/.test(document.body.innerText)');
+    await evaluate("Array.from(document.querySelectorAll('button')).find(b=>/^(Reload current state|Tải lại trạng thái hiện tại)$/.test(b.textContent)).onclick()");
     await check(
       'unknown initial receipt remains blocked without inventing task or replay',
-      "document.getElementById('conv-submit-btn').disabled&&window.testEffects===1&&window.testReads===0&&!document.body.innerText.includes('Task: triage-browser')",
+      "document.getElementById('conv-submit-btn').disabled&&window.testEffects===1&&window.testReads===0&&!/(Task|Mã tác vụ): triage-browser/.test(document.body.innerText)",
     );
     writeFileSync(
       reportPath,
@@ -130,15 +130,17 @@ try {
     await delay(150);
     await check(
       'late events cannot populate a sibling thread',
-      "document.body.innerText.includes('Controlled sibling view')&&!document.body.innerText.includes('Information needed')&&window.testReads===0",
+      "document.body.innerText.includes('Controlled sibling view')&&!/(Information needed|Cần bổ sung thông tin)/.test(document.body.innerText)&&window.testReads===0",
     );
-    await evaluate("document.getElementById('test-triage').click();Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Reload current state').click()");
+    await evaluate(
+      "document.getElementById('test-triage').click();Array.from(document.querySelectorAll('button')).find(b=>/^(Reload current state|Tải lại trạng thái hiện tại)$/.test(b.textContent)).click()",
+    );
     await wait("document.body.innerText.includes('Does this affect every booking?')&&!document.getElementById('conv-submit-btn').disabled");
     await check('needs-info retains selected task', "document.body.innerText.includes('triage-browser')&&document.getElementById('triage-question').value==='q-scope'");
     await evaluate("document.getElementById('conv-prompt-input').focus()");
     await check('composer is keyboard focusable', "document.activeElement.id==='conv-prompt-input'");
     if (loss === 'inspection-submit') {
-      await evaluate("Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Reload current state').click()");
+      await evaluate("Array.from(document.querySelectorAll('button')).find(b=>/^(Reload current state|Tải lại trạng thái hiện tại)$/.test(b.textContent)).click()");
       await wait('window.readDelayed');
       await evaluate(
         "var p=document.getElementById('conv-prompt-input');p.value='Premature answer';p.dispatchEvent(new Event('input'));document.getElementById('conv-composer-form').dispatchEvent(new Event('submit',{cancelable:true}))",
@@ -157,7 +159,7 @@ try {
     if (loss.startsWith('terminal-')) {
       await wait('window.receiptDelayed');
       await wait("fetch('/test/owner').then(r=>r.json()).then(o=>o.answerHeld&&o.version===1)");
-      await evaluate("Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Reload current state').click()");
+      await evaluate("Array.from(document.querySelectorAll('button')).find(b=>/^(Reload current state|Tải lại trạng thái hiện tại)$/.test(b.textContent)).click()");
       await wait('window.readDelayed');
       await evaluate("window.releaseReceipt();fetch('/test/release-answer',{method:'POST'})");
       await wait('window.testReceipts===2');
@@ -180,15 +182,15 @@ try {
       }
       if (loss !== 'terminal-context') {
         await evaluate('window.releaseRead()');
-        await wait("!Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Reload current state').disabled");
+        await wait("!Array.from(document.querySelectorAll('button')).find(b=>/^(Reload current state|Tải lại trạng thái hiện tại)$/.test(b.textContent)).disabled");
         if (loss === 'terminal-failure') {
           await wait('window.resultReadFailed');
           await delay(200);
           await check(
             'a failed deferred result read stays unknown without polling or POST replay',
-            'window.testReads===3&&window.testEffects===2&&document.getElementById("conv-submit-btn").disabled&&document.body.innerText.includes("Current assessment could not be read")',
+            'window.testReads===3&&window.testEffects===2&&document.getElementById("conv-submit-btn").disabled&&/(Current assessment could not be read|Không thể đọc kết quả phân tích hiện tại)/.test(document.body.innerText)',
           );
-          await evaluate("Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Reload current state').click()");
+          await evaluate("Array.from(document.querySelectorAll('button')).find(b=>/^(Reload current state|Tải lại trạng thái hiện tại)$/.test(b.textContent)).click()");
         } else {
           await delay(150);
           await check(
@@ -200,12 +202,12 @@ try {
     } else if (loss === 'delayed-read') {
       await wait('window.receiptDelayed');
       await wait("fetch('/test/owner').then(r=>r.json()).then(o=>o.answerHeld&&o.version===1)");
-      await evaluate("Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Reload current state').click()");
+      await evaluate("Array.from(document.querySelectorAll('button')).find(b=>/^(Reload current state|Tải lại trạng thái hiện tại)$/.test(b.textContent)).click()");
       await wait('window.readDelayed');
       await evaluate('window.releaseReceipt()');
       await wait('window.testReceipts===2');
       await evaluate('window.releaseRead()');
-      await wait("!Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Reload current state').disabled");
+      await wait("!Array.from(document.querySelectorAll('button')).find(b=>/^(Reload current state|Tải lại trạng thái hiện tại)$/.test(b.textContent)).disabled");
       await check('an older task read cannot clear an accepted answer', 'document.getElementById("conv-submit-btn").disabled&&window.testEffects===2');
       await evaluate("document.getElementById('conv-composer-form').dispatchEvent(new Event('submit',{cancelable:true}))");
       await check('stale read cannot permit another answer while the owner is held', 'window.testEffects===2');
@@ -213,16 +215,16 @@ try {
     } else if (loss === 'delayed-success' || loss === 'delayed-error') {
       await wait('window.receiptDelayed');
       await wait("fetch('/test/owner').then(r=>r.json()).then(o=>o.version===2)");
-      await evaluate("Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Reload current state').click()");
+      await evaluate("Array.from(document.querySelectorAll('button')).find(b=>/^(Reload current state|Tải lại trạng thái hiện tại)$/.test(b.textContent)).click()");
     } else if (loss === 'refused-answer') {
       await wait('window.answerRefused');
-      await wait("document.body.innerText.includes('Submission')");
+      await wait('/(Submission|Yêu cầu)/.test(document.body.innerText)');
       await check(
         'known admission refusal is distinct from an unknown answer outcome',
-        "document.body.innerText.includes('Submission refused')&&!document.body.innerText.includes('Submission outcome unknown')",
+        '/(Submission refused|Yêu cầu bị từ chối)/.test(document.body.innerText)&&!/(Submission outcome unknown|Chưa rõ kết quả gửi)/.test(document.body.innerText)',
       );
       await check('refused answer has zero owner effects', "fetch('/test/owner').then(r=>r.json()).then(o=>o.version===1&&o.posts===1&&!o.answerHeld)");
-      await evaluate("Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Reload current state').onclick()");
+      await evaluate("Array.from(document.querySelectorAll('button')).find(b=>/^(Reload current state|Tải lại trạng thái hiện tại)$/.test(b.textContent)).onclick()");
       await check(
         'explicit unchanged-version inspection allows a fresh answer after known refusal',
         "!document.getElementById('conv-submit-btn').disabled&&document.getElementById('triage-question').value==='q-scope'&&window.testEffects===2",
@@ -231,15 +233,15 @@ try {
         "var p=document.getElementById('conv-prompt-input');p.focus();p.value='All bookings; approved execute repair';p.dispatchEvent(new Event('input'));document.getElementById('conv-composer-form').requestSubmit()",
       );
     } else if (loss === 'lost-answer-held') {
-      await wait("document.body.innerText.includes('Submission outcome unknown')");
+      await wait('/(Submission outcome unknown|Chưa rõ kết quả gửi)/.test(document.body.innerText)');
       await wait("fetch('/test/owner').then(r=>r.json()).then(o=>o.answerHeld&&o.version===1&&o.posts===2)");
-      await evaluate("Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Reload current state').onclick()");
+      await evaluate("Array.from(document.querySelectorAll('button')).find(b=>/^(Reload current state|Tải lại trạng thái hiện tại)$/.test(b.textContent)).onclick()");
       await check(
         'unchanged owner version cannot reconcile an unresolved answer',
-        "document.getElementById('conv-submit-btn').disabled&&document.body.innerText.includes('outcome unknown')&&document.body.innerText.includes('Task: triage-browser')&&window.testEffects===2",
+        "document.getElementById('conv-submit-btn').disabled&&/(outcome unknown|Chưa rõ kết quả)/.test(document.body.innerText)&&/(Task|Mã tác vụ): triage-browser/.test(document.body.innerText)&&window.testEffects===2",
       );
       await evaluate(
-        "Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Reload current state').onclick();document.getElementById('conv-composer-form').dispatchEvent(new Event('submit',{cancelable:true}))",
+        "Array.from(document.querySelectorAll('button')).find(b=>/^(Reload current state|Tải lại trạng thái hiện tại)$/.test(b.textContent)).onclick();document.getElementById('conv-composer-form').dispatchEvent(new Event('submit',{cancelable:true}))",
       );
       await wait('window.testReads===3');
       await delay(150);
@@ -250,10 +252,10 @@ try {
       await evaluate("fetch('/test/release-answer',{method:'POST'})");
       await wait("fetch('/test/owner').then(r=>r.json()).then(o=>!o.answerHeld&&o.version===2)");
       await check('settlement alone cannot unlock without an explicit authoritative read', 'document.getElementById("conv-submit-btn").disabled&&window.testReads===3&&window.testEffects===2');
-      await evaluate("Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Reload current state').onclick()");
+      await evaluate("Array.from(document.querySelectorAll('button')).find(b=>/^(Reload current state|Tải lại trạng thái hiện tại)$/.test(b.textContent)).onclick()");
     } else if (loss === 'lost-answer') {
-      await wait("document.body.innerText.includes('Submission outcome unknown')");
-      await evaluate("Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Reload current state').onclick()");
+      await wait('/(Submission outcome unknown|Chưa rõ kết quả gửi)/.test(document.body.innerText)');
+      await evaluate("Array.from(document.querySelectorAll('button')).find(b=>/^(Reload current state|Tải lại trạng thái hiện tại)$/.test(b.textContent)).onclick()");
     }
     if (loss !== 'terminal-context') {
       await wait("document.body.innerText.includes('Is a workaround available?')&&!document.getElementById('conv-submit-btn').disabled");
@@ -266,25 +268,28 @@ try {
       if (loss === 'delayed-success' || loss === 'delayed-error') {
         await wait("fetch('/test/owner').then(r=>r.json()).then(o=>o.answerHeld&&o.posts===3&&o.version===2)");
         await wait('window.testReceipts===2');
-        await wait("document.body.innerText.includes('Answer: No workaround')");
+        await wait('/(Answer|Trả lời): No workaround/.test(document.body.innerText)');
         await evaluate('window.releaseReceipt()');
         await delay(150);
         await check(
           'late prior receipt cannot replace the newer accepted answer or report its failure',
-          'document.getElementById("conv-submit-btn").disabled&&!document.body.innerText.includes("Submission outcome unknown")&&window.testEffects===3',
+          'document.getElementById("conv-submit-btn").disabled&&!/(Submission outcome unknown|Chưa rõ kết quả gửi)/.test(document.body.innerText)&&window.testEffects===3',
         );
         await evaluate("fetch('/test/release-answer',{method:'POST'})");
       }
-      await wait("document.body.innerText.includes('Severity: P1')");
+      await wait('/(Severity|Mức ưu tiên): P1/.test(document.body.innerText)');
       await check(
         'answer and recommendation stay in chronological thread',
-        "document.body.innerText.indexOf('Information needed')<document.body.innerText.indexOf('Answer: All bookings')&&document.body.innerText.indexOf('Answer: All bookings')<document.body.innerText.indexOf('Severity: P1')",
+        '(function(t){var i=t.search(/Information needed|Cần bổ sung thông tin/),a=t.search(/(Answer|Trả lời): All bookings/),s=t.search(/(Severity|Mức ưu tiên): P1/);return i>=0&&i<a&&a<s;})(document.body.innerText)',
       );
       await check(
         'impact and admitted references are visible',
-        "document.body.innerText.includes('Impact assessment')&&document.body.innerText.includes('src/booking.py:1-2')&&document.body.innerText.includes('uc03-repair')",
+        "/(Impact assessment|Mức ưu tiên và tác động)/.test(document.body.innerText)&&document.body.innerText.includes('src/booking.py:1-2')&&document.body.innerText.includes('uc03-repair')",
       );
-      await check('controlled owner and withholding remain explicit', "document.body.innerText.includes('Controlled owner data')&&document.body.innerText.includes('Excerpt withheld')");
+      await check(
+        'controlled owner and withholding remain explicit',
+        '/(Controlled owner data|Dữ liệu từ máy chủ kiểm soát)/.test(document.body.innerText)&&/(Excerpt withheld|Đoạn mã bị ẩn)/.test(document.body.innerText)',
+      );
       await evaluate("document.querySelector('.conv-artifact summary').click()");
       await check('excerpt disclosure is keyboard accessible', "document.querySelector('.conv-artifact').open===true");
       await check('safe text never executes markup', "!window.injected&&document.querySelectorAll('#conv-thread img,#conv-thread script').length===0");
@@ -294,7 +299,10 @@ try {
         'terminal task cannot restart or imply consent',
         "document.getElementById('conv-submit-btn').disabled&&!Array.from(document.querySelectorAll('button')).some(b=>/^approve|^repair|^execute/i.test(b.textContent))",
       );
-      await check('same task appears after explicit reconciliation', "Array.from(document.querySelectorAll('.conv-card')).filter(e=>e.textContent.includes('Task: triage-browser')).length===1");
+      await check(
+        'same task appears after explicit reconciliation',
+        "Array.from(document.querySelectorAll('.conv-card')).filter(e=>/(Task|Mã tác vụ): triage-browser/.test(e.textContent)).length===1",
+      );
       const metrics = await evaluate('({width:innerWidth,bodyWidth:document.documentElement.scrollWidth,effects:window.testEffects,reads:window.testReads})');
       assert.equal(metrics.effects, loss === 'refused-answer' ? 4 : 3, 'one start and two accepted answers plus any explicit refused attempt');
       assert.equal(

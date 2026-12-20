@@ -26,7 +26,7 @@ export const RAG_CHAT = String.raw`
     panel.hidden=true;
     clearEl(panel);
     document.body.classList.remove("rag-reading");
-    if(restore)panel.trigger?.focus();
+    if(restore && panel.trigger?.isConnected !== false)panel.trigger?.focus();
     panel.trigger=null;
   }
 
@@ -111,7 +111,7 @@ export const RAG_CHAT = String.raw`
   }
 
   function ragActions(card,result,turn){
-    var bar=h("div","rag-tools"), refs=result.citations||[];
+    var bar=h("div","rag-tools"), refs=(result.kind==="insufficient-evidence"&&!result.citations?.length)?[]:(result.citations||[]);
     if(refs.length){
       bar.appendChild(ragButton("Mở nguồn",refs.length+" trích dẫn ›",function(){showSource(result,0,this);},"rag-sources"));
     }
@@ -161,7 +161,7 @@ export const RAG_CHAT = String.raw`
 
   function repairHistory(history,fresh){
     var r=state.repair, workflow=state.workflow, inspecting=workflow==="approval"||r.inspectOnly;
-    var title=inspecting?"Inspect approval":"Fix bug";
+    var title=inspecting?"Phê duyệt":"Sửa lỗi";
     var list=inspecting?(state.inspections ||= []):(state.repairs ||= []);
     var current=state.workflow==="repair"?r.experimentId:null;
     var target=inspecting?null:picker?r.selectionAtSend||state.target?.selection:r.submittedBug?.repositoryId||r.targetRepo;

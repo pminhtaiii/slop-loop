@@ -243,7 +243,7 @@ test('Studio browser renders repair hierarchy, scrollable diff, missing-host ref
   assert.equal(uiMissing.ids.get('conv-prompt-input')?.placeholder, 'Bạn muốn sửa lỗi gì?');
   assert.equal(uiMissing.ids.get('conv-slice-fields')?.classList.contains('hidden'), true);
   uiMissing.button('Ask codebase').click();
-  assert.equal(uiMissing.ids.get('conv-submit-btn')?.textContent, 'Send');
+  assert.match(uiMissing.ids.get('conv-submit-btn')?.textContent ?? '', /^(Send|Gửi)$/u);
   uiMissing.button('Fix bug').click();
   uiMissing.setInput('conv-prompt-input', 'Fix divide by zero');
   await uiMissing.submitForm();
@@ -255,7 +255,7 @@ test('Studio browser renders repair hierarchy, scrollable diff, missing-host ref
     ['', ''],
   );
   uiMissing.button('Ask codebase').click();
-  assert.equal(uiMissing.ids.get('conv-submit-btn')?.textContent, 'Send');
+  assert.match(uiMissing.ids.get('conv-submit-btn')?.textContent ?? '', /^(Send|Gửi)$/u);
   assert.equal(uiMissing.ids.get('conv-slice-fields')?.classList.contains('hidden'), true);
   uiMissing.button('Fix bug').click();
   assert.equal(uiMissing.ids.get('conv-submit-btn')?.textContent, 'Gửi yêu cầu sửa lỗi');
@@ -793,7 +793,7 @@ test('browser disables consent on every presentation/inspection/stream violation
   assert.equal(brokenUi.button('Chấp thuận').disabled, false);
   brokenUi.button('Chấp thuận').click();
   await settle(20);
-  assert.match(brokenUi.thread.textContent, /Malformed activity event/u);
+  assert.match(brokenUi.thread.textContent, /Malformed activity event|Sự kiện hoạt động không hợp lệ/u);
   assert.equal(brokenUi.button('Chấp thuận').disabled, true);
 });
 
