@@ -230,12 +230,16 @@ try {
       assert.ok(lost);
       assert.ok(await submit.isDisabled());
       const inspect = async () => {
-        await page.getByText(/Inspect exact action/).press('Enter');
+        await page
+          .locator('summary')
+          .filter({ hasText: /Review plan|Inspect exact action/ })
+          .press('Enter');
         await visible('Page 2 / 2');
         await page.getByRole('button', { name: 'Approve Action', exact: true, disabled: false }).waitFor();
       };
       const approve = button('Approve Action');
-      assert.ok(await approve.isDisabled());
+      assert.equal(await approve.count(), 0);
+      assert.ok(await page.locator('.approval-review button.primary').isDisabled());
       await prompt.fill('yes');
       await page.locator('#conv-composer-form').evaluate(form => form.requestSubmit());
       await inspect();

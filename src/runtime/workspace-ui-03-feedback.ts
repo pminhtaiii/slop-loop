@@ -101,6 +101,7 @@ export const CONVERSATION_FEEDBACK_VI = String.raw`
     "Describe bug goal.": "Describe bug goal.",
     "Provide observed behavior.": "Provide observed behavior.",
     "Provide expected behavior.": "Provide expected behavior.",
+    "Control versions unavailable or changed. Reload owner state.": "Control versions unavailable or changed. Reload owner state.",
     "Control versions unavailable; reload first.": "Control versions unavailable; reload first.",
     "Repository choices unavailable. Apply an operator token and check the repair host.": "Repository choices unavailable. Apply an operator token and check the repair host.",
     "Choose an admitted repository.": "Choose an admitted repository.",

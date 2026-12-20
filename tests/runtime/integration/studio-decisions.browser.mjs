@@ -14,7 +14,7 @@ const labels = new Map([
   ['Resume task', 'Tiếp tục tác vụ'],
   ['Approve Action', 'Chấp thuận'],
   ['Reject', 'Từ chối'],
-  ['Submit Answer', 'Gửi câu trả lời'],
+  ['Submit answer', 'Gửi câu trả lời'],
   ['Clarification answer 1', 'Câu trả lời làm rõ 1'],
   ['Clarification answer 2', 'Câu trả lời làm rõ 2'],
   ['Answer every question before submitting.', 'Trả lời tất cả câu hỏi trước khi gửi.'],
@@ -24,8 +24,8 @@ const labels = new Map([
   ['Inspection missing or mismatched', 'Nội dung đối chiếu bị thiếu hoặc không khớp.'],
   ['Invalid request version', 'Phiên bản yêu cầu không hợp lệ.'],
   ['Revise task', 'Điều chỉnh tác vụ'],
-  ['Final Outcome: completed', 'Kết quả: Đã hoàn tất'],
-  ['Final Outcome: incomplete', 'Kết quả: Chưa hoàn tất'],
+  ['Result: Completed', 'Kết quả: Đã hoàn tất'],
+  ['Result: Incomplete', 'Kết quả: Chưa hoàn tất'],
   ['End intake and edit', 'Kết thúc tiếp nhận và chỉnh sửa'],
 ]);
 try {
@@ -44,6 +44,7 @@ try {
       status,
       version,
       taskId: intake ? null : 'task',
+      milestones: width === 390 ? [{ kind: 'plan_proposed' }] : {},
       control: { controlVersion: 3, taskVersion },
       answers,
       ...(intake ? { submission: { questions: [{ questionId: 'q-intent', questionDigest: digest, text: 'Goal?' }] } } : status === 'waiting-info' ? { workflowClarification: group } : {}),
@@ -107,8 +108,20 @@ try {
       await page.click('#conv-btn-token');
     };
     const inspect = async () => {
-      const summary = page.locator('summary').filter({ hasText: label('Inspect exact action') });
+      const summary = page.locator('summary').filter({ hasText: width === 390 ? 'Review plan' : label('Inspect exact action') });
+      const inline = page.locator('.inline-approval');
+      await inline.getByText('Edit code', { exact: true }).waitFor();
+      assert.ok(await inline.getByText('a.py', { exact: true }).isVisible());
+      assert.ok(await inline.getByText('Change', { exact: true }).isVisible());
+      assert.equal(await inline.locator('button.primary:visible').count(), 0);
+      const beforeReview = writes.length;
       await summary.press('Enter');
+      assert.equal(writes.length, beforeReview);
+      assert.ok(await inline.locator('button.primary').isVisible());
+      assert.equal(await inline.locator('.conv-kv').isVisible(), false);
+      await inline.locator('.approval-meta > summary').click();
+      assert.ok(await inline.locator('.conv-kv').isVisible());
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       await page.getByText('second page', { exact: true }).waitFor();
     };
     const twice = async locator =>
@@ -119,7 +132,7 @@ try {
     const resume = button('Resume task'),
       approve = button('Approve Action'),
       reject = button('Reject'),
-      submit = button('Submit Answer');
+      submit = button('Submit answer');
     try {
       await open();
       const first = page.getByLabel(label('Clarification answer 1'), { exact: true });
@@ -175,7 +188,7 @@ try {
           { times: 1 },
         );
         try {
-          await page.getByRole('button', { name: 'Open approval' }).click();
+          await page.getByRole('button', { name: /^(Open approval|Mở phê duyệt)$/u }).click();
           await read;
           await page.click('[data-conv-wf=questions]');
           await page.fill('#conv-prompt-input', 'Unrelated draft');
@@ -194,7 +207,7 @@ try {
       await page.getByText('Fix calculation', { exact: true }).waitFor();
       pages[1] = 'changed page';
       await approve.click();
-      await page.getByText(/Approval changed/).waitFor();
+      await page.getByText(/Approval changed|Thông tin phê duyệt đã thay đổi/).waitFor();
       assert.equal(writes.length, 1);
       assert.ok(await approve.isDisabled());
       pages[1] = 'second page';
@@ -220,7 +233,7 @@ try {
       );
       await twice(approve);
       await page
-        .getByText(/Outcome unknown/)
+        .getByText(/Outcome unknown|Chưa rõ kết quả/)
         .first()
         .waitFor();
       assert.ok(await approve.isDisabled());
@@ -234,14 +247,14 @@ try {
       await resume.waitFor();
       taskVersion = 0;
       await open();
-      await page.getByText(/Control versions unavailable/).waitFor();
+      await page.getByText(/Control versions unavailable|Phiên bản điều khiển không có hoặc đã thay đổi/).waitFor();
       assert.equal(await resume.count(), 0);
       taskVersion = 1;
       await open();
       await resume.waitFor();
       assert.equal(writes.length, 3);
       await twice(resume);
-      await page.getByText(label('Final Outcome: completed'), { exact: true }).waitFor();
+      await page.getByText(label('Result: Completed'), { exact: true }).waitFor();
       assert.deepEqual(
         writes.slice(3).map(w => w.path),
         ['/api/experiments/exp/directions', '/api/experiments/exp/continue'],
@@ -253,7 +266,7 @@ try {
       answers = [];
       await open();
       await button('End intake and edit').click();
-      await page.getByText(label('Final Outcome: incomplete'), { exact: true }).waitFor();
+      await page.getByText(label('Result: Incomplete'), { exact: true }).waitFor();
       assert.deepEqual(
         writes.slice(5).map(w => w.body.kind),
         ['end'],
