@@ -16,9 +16,11 @@ export const REPAIR_OUTCOME = String.raw`
   }
   function renderResult(thread,ctx,exp,st){
     var h=ctx.h,rep=exp.workflowReport||{},diff=rep.diff||exp.diff;
+    if(ctx.state.repair.readUncertain&&exp.pilotEvidence) return void thread.appendChild(h("p","bad-text","Receipt unavailable. Reload owner state."));
     var terminal=["completed","failed","incomplete","implemented-unverified"].includes(exp.status);
     var result=h("div","conv-card repair-result");
     result.appendChild(h("strong",null,(terminal?"Result: ":"Repair progress: ")+repairStatusText(exp.status)));
+    if(exp.pilotEvidence)result.appendChild(h("p",null,exp.pilotEvidence));
     result.appendChild(h("p",null,baselineLabel(st.ms)));
     var failure=st.f[4]&&st.ms.findLast(function(m){return m?.kind==="verification_completed";});
     if(failure)result.appendChild(h("p","bad-text","Failing check: "+(failure.summary||"Verification failed. Details unavailable.")));
