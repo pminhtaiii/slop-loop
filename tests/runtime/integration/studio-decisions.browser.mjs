@@ -8,6 +8,23 @@ const browser = await chromium.launch({ channel: 'chrome' });
 const token = 'controlled-decisions-token';
 const digest = 'sha256:' + 'a'.repeat(64);
 const group = { questionId: 'clarify', questionDigest: digest, questions: [{ text: 'Which behavior?' }, { text: 'Which module?' }] };
+const localized = process.env.STUDIO_BROWSER_REPAIR_LABELS === 'vi' || process.env.STUDIO_BROWSER_LABELS === 'vi';
+const labels = new Map([
+  ['Inspect exact action', 'Xem hành động chính xác'],
+  ['Resume task', 'Tiếp tục tác vụ'],
+  ['Approve Action', 'Chấp thuận'],
+  ['Reject', 'Từ chối'],
+  ['Submit Answer', 'Gửi câu trả lời'],
+  ['Clarification answer 1', 'Câu trả lời làm rõ 1'],
+  ['Clarification answer 2', 'Câu trả lời làm rõ 2'],
+  ['Answer every question before submitting.', 'Trả lời tất cả câu hỏi trước khi gửi.'],
+  ['Reload owner state', 'Tải lại trạng thái'],
+  ['Revise task', 'Điều chỉnh tác vụ'],
+  ['Final Outcome: completed', 'Kết quả: Đã hoàn tất'],
+  ['Final Outcome: incomplete', 'Kết quả: Chưa hoàn tất'],
+  ['End intake and edit', 'Kết thúc tiếp nhận và chỉnh sửa'],
+]);
+const label = original => (localized ? (labels.get(original) ?? original) : original);
 try {
   for (const width of [1280, 390]) {
     let status = 'waiting-info',
@@ -76,7 +93,7 @@ try {
     const ui = await startWorkspaceUiServer({ port: 0, targetUrl: 'http://127.0.0.1:' + host.address().port, token });
     const page = await browser.newPage({ viewport: { width, height: 850 } });
     page.setDefaultTimeout(12000);
-    const button = name => page.getByRole('button', { name, exact: true });
+    const button = name => page.getByRole('button', { name: label(name), exact: true });
     const open = async () => {
       await page.goto(ui.url + '/conversation/repair?experimentId=exp');
       if (!(await page.locator('#conv-token-input').isVisible())) await page.locator('#conv-operator summary').click();
@@ -84,7 +101,7 @@ try {
       await page.click('#conv-btn-token');
     };
     const inspect = async () => {
-      const summary = page.locator('summary').filter({ hasText: 'Inspect exact action' });
+      const summary = page.locator('summary').filter({ hasText: label('Inspect exact action') });
       await summary.press('Enter');
       await page.getByText('second page', { exact: true }).waitFor();
     };
@@ -99,16 +116,16 @@ try {
       submit = button('Submit Answer');
     try {
       await open();
-      const first = page.getByLabel('Clarification answer 1');
+      const first = page.getByLabel(label('Clarification answer 1'), { exact: true });
       await first.fill('Round up');
       await submit.click();
-      await page.getByText('Answer every question before submitting.').waitFor();
+      await page.getByText(label('Answer every question before submitting.'), { exact: true }).waitFor();
       assert.equal(writes.length, 0);
       await button('Reload owner state').click();
-      await page.getByText(/Control: runnable/).waitFor();
+      await page.getByText(localized ? 'Trạng thái điều khiển: runnable' : 'Control: runnable').waitFor();
       assert.equal(await first.inputValue(), 'Round up');
       assert.equal(await resume.count(), 0);
-      await page.getByLabel('Clarification answer 2').fill('Calendar');
+      await page.getByLabel(label('Clarification answer 2'), { exact: true }).fill('Calendar');
       await twice(submit);
       await resume.waitFor();
       assert.equal(writes.length, 1);
@@ -218,7 +235,7 @@ try {
       await resume.waitFor();
       assert.equal(writes.length, 3);
       await twice(resume);
-      await page.getByText(/Final Outcome: completed/).waitFor();
+      await page.getByText(label('Final Outcome: completed'), { exact: true }).waitFor();
       assert.deepEqual(
         writes.slice(3).map(w => w.path),
         ['/api/experiments/exp/directions', '/api/experiments/exp/continue'],
@@ -230,7 +247,7 @@ try {
       answers = [];
       await open();
       await button('End intake and edit').click();
-      await page.getByText(/Final Outcome: incomplete/).waitFor();
+      await page.getByText(label('Final Outcome: incomplete'), { exact: true }).waitFor();
       assert.deepEqual(
         writes.slice(5).map(w => w.body.kind),
         ['end'],
