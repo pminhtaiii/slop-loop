@@ -7,7 +7,7 @@ ${CONVERSATION_COMMENTARY}
   function recordTool(rec, event) {
     var d = event.details;
     if (!d || !["runtime","coder"].includes(d.role) || !Object.hasOwn(toolLabels,d.operation) || !Number.isSafeInteger(d.invocation) || d.invocation < 1 ||
-        !["start","end","error"].includes(d.phase) || !d.experimentId ||
+        !["start","end","error","cancelled","unknown"].includes(d.phase) || !d.experimentId ||
         (state.repair.experimentId && state.repair.experimentId !== d.experimentId)) return false;
     if (!rec.tools) rec.tools = new Map();
     var segment = rec.resumeSequence || 0;
@@ -53,7 +53,7 @@ ${CONVERSATION_COMMENTARY}
     calls.forEach(function(entry){
       var op=entry.call.operation;
       var role=entry.call.role;
-      var status=entry.live?"running":entry.call.phase==="start"?"last seen running":entry.call.phase==="error"?"error":"finished";
+      var status=entry.live?"running":entry.call.phase==="start"?"last seen running":entry.call.phase==="end"?"finished":entry.call.phase;
       items.appendChild(h("li",null,role+" · "+toolLabels[op]+" · "+status));
     });
     group.appendChild(details);
@@ -103,12 +103,40 @@ ${CONVERSATION_COMMENTARY}
     return name;
   }
 
+  var activityKinds = {
+    "read-file":["read","reads"], "search-code":["search","searches"], "run-check":["check","checks"],
+    "list-dir":["directory listing","directory listings"], "run-command":["command","commands"],
+    "inspect-diff":["diff inspection","diff inspections"], "apply-patch":["patch","patches"]
+  };
+
+  function renderSuccess(group, rec, index, batch, role, operation) {
+    if (!batch || batch.role !== role) {
+      var row = rec.steps[index];
+      if (!row) {
+        row = rec.steps[index] = h("details","repair-step tool-success");
+        row.appendChild(h("summary"));
+        row.appendChild(h("ol"));
+      }
+      batch = {role:role, counts:new Map(), summary:row.firstElementChild, list:row.lastElementChild};
+      clearEl(batch.list);
+      group.appendChild(row);
+    }
+    batch.list.appendChild(h("li",null,toolLabels[operation]));
+    batch.counts.set(operation,(batch.counts.get(operation) || 0)+1);
+    batch.summary.textContent = role+" · "+Array.from(batch.counts,function(entry){
+      return entry[1]+" "+activityKinds[entry[0]][entry[1]===1 ? 0 : 1];
+    }).join(", ");
+    return batch;
+  }
+
   function renderRepairSteps(container, rec, id) {
     var latest = rec.events.at(-1);
     var active = state.repair.pendingActivityId === id;
     var group = h("section","repair-steps");
     group.setAttribute("aria-label","Repair history");
-    var hasTools=renderTools(group,rec,id,active && !rec.terminal && !rec.interrupted && !rec.reconnecting && !state.streamBroken);
+    var timing = active && !rec.terminal && !rec.interrupted && !rec.reconnecting && !state.streamBroken;
+    var hasTools = renderTools(group,rec,id,timing);
+    var truncated = rec.events.some(function(event){return event.stage === "tool_partial";});
     if (rec.partial || rec.unavailable) group.appendChild(h("p","muted","Partial history"));
     if (active) {
       var interrupted = rec.interrupted || latest?.stage === "status_unknown";
@@ -132,8 +160,35 @@ ${CONVERSATION_COMMENTARY}
     }
     // Reuse disclosures across stream renders so opening a step never loses its state.
     if (!rec.steps) rec.steps = [];
+    var batch, segment = 0;
     rec.events.forEach(function(event,i) {
-      if (event.stage==="tool") return;
+      if (event.stage === "resumed") segment = event.sequence;
+      if (event.stage === "tool_partial") {
+        batch = null;
+        group.appendChild(h("p","muted","Partial history"));
+        return;
+      }
+      if (event.stage==="tool") {
+        var d = event.details;
+        if (d.experimentId !== state.repair.experimentId) return;
+        var role = d.role === "coder" ? "Coder" : "Runtime";
+        if (d.phase === "start") {
+          // Only an immediately paired completion can extend the preceding group.
+          var next = rec.events[i+1];
+          if (next?.stage !== "tool" || next.details.invocation !== d.invocation) batch = null;
+          if (rec.tools.get(segment+":"+d.invocation)?.phase !== "start") return;
+          var running = timing && !truncated && segment === (rec.resumeSequence || 0);
+          group.appendChild(h("p",null,role+" · "+toolLabels[d.operation]+(running ? " · running" : " · outcome unknown")));
+        } else if (d.phase === "end") {
+          batch = renderSuccess(group,rec,i,batch,role,d.operation);
+        } else {
+          batch = null;
+          var status = d.phase === "error" ? "failed" : d.phase === "cancelled" ? "cancelled" : "outcome unknown";
+          group.appendChild(h("p","bad-text",role+" · "+toolLabels[d.operation]+" · "+status));
+        }
+        return;
+      }
+      batch = null;
       if (isCommentaryEvent(event)) {
         renderCommentaryEntry(group, event, state.repair.commentarySeen);
         return;

@@ -1,5 +1,6 @@
 /** Run with Playwright and Google Chrome available to Node. Uses only loopback controlled owners. */
 import { finishRepairProgress, observeRepair, withRepairProgress } from '../../../src/runtime/repair-progress.ts';
+import { observeInvocation } from '../../../src/runtime/repair-tools.ts';
 import { observeCommentary } from '../../../src/runtime/repair-commentary.ts';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:http';
@@ -9,6 +10,9 @@ const { chromium } = createRequire(import.meta.url)('playwright');
 const browser = await chromium.launch({ channel: 'chrome' });
 try {
   for (const width of [1280, 390]) {
+    const startOverlap = Promise.withResolvers();
+    const appendRead = Promise.withResolvers();
+    const truncate = Promise.withResolvers();
     const finishPlan = Promise.withResolvers();
     const releasePlan = Promise.withResolvers();
     const gate = Promise.withResolvers();
@@ -43,7 +47,36 @@ try {
                 tracker.onProposal({ role: 'coder', proposalKind: 'propose-patch' });
                 observeRepair('verification_1_fail');
                 tracker.confirmed('verification_failed');
+                await observeInvocation('read-file', async () => {}, 'runtime');
+                const crossing = observeInvocation('search-code', async () => {}, 'runtime');
                 tracker.onProposal({ role: 'coder', proposalKind: 'propose-patch', commentary: { purpose: 'direction_change', text: 'I will validate the divisor before rounding.' } });
+                await crossing;
+                const tool = (name, role = 'coder') => observeInvocation(name, async () => 'private result', role);
+                await tool('read-file');
+                await tool('read-file');
+                await tool('search-code');
+                await assert.rejects(
+                  observeInvocation('run-check', async () => {
+                    throw new Error('private diagnostic');
+                  }, 'coder'),
+                );
+                await tool('run-check');
+                await startOverlap.promise;
+                void observeInvocation('run-command', () => finishPlan.promise, 'coder');
+                await tool('run-check');
+                await tool('read-file', 'runtime');
+                await tool('read-file');
+                await appendRead.promise;
+                await tool('read-file');
+                await truncate.promise;
+                await tool('inspect-diff');
+                await tool('read-file');
+                await tool('apply-patch');
+                await tool('read-file');
+                for (let i = 0; i < 115; i++) {
+                  await tool('list-dir');
+                  if (i % 10 === 0) await new Promise(resolve => setTimeout(resolve, 10));
+                }
                 await finishPlan.promise;
               },
             );
@@ -174,12 +207,15 @@ try {
                   pending += chunk;
                   let end;
                   while ((end = pending.indexOf('\n\n')) >= 0) {
-                    const frame = pending.slice(0, end + 2);
+                    let frame = pending.slice(0, end + 2);
+                    // Browser-only defensive cases. The current host has no explicit cancellation or unknown phase.
+                    if (frame.includes('"operation":"inspect-diff"')) frame = frame.replace('"phase":"end"', '"phase":"cancelled"');
+                    if (frame.includes('"operation":"apply-patch"')) frame = frame.replace('"phase":"end"', '"phase":"unknown"');
                     pending = pending.slice(end + 2);
                     out.enqueue(frame.slice(0, 6));
                     out.enqueue(frame.slice(6));
                     if (frame.includes('Assigned to Investigator.')) window.heartbeat = () => out.enqueue(': heartbeat\n\n');
-                    if (frame.startsWith('id: 1\n')) out.enqueue(frame);
+                    if (frame.startsWith('id: 1\n') || frame.includes('Repository activity')) out.enqueue(frame);
                   }
                 },
               }),
@@ -266,6 +302,43 @@ try {
       await assertFits();
       const history = await page.locator('.repair-steps').innerText();
       assert.match(history, /Review requested changes[\s\S]+Verification check 1 .* failed[\s\S]+I will validate the divisor/);
+      const groups = page.locator('.repair-steps .tool-success');
+      const initial = ['Runtime · 1 read', 'Runtime · 1 search'];
+      await groups.nth(3).waitFor();
+      await visible('Coder · Running check · failed');
+      assert.deepEqual(await groups.locator('summary').allTextContents(), [...initial, 'Coder · 2 reads, 1 search', 'Coder · 1 check']);
+      assert.equal(await groups.locator('li:visible').count(), 0);
+      assert.match(await page.locator('.repair-steps').innerText(), /Runtime · 1 read[\s\S]+I will validate the divisor[\s\S]+Runtime · 1 search/);
+      const first = groups.nth(2).locator('summary');
+      await first.press('Enter');
+      assert.deepEqual(await groups.locator('li:visible').allTextContents(), ['Reading file', 'Reading file', 'Searching code']);
+      assert.doesNotMatch(await page.locator('.repair-steps').textContent(), /private result|private diagnostic/);
+      await first.press('Space');
+      assert.equal(await groups.locator('li:visible').count(), 0);
+      startOverlap.resolve();
+      const current = groups.last().locator('summary');
+      await groups.nth(6).waitFor();
+      assert.deepEqual(await groups.locator('summary').allTextContents(), [
+        ...initial, 'Coder · 2 reads, 1 search', 'Coder · 1 check', 'Coder · 1 check', 'Runtime · 1 read', 'Coder · 1 read',
+      ]);
+      await visible('Coder · Running command · running');
+      const timer = page.locator('.tool-history summary');
+      await page.waitForFunction(() => /Running command · [1-9]\d*s/.test(document.querySelector('.tool-history summary')?.textContent));
+      const seconds = Number((await timer.innerText()).match(/(\d+)s/)[1]);
+      await current.press('Enter');
+      appendRead.resolve();
+      await visible('Coder · 2 reads');
+      assert.ok(await current.evaluate(el => el === document.activeElement && el.parentElement.open));
+      assert.ok(Number((await timer.innerText()).match(/(\d+)s/)[1]) >= seconds);
+      await assertFits();
+      await page.keyboard.press('Space');
+      assert.equal(await groups.locator('li:visible').count(), 0);
+      truncate.resolve();
+      await visible('Coder · Inspecting diff · cancelled');
+      await visible('Coder · Applying patch · outcome unknown');
+      await visible('Partial history');
+      assert.equal(await groups.count(), 9);
+      await visible('Coder · Running command · outcome unknown');
       finishPlan.resolve();
       await visible('Paused for human approval before continuing.');
       assert.equal(await messages.count(), 11);
@@ -447,6 +520,9 @@ try {
       throw error;
     } finally {
       releasePlan.resolve();
+      startOverlap.resolve();
+      appendRead.resolve();
+      truncate.resolve();
       finishPlan.resolve();
       previousOperator.resolve();
       gate.resolve();
