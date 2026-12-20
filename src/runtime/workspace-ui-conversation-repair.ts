@@ -72,7 +72,7 @@ ${REPAIR_FIELDS}
       card.className="approval inline-approval";
       add(card,[h("strong",null,el.action),h("code",null,targets),h("p",null,el.consequences),h("p","muted",el.verificationStatus)]);
       det=mk("details","approval-review");
-      var plan=exp.milestones?.at(-1)?.kind==="plan_proposed";
+      var plan=Array.isArray(exp.milestones)&&exp.milestones.at(-1)?.kind==="plan_proposed";
       add(det,[h("summary",null,plan?"Xem kế hoạch":"Xem hành động chính xác ("+ins.pages.length+" trang)"),h("p",null,el.necessity)]);
       var tech=mk("details","approval-meta");
       add(tech,[h("summary",null,"Chi tiết kỹ thuật"),grid]);

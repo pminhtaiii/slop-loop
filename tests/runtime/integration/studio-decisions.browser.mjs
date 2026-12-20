@@ -44,6 +44,7 @@ try {
       status,
       version,
       taskId: intake ? null : 'task',
+      milestones: width === 390 ? [{ kind: 'plan_proposed' }] : {},
       control: { controlVersion: 3, taskVersion },
       answers,
       ...(intake ? { submission: { questions: [{ questionId: 'q-intent', questionDigest: digest, text: 'Goal?' }] } } : status === 'waiting-info' ? { workflowClarification: group } : {}),
@@ -107,7 +108,7 @@ try {
       await page.click('#conv-btn-token');
     };
     const inspect = async () => {
-      const summary = page.locator('summary').filter({ hasText: label('Inspect exact action') });
+      const summary = page.locator('summary').filter({ hasText: width === 390 ? 'Xem kế hoạch' : label('Inspect exact action') });
       const inline = page.locator('.inline-approval');
       await inline.getByText('Edit code', { exact: true }).waitFor();
       assert.ok(await inline.getByText('a.py', { exact: true }).isVisible());
