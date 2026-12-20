@@ -109,6 +109,11 @@ async function harness(mode: 'normal' | 'invalid' | 'timeout' | 'withheld' = 'no
     },
   });
   const owner = createServer(async (req, res) => {
+    if (req.method === 'POST' && req.headers.origin !== `http://127.0.0.1:${req.socket.localPort}`) {
+      res.writeHead(403);
+      res.end(JSON.stringify({ ok: false, error: 'FORBIDDEN_ORIGIN' }));
+      return;
+    }
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(Buffer.from(chunk));
     const body = chunks.length ? (JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown) : {};
