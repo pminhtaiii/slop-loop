@@ -1,7 +1,7 @@
 /** Pilot-only proof projection for a dedicated, single-operator Studio activity registry. */
 import { computeCanonicalSha256 } from '../contracts/foundation/uc03/identity.ts';
 import type { WorkspaceActivityRegistry } from './workspace-ui-activity.ts';
-import { expOf, idOf, intOf, isObj } from './workspace-ui-repair-request.ts';
+import { idOf, intOf, isObj } from './workspace-ui-repair-request.ts';
 
 type OwnerView = Record<string, unknown>;
 interface PilotReceipt {
@@ -71,6 +71,8 @@ function explanation(exp: OwnerView, lookup: Lookup, digest: string): string {
         delivered = false;
         if (verified) reason = reviewed ? 'Review accepted. Inspect the terminal owner result.' : 'Review not accepted. Inspect findings.';
         break;
+      case 'task_failed':
+        return reason;
       case 'task_completed':
         delivered = reviewed && ok && m['summary'] === 'Task completed with current evidence';
         break;
@@ -98,16 +100,27 @@ function explanation(exp: OwnerView, lookup: Lookup, digest: string): string {
   return confirmed;
 }
 
-/** Annotate only the freshly parsed response, before either activity or HTTP presentation. */
-export function projectPilotEvidence(activity: WorkspaceActivityRegistry, body: unknown): void {
-  const pilot = pilots.get(activity);
-  if (!pilot) return;
-  const exp = expOf(body);
-  if (!exp) return;
+type Accept = (id: string, version: number | undefined, exp: OwnerView) => boolean;
+
+/** Pilot answers need a separate display copy before activity consumes the raw response. */
+export function answerView(activity: WorkspaceActivityRegistry, exp: OwnerView, accept?: Accept): OwnerView | undefined {
+  if (!pilots.has(activity)) return exp;
+  const view = { ...exp };
+  return admitView(activity, view, accept) ? view : undefined;
+}
+
+/** Validate raw owner state after identity checks, then annotate only the admitted display view. */
+export function admitView(activity: WorkspaceActivityRegistry, exp: OwnerView, accept?: Accept): boolean {
   const id = String(exp['id']);
+  const accepted = !accept || accept(id, intOf(exp['version'], 0), exp);
+  const pilot = pilots.get(activity);
+  if (!pilot || !('status' in exp)) return accepted;
   const version = intOf(exp['version'], 1);
   const prior = pilot.seen.get(id);
   const digest = computeCanonicalSha256(exp);
+  // A disputed version cannot become current again through replay.
+  if (prior && prior.version === version && prior.digest !== digest) prior.digest = '';
+  if (!accepted) return false;
   // Keep a bounded version floor for the pilot lifetime. Never evict a known
   // experiment to accept a replay whose history can no longer be checked.
   const stale = !version || (prior ? prior.version > version || (prior.version === version && prior.digest !== digest) : pilot.seen.size >= 128);
@@ -115,4 +128,5 @@ export function projectPilotEvidence(activity: WorkspaceActivityRegistry, body: 
   const reason = stale ? 'Receipt missing or stale. Reload owner state before continuing.' : explanation(exp, pilot.lookup, digest);
   exp['pilotEvidence'] = reason;
   if (exp['status'] === 'completed' && reason !== confirmed) exp['status'] = 'incomplete';
+  return true;
 }

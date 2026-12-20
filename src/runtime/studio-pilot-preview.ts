@@ -10,6 +10,11 @@ export interface PreviewConfig {
   readonly provider: IntakeProvider;
   readonly report: { readonly project: string; readonly revision: string; readonly issueId: string; readonly text: string; readonly comments: readonly string[] };
 }
+/**
+ * Keep up to 256 replay keys for this server instance and synthetic report.
+ * Cancel before evaluation reserves a cancelled result. Later retries share
+ * the same result. Reject mismatched bindings and excess keys without dispatch.
+ */
 export function createPreview(config: PreviewConfig): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
   const { project, revision, issueId, text, comments } = config.report;
   if (

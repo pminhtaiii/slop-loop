@@ -1,5 +1,5 @@
 /** Conversational UC-03 repair & UC-05 approval HTTP/SSE route handler for Studio. */
-import { projectPilotEvidence } from './workspace-ui-repair-evidence.ts';
+import { admitView, answerView } from './workspace-ui-repair-evidence.ts';
 import { commentarySeenSet, emitRepairOutcomeNotice, emitRepairStartNotices, progressProjector, projectRepair, repairEmitter } from './workspace-ui-repair-projection.ts';
 import { requestTargets, type StructuredSlot } from './studio-targets.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -81,7 +81,6 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
       const t = await r.text();
       const result: unknown = t ? JSON.parse(t) : null;
       if (executionId && status < 300 && expOf(result)?.['id'] !== executionId) return { ok: false as const, status: 502, c: 'INVALID_EXPERIMENT_RESPONSE', m: 'Wrong experiment.' };
-      if (status >= 200 && status < 300) projectPilotEvidence(ctx.activity, result);
       return { ok: true as const, status, body: result };
     } catch (err) {
       if (err instanceof SyntaxError) return { ok: false as const, status: status >= 400 ? status : 502, c: 'UPSTREAM_INVALID_JSON', m: 'Non-JSON.' };
@@ -114,7 +113,7 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
     const id = String(init['id']);
     const stale = () => emit(aid, 'waiting', 'status_unknown', 'Stale experiment state. Reload before continuing.', id);
     const version = intOf(init['version'], 0);
-    const accepted = !ctx.acceptVersion || ctx.acceptVersion(id, version, init);
+    const accepted = admitView(ctx.activity, init, ctx.acceptVersion);
     remember?.(id, !accepted);
     if (!accepted) return void stale();
     let cur = init;
@@ -125,7 +124,7 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
       const next = expOf(b);
       if (!next || next['id'] !== cur['id']) return void fail(aid, 'INVALID_EXPERIMENT_RESPONSE', 'Invalid state.');
       const nextVersion = intOf(next['version'], 0);
-      if ((version !== undefined && (nextVersion ?? -1) < version) || (ctx.acceptVersion && !ctx.acceptVersion(id, nextVersion, next))) return void stale();
+      if ((version !== undefined && (nextVersion ?? -1) < version) || !admitView(ctx.activity, next, ctx.acceptVersion)) return void stale();
       cur = next;
       projectRepair(ctx.activity, aid, cur, tr);
     }
@@ -298,7 +297,7 @@ export async function handleConversationRepairRoute(req: IncomingMessage, res: S
     const up = await ops.callUp('GET', `/api/experiments/${enc}${route.name === 'repairApprovalRead' ? '/approval' : ''}`);
     if (up.ok && up.status < 400 && route.name === 'repairStateRefresh') {
       const exp = expOf(up.body);
-      if (up.status < 200 || up.status >= 300 || exp?.['id'] !== rawId || (acceptVersion && !acceptVersion(rawId, intOf(exp['version'], 0), exp)))
+      if (up.status < 200 || up.status >= 300 || exp?.['id'] !== rawId || !admitView(ctx.activity, exp, acceptVersion))
         return (sendErr(res, 502, 'INVALID_EXPERIMENT_RESPONSE', 'Invalid or stale experiment.'), true);
       // Only the local caller-scoped registry may supply a stream identity.
       const payload = unwrap(up.body);
@@ -353,8 +352,7 @@ export async function handleConversationRepairRoute(req: IncomingMessage, res: S
     const dr = unwrap(op.up);
     const direction = expOf(dr, true);
     const version = direction && intOf(direction['version'], 1);
-    if (!dr || direction?.['id'] !== rawId || version === undefined || (acceptVersion && !acceptVersion(rawId, version, direction)))
-      return rej(op.id, 502, 'INVALID_DIRECTION_RESPONSE', 'Bad direction.');
+    if (!dr || direction?.['id'] !== rawId || version === undefined || !admitView(ctx.activity, direction, acceptVersion)) return rej(op.id, 502, 'INVALID_DIRECTION_RESPONSE', 'Bad direction.');
     okRes(res, { activityId: op.id, direction: dr });
     if (op.v.kind === 'end') ops.emit(op.id, 'completed', 'ended', 'Stopped.', rawId, 'ENDED');
     else {
@@ -369,7 +367,9 @@ export async function handleConversationRepairRoute(req: IncomingMessage, res: S
     if (!op) return true;
     const exp = expOf(op.up);
     if (exp?.['id'] !== rawId) return rej(op.id, 502, 'INVALID_EXPERIMENT_RESPONSE', 'Bad state.');
-    okRes(res, { activityId: op.id, experiment: exp });
+    const view = answerView(ctx.activity, exp, acceptVersion);
+    if (!view) return rej(op.id, 502, 'INVALID_EXPERIMENT_RESPONSE', 'Stale state.');
+    okRes(res, { activityId: op.id, experiment: view });
     ops.emit(op.id, 'progress', 'answers_recorded', 'Answers recorded.', rawId);
     await ops.projectResult(op.id, exp);
     return true;

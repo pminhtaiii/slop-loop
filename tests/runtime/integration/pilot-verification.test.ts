@@ -55,12 +55,28 @@ test('pilot shows last proven milestone without starting another repair', async 
   await check(/Patch applied. Verify/);
   add('verification_completed', 'Required verification did not pass', 'failure');
   await check(/Checks failed/);
+  add('task_failed', 'Task failed', 'failure');
+  await check(/Checks failed/);
+  state.milestones.pop();
   add('patch_applied', 'Patch applied');
   add('verification_completed', 'All verification checks passed');
   await check(/Review missing/);
   add('review_completed', 'Reviewer accepted patch');
   await check(/terminal/i);
   add('task_completed', 'Task completed with current evidence');
+  await check(/Delivery confirmed/, 'completed');
+  const version = state.version;
+  state.version = 999;
+  const wrong = await fetch(ui.url + '/api/conversations/repairs/other', { headers: { 'x-operator-token': token, origin: ui.url } });
+  assert.equal(wrong.status, 502);
+  state.version = version;
+  await check(/Delivery confirmed/, 'completed');
+  state.version--;
+  state.runId = 'other';
+  await check(/stale/);
+  state.version--;
+  state.runId = 'run';
+  await check(/stale/);
   await check(/Delivery confirmed/, 'completed');
   for (const key of ['targeted', 'requiredRegressions', 'requiredApprovals', 'review', 'experimentDigest']) {
     overrides = { [key]: 'failed' };
@@ -70,4 +86,26 @@ test('pilot shows last proven milestone without starting another repair', async 
   state.version -= 3;
   await check(/stale/);
   assert.ok(methods.every(method => method === 'GET'));
+
+  // A registered target validates the raw owner version, even while proof changes.
+  state.version += 5;
+  const registered = await startWorkspaceUiServer({
+    port: 0,
+    token,
+    targetUrl: 'http://127.0.0.1:' + addr.port,
+    activityRegistry,
+    studio: { targets: { current: () => [], fetchForRoot: () => fetch } },
+  });
+  t.after(() => registered.close());
+  const url = registered.url + '/api/conversations/repairs';
+  const headers = { 'x-operator-token': token, origin: registered.url, 'content-type': 'application/json' };
+  const admitted = await fetch(url, { method: 'POST', headers, body: JSON.stringify({ source: { kind: 'catalog', caseIds: ['C01'] } }) });
+  assert.ok(admitted.ok);
+  for (const status of ['incomplete', 'completed', 'incomplete']) {
+    overrides = status === 'completed' ? {} : { targeted: 'fail' };
+    let res = await fetch(url + '/exp', { headers });
+    for (let i = 0; res.status === 409 && i < 20; i++) res = await fetch(url + '/exp', { headers });
+    assert.equal(res.status, 200);
+    assert.equal(((await res.json()) as { result: { status: string } }).result.status, status);
+  }
 });

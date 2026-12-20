@@ -18,6 +18,9 @@ const unsupported = { choice: { answer: 'other', probabilities: { question: 0.05
 test('strict cutoffs and affirmative repair, with vetoes for contradictory evidence', async t => {
   for (const [text, scores, expected, comments] of [
     [repairText, repair, 'repair-candidate'],
+    [repairText, repair, 'assessment', ['Please explain pricing instead.']],
+    ['Fix checkout and delete my orders.', repair, 'assessment'],
+    ['How do I add a discount code?', question, 'question'],
     [repairText, { ...repair, complete: { answer: true, probability: 0.899 } }, 'assessment'],
     [repairText, { ...repair, choice: { answer: 'repair', probabilities: { question: 0.051, repair: 0.899, other: 0.05 } } }, 'assessment'],
     [repairText, { ...repair, inScope: { answer: true, probability: 0.899 } }, 'assessment'],
