@@ -5,6 +5,7 @@ import type { QuestionBudgetExecutionContextV1, QuestionBudgetPricingV1 } from '
 import type { QuestionCompiledRequestV1, QuestionModelTransportControlV1, QuestionModelTransportV1, QuestionRequestTokenCounterV1 } from '../questions/model-types.ts';
 import type { QuestionProviderCreation } from './question-provider.ts';
 import { REWRITE_SCHEMA } from '../questions/query-rewrite.ts';
+import { QUESTION_ENGLISH_PROSE } from '../questions/model-compiler.ts';
 import { getQuestionDecisionJsonSchema, QUESTION_DECISION_SCHEMA_VERSION, type QuestionDecisionJsonSchema } from '../questions/decision-schema.ts';
 import { getGeminiQuestionDecisionSchema, GEMINI_DECISION_GRAMMAR_VERSION } from './question-provider-gemini-schema.ts';
 import {
@@ -44,6 +45,7 @@ export interface GeminiQuestionProviderOptions {
   readonly apiKey?: string;
   readonly modelId?: string;
   readonly returnedModelId?: string;
+  readonly responseLanguage?: 'en';
   readonly allowInsecureHttp?: boolean;
   readonly pricing?: QuestionBudgetPricingV1;
   readonly pricingLabel?: string;
@@ -80,7 +82,7 @@ function modelUrl(base: URL, modelId: string, action: 'generateContent' | 'count
 }
 
 /** Builds the canonical Gemini Native REST payload shared by :countTokens and :generateContent. */
-export function buildGeminiWireRequest(serialized: string, modelId: string): GeminiWireRequest {
+export function buildGeminiWireRequest(serialized: string, modelId: string, responseLanguage?: 'en'): GeminiWireRequest {
   if (typeof serialized !== 'string' || Buffer.byteLength(serialized) > 2 * 1024 * 1024) {
     throw new Error('GEMINI_QUESTION_REQUEST_INVALID');
   }
@@ -96,7 +98,7 @@ export function buildGeminiWireRequest(serialized: string, modelId: string): Gem
     throw new Error('GEMINI_QUESTION_REQUEST_INVALID');
   }
   return Object.freeze({
-    systemInstruction: Object.freeze({ parts: Object.freeze([Object.freeze({ text: SYSTEM })]) }),
+    systemInstruction: Object.freeze({ parts: Object.freeze([Object.freeze({ text: geminiSystemText(parsed['phase'] === 'rewrite' ? undefined : responseLanguage) })]) }),
     contents: Object.freeze([Object.freeze({ role: 'user' as const, parts: Object.freeze([Object.freeze({ text: serialized })]) })]),
     generationConfig: Object.freeze({
       temperature: 0 as const,
@@ -106,6 +108,10 @@ export function buildGeminiWireRequest(serialized: string, modelId: string): Gem
       thinkingConfig: thinkingConfigForGeminiModel(modelId),
     }),
   });
+}
+
+function geminiSystemText(responseLanguage?: 'en'): string {
+  return responseLanguage === 'en' ? SYSTEM + QUESTION_ENGLISH_PROSE : SYSTEM;
 }
 
 /** Creates an additive Google AI Studio Gemini provider with 1x :countTokens and rate pacing. */
@@ -119,6 +125,7 @@ export function createGeminiQuestionProvider(options: GeminiQuestionProviderOpti
 
 function admitGeminiProvider(options: GeminiQuestionProviderOptions): QuestionProviderCreation {
   const mode = options.mode;
+  const responseLanguage = options.responseLanguage;
   const endpointBase = options.endpointBase ?? DEFAULT_GEMINI_ENDPOINT_BASE;
   const modelId = options.modelId ?? process.env['GEMINI_MODEL_ID'] ?? DEFAULT_GEMINI_MODEL_ID;
   const apiKey = options.apiKey ?? process.env['GEMINI_API_KEY'] ?? process.env['GOOGLE_API_KEY'] ?? '';
@@ -157,11 +164,11 @@ function admitGeminiProvider(options: GeminiQuestionProviderOptions): QuestionPr
     providerId: GEMINI_PROVIDER_ID,
     modelId,
     countRequest(serialized: string): number {
-      const wire = buildGeminiWireRequest(serialized, modelId);
+      const wire = buildGeminiWireRequest(serialized, modelId, responseLanguage);
       return Math.max(1, Math.ceil(Buffer.byteLength(JSON.stringify(wire), 'utf8') / 3));
     },
     async countRequestExact(serialized: string, control: QuestionBudgetExecutionContextV1): Promise<number> {
-      const wire = buildGeminiWireRequest(serialized, modelId);
+      const wire = buildGeminiWireRequest(serialized, modelId, responseLanguage);
       const limiterNow = rateLimiter.nowMs?.() ?? Date.now();
       const pacingDeadline = limiterNow + Math.min(control.remainingMs, 2_147_483_647);
       const fetchDeadline = Date.now() + Math.min(control.remainingMs, 2_147_483_647);
@@ -235,7 +242,7 @@ function admitGeminiProvider(options: GeminiQuestionProviderOptions): QuestionPr
       const beforeFetch = (reason: 'cancelled' | 'timeout' | 'invalid-metadata' = 'invalid-metadata') => (control.notDispatched ? control.notDispatched(reason) : unknownGeminiResponse(reason));
       let wireText: string;
       try {
-        const wire = buildGeminiWireRequest(request.serialized, modelId);
+        const wire = buildGeminiWireRequest(request.serialized, modelId, responseLanguage);
         const identity = validateQuestionIdentity(control.admission.identity);
         if (
           request.providerId !== GEMINI_PROVIDER_ID ||
@@ -327,7 +334,7 @@ function admitGeminiProvider(options: GeminiQuestionProviderOptions): QuestionPr
 
   const configurationDigest = computeCanonicalSha256({
     protocol: 'google-ai-studio-native-rest/1',
-    system: SYSTEM,
+    system: geminiSystemText(responseLanguage),
     generation: { temperature: 0, responseMimeType: 'application/json', thinkingConfig: thinkingConfigForGeminiModel(modelId) },
     decisionSchemaVersion: QUESTION_DECISION_SCHEMA_VERSION,
     decisionSchemas: [getQuestionDecisionJsonSchema(), getQuestionDecisionJsonSchema(true)],

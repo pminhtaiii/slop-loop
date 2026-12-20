@@ -14,7 +14,7 @@ const labels = new Map([
   ['Resume task', 'Tiếp tục tác vụ'],
   ['Approve Action', 'Chấp thuận'],
   ['Reject', 'Từ chối'],
-  ['Submit Answer', 'Gửi câu trả lời'],
+  ['Submit answer', 'Gửi câu trả lời'],
   ['Clarification answer 1', 'Câu trả lời làm rõ 1'],
   ['Clarification answer 2', 'Câu trả lời làm rõ 2'],
   ['Answer every question before submitting.', 'Trả lời tất cả câu hỏi trước khi gửi.'],
@@ -24,8 +24,8 @@ const labels = new Map([
   ['Inspection missing or mismatched', 'Nội dung đối chiếu bị thiếu hoặc không khớp.'],
   ['Invalid request version', 'Phiên bản yêu cầu không hợp lệ.'],
   ['Revise task', 'Điều chỉnh tác vụ'],
-  ['Final Outcome: completed', 'Kết quả: Đã hoàn tất'],
-  ['Final Outcome: incomplete', 'Kết quả: Chưa hoàn tất'],
+  ['Result: Completed', 'Kết quả: Đã hoàn tất'],
+  ['Result: Incomplete', 'Kết quả: Chưa hoàn tất'],
   ['End intake and edit', 'Kết thúc tiếp nhận và chỉnh sửa'],
 ]);
 try {
@@ -108,7 +108,7 @@ try {
       await page.click('#conv-btn-token');
     };
     const inspect = async () => {
-      const summary = page.locator('summary').filter({ hasText: width === 390 ? 'Xem kế hoạch' : label('Inspect exact action') });
+      const summary = page.locator('summary').filter({ hasText: width === 390 ? 'Review plan' : label('Inspect exact action') });
       const inline = page.locator('.inline-approval');
       await inline.getByText('Edit code', { exact: true }).waitFor();
       assert.ok(await inline.getByText('a.py', { exact: true }).isVisible());
@@ -132,7 +132,7 @@ try {
     const resume = button('Resume task'),
       approve = button('Approve Action'),
       reject = button('Reject'),
-      submit = button('Submit Answer');
+      submit = button('Submit answer');
     try {
       await open();
       const first = page.getByLabel(label('Clarification answer 1'), { exact: true });
@@ -254,7 +254,7 @@ try {
       await resume.waitFor();
       assert.equal(writes.length, 3);
       await twice(resume);
-      await page.getByText(label('Final Outcome: completed'), { exact: true }).waitFor();
+      await page.getByText(label('Result: Completed'), { exact: true }).waitFor();
       assert.deepEqual(
         writes.slice(3).map(w => w.path),
         ['/api/experiments/exp/directions', '/api/experiments/exp/continue'],
@@ -266,7 +266,7 @@ try {
       answers = [];
       await open();
       await button('End intake and edit').click();
-      await page.getByText(label('Final Outcome: incomplete'), { exact: true }).waitFor();
+      await page.getByText(label('Result: Incomplete'), { exact: true }).waitFor();
       assert.deepEqual(
         writes.slice(5).map(w => w.body.kind),
         ['end'],

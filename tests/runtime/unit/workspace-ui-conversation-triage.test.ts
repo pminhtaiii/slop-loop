@@ -175,7 +175,7 @@ for (const width of [1280, 390])
       }
     });
 
-test('triage renders Vietnamese fields, hides fixed repo ID in details, separates outcome cards, and guards missing code links', async () => {
+test('triage renders English fields, hides fixed repo ID in details, separates outcome cards, and guards missing code links', async () => {
   const { runInNewContext } = await import('node:vm');
   class Node {
     tagName: string;
@@ -341,18 +341,18 @@ test('triage renders Vietnamese fields, hides fixed repo ID in details, separate
   ) as Record<string, unknown>;
 
   assert.equal(res['hasIntro'], false, 'Redundant guide card must be removed');
-  assert.match(String(res['fixedText']), /Dự án đã nhận: Booking Service/u);
+  assert.match(String(res['fixedText']), /Admitted project: Booking Service/u);
   assert.equal(res['hasRepoDet'], true, 'Fixed repository ID must live inside details');
   assert.equal(res['repoReadOnly'], true);
-  assert.equal(res['submitLabel'], 'Phân tích vấn đề');
-  assert.match(String(res['initialTitle']), /Ví dụ:/u);
-  assert.match(String(res['missingErr']), /mã kho, tiêu đề và mô tả/u);
+  assert.equal(res['submitLabel'], 'Triage issue');
+  assert.match(String(res['initialTitle']), /Example:/u);
+  assert.match(String(res['missingErr']), /Repository, title and issue description/u);
   assert.equal(res['draftKept'], 'Keep draft');
-  assert.match(String(res['threadText']), /Kết luận phân tích/u);
-  assert.match(String(res['threadText']), /Mức ưu tiên và tác động/u);
-  assert.match(String(res['threadText']), /Chưa có bằng chứng kèm theo/u);
-  assert.match(String(res['threadText']), /Bước tiếp theo/u);
-  assert.match(String(res['threadText']), /không tự chuyển sang Sửa lỗi/u);
+  assert.match(String(res['threadText']), /Assessment recommendation/u);
+  assert.match(String(res['threadText']), /Severity and impact/u);
+  assert.match(String(res['threadText']), /No evidence attached/u);
+  assert.match(String(res['threadText']), /Next step/u);
+  assert.match(String(res['threadText']), /Select the next workflow to proceed/u);
   assert.equal(res['artifactDetails'], 0, 'Invalid/non-repository citations must not expose openable code excerpts');
   assert.equal(res['workflowAfter'], 'triage', 'Triage must never auto-switch to repair');
 });

@@ -16,6 +16,7 @@ export interface UC01RealModelOptions {
   readonly pricing: Pricing;
   readonly maxInputTokens?: number;
   readonly maxOutputTokens?: number | undefined;
+  readonly responseLanguage?: 'en' | undefined;
   readonly fetch?: typeof globalThis.fetch | undefined;
 }
 
@@ -39,7 +40,7 @@ export function resolveUC01ProviderFromEnv(env: NodeJS.ProcessEnv = process.env)
   return undefined;
 }
 
-function buildTriagePrompt(request: ModelRequest): string {
+function buildTriagePrompt(request: ModelRequest, responseLanguage: UC01RealModelOptions['responseLanguage']): string {
   const evidence = request.evidence.map(({ evidence: { id, kind, questionId, repository }, boundedExcerpt }) => ({
     evidence: {
       id,
@@ -63,9 +64,12 @@ function buildTriagePrompt(request: ModelRequest): string {
     'Rate impact, not urgency. P0: widespread essential failure or ongoing data loss with no viable workaround. P1: major functionality blocked for a substantial group without reasonable workaround. P2: meaningful impairment with limited impact or reasonable workaround. P3: minor inconvenience or cosmetic defect.',
     'Use undetermined for unsupported decisions. Only defects with all three dimensions known may have P0-P3. For unknown dimensions use known:false and evidenceIds:[]. All classification, destination and severity decisions require nonempty assertionIds, even undetermined. Use IDs from assertions only. For unknown decisions cite an unknown assertion with evidenceIds:[] instead of an empty assertionIds. A configured destination must reference an inference with evidence explaining responsibility fit. Each fact or inference needs evidenceIds, unknown assertions need none.',
     'Ask about a missing detail only if the answer could change intent, scope, severity or destination for a plausible product report. Check prior answers first. Ask up to four focused questions and explain the decision each would resolve, e.g. {"id":"q1","text":"Which operation fails?","affects":["scope"],"reason":"Identify the affected workflow"}. Record other gaps in uncertainties (a string array). Never authorize repairs.',
-    'Every summary must contain nonempty text even for unknown dimensions, e.g. {"summary":"Chưa đủ thông tin","known":false,"evidenceIds":[]}. Never use empty strings or null. For non-defects keep all three dimensions unknown.',
+    'Every summary must contain nonempty text even for unknown dimensions, e.g. {"summary":"Insufficient information","known":false,"evidenceIds":[]}. Never use empty strings or null. For non-defects keep all three dimensions unknown.',
     'When sourceVerificationRequested is true, explain the implementation in a separate fact assertion citing its repository evidence ID. A reporter ID alone cannot verify existing behavior. Prefer relevant implementation over test fixtures. Do not infer absence from a limited scan.',
-    'Do not repeat an earlier tool request. Once sufficient, or on the last model call, assess now. Expected input validation is not a defect. Use the language of the report for explanations and questions.',
+    'Do not repeat an earlier tool request. Once sufficient, or on the last model call, assess now. Expected input validation is not a defect.',
+    responseLanguage === 'en'
+      ? 'Write all generated assessment prose in English, including summaries, assertions, uncertainties, and clarification questions and reasons. Use English even when the report or evidence is in another language. Preserve identifiers and evidence references exactly.'
+      : 'Use the language of the report for explanations and questions.',
     `Remaining budget: ${request.progress ?? 'bounded by host'}`,
     `Issue: ${JSON.stringify(request.invocation.issue)}`,
     `PriorQuestions: ${JSON.stringify(request.priorQuestions)}`,
@@ -157,7 +161,7 @@ export function createUC01RealModelAdapter(options: UC01RealModelOptions): Pick<
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeoutMs);
       try {
-        const prompt = buildTriagePrompt(request);
+        const prompt = buildTriagePrompt(request, options.responseLanguage);
         // Conservative UTF-8 byte bound plus headroom for the provider's message framing.
         if (options.maxInputTokens !== undefined && Buffer.byteLength(prompt) + 256 > options.maxInputTokens) {
           const usage: Usage = { inputTokens: 0, outputTokens: 0, totalTokens: 0, costUnits: 0, state: 'settled', reservationRef: request.reservationRef };

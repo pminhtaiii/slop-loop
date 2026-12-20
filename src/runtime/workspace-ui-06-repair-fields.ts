@@ -12,10 +12,10 @@ export const REPAIR_FIELDS = String.raw`
   }
   function mountRepairChoices(ctx,box,r){
     var choices=mk("div","conv-fields");choices.id="conv-repair-choices";
-    [["repo","Kho mã nguồn","targetRepo","repositoryIds"],["checkset","Bộ kiểm thử","checkSetId","checkSetIds"]].forEach(function(cfg){
+    [["repo","Repository","targetRepo","repositoryIds"],["checkset","Check set","checkSetId","checkSetIds"]].forEach(function(cfg){
       var options=r.catalog&&Array.isArray(r.catalog[cfg[3]])?r.catalog[cfg[3]]:[];
       var select=mk("select","conv-input");select.id="conv-repair-"+cfg[0];select.setAttribute("aria-label",cfg[1]);
-      var placeholder=mk("option",null,"Chọn "+cfg[1].toLowerCase());placeholder.value="";select.appendChild(placeholder);
+      var placeholder=mk("option",null,"Choose "+cfg[1].toLowerCase());placeholder.value="";select.appendChild(placeholder);
       options.forEach(function(value){var option=mk("option",null,value);option.value=value;select.appendChild(option);});
       select.value=options.includes(r[cfg[2]])?r[cfg[2]]:(options.length===1?options[0]:"");r[cfg[2]]=select.value;
       select.addEventListener("change",function(){r[cfg[2]]=select.value;});choices.appendChild(select);
@@ -28,11 +28,11 @@ export const REPAIR_FIELDS = String.raw`
   }
   function ensureFields(ctx){
     var prompt=ctx.byId("conv-prompt-input"),box=ctx.byId("conv-slice-fields"),submit=ctx.byId("conv-submit-btn"),r=ctx.state.repair;
-    if(prompt){prompt.placeholder="Bạn muốn sửa lỗi gì?";prompt.setAttribute("aria-label","Bạn muốn sửa lỗi gì?");}
+    if(prompt){prompt.placeholder="What would you like to fix?";prompt.setAttribute("aria-label","Repair goal");}
     if(submit){
       if(previousSubmitLabel===undefined)previousSubmitLabel=submit.textContent;
       submit.disabled=Boolean(ctx.state.pendingSubmit||ctx.state.streamBroken||r.busy||intakePending(r));
-      submit.textContent=picker||!r.manualDetails?"Tiếp tục":"Gửi yêu cầu sửa lỗi";
+      submit.textContent=picker||!r.manualDetails?"Continue":"Submit repair";
     }
     if(!box)return;
     if(picker){ctx.clearEl(box);box.classList.add("hidden");return;}
@@ -40,12 +40,12 @@ export const REPAIR_FIELDS = String.raw`
     if(!ctx.byId("conv-repair-observed")){
       ctx.clearEl(box);box.setAttribute("data-repair-mounted","1");
       mountRepairChoices(ctx,box,r);
-      mountRepairInput(box,r,"observed","Đã xảy ra điều gì?","observedText");
-      mountRepairInput(box,r,"expected","Bạn mong đợi điều gì?","expectedText");
-      var advanced=mk("details","conv-card");advanced.appendChild(mk("summary",null,"Nâng cao"));
-      mountRepairInput(advanced,r,"check","Lệnh kiểm thử","failingCheck");
-      mountRepairInput(advanced,r,"acceptance","Tiêu chí chấp nhận","acceptanceText");
-      mountRepairInput(advanced,r,"ref","Đường dẫn hoặc liên kết tham chiếu","referenceText");box.appendChild(advanced);
+      mountRepairInput(box,r,"observed","What happened?","observedText");
+      mountRepairInput(box,r,"expected","What did you expect?","expectedText");
+      var advanced=mk("details","conv-card");advanced.appendChild(mk("summary",null,"Advanced"));
+      mountRepairInput(advanced,r,"check","Test command","failingCheck");
+      mountRepairInput(advanced,r,"acceptance","Acceptance criteria","acceptanceText");
+      mountRepairInput(advanced,r,"ref","Reference path or link","referenceText");box.appendChild(advanced);
       r.fieldsCatalog=r.catalog;
     }else if(r.fieldsCatalog!==r.catalog){
       var choices=ctx.byId("conv-repair-choices");
