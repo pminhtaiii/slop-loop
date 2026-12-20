@@ -9,7 +9,8 @@ import { GROQ_ENDPOINT, groqCoderFormat, groqRequestBody, strictGroqCoder } from
 import { GEMINI_ENDPOINT, geminiRequestBody } from './gemini.ts';
 import { reviewFindingsAreSafe } from './review-findings.ts';
 import type { HostModelTransportPayload } from './model.ts';
-import { REVIEW_SYSTEM_TEXT, type DeepSeekReviewPrompt } from './deepseek-review-profile.ts';
+import { eligibleTurn, guidance } from './specialist-preview.ts';
+import { STREAM_REVIEW_PROMPT, STREAM_REVIEW_TEXT, REVIEW_SYSTEM_TEXT, type DeepSeekReviewPrompt } from './deepseek-review-profile.ts';
 
 export interface DeepSeekPricing {
   readonly inputRate: number;
@@ -81,7 +82,9 @@ export function microUsd(pricing: DeepSeekPricing, inputTokens: number, outputTo
   return Number.isSafeInteger(numerator) ? Math.ceil(numerator / pricing.denominator) : Number.NaN;
 }
 
-export type Admission = { readonly ok: true; readonly request: ProviderRequest; readonly body: string; readonly target: string } | { readonly ok: false; readonly reason: string };
+export type Admission =
+  | { readonly ok: true; readonly request: ProviderRequest; readonly turn: ReturnType<typeof eligibleTurn>; readonly body: string; readonly target: string }
+  | { readonly ok: false; readonly reason: string };
 
 /** Reporter text enters coder and reviewer prompts, so re-run the canonical state validator (same bounds, one owner). */
 function clarificationWithinLimits(payload: HostModelTransportPayload): boolean {
@@ -149,7 +152,7 @@ function requestBody(prompt: string, request: ProviderRequest, system: string): 
 }
 
 /** Conservative pre-dispatch admission; never guesses an unsupported ceiling. */
-export function admit(payload: HostModelTransportPayload, pricing: DeepSeekPricing, target: string, reviewPrompt?: DeepSeekReviewPrompt): Admission {
+export function admit(payload: HostModelTransportPayload, pricing: DeepSeekPricing, target: string, reviewPrompt?: DeepSeekReviewPrompt, enabled = false): Admission {
   const requestRes = validateProviderRequest(payload.request);
   if (!requestRes.ok) return { ok: false, reason: `INVALID_REQUEST: ${requestRes.errors[0]?.code ?? 'MALFORMED_REQUEST'}` };
   const request = requestRes.value;
@@ -166,6 +169,10 @@ export function admit(payload: HostModelTransportPayload, pricing: DeepSeekPrici
   if (request.role === 'coder' && (request.purpose === 'propose-patch' || request.purpose === 'propose-repair')) system += PATCH_FORMAT_GUIDANCE;
   const format = target === GROQ_ENDPOINT && strictGroqCoder(request.modelId, request.role) ? groqCoderFormat(request.purpose) : undefined;
   if (format) system += ' Return the selected object as the sole field "proposal" of the root JSON object.';
+  const reviewer = reviewPrompt?.version === STREAM_REVIEW_PROMPT.version;
+  const turn = eligibleTurn(request, enabled && target === GEMINI_ENDPOINT, reviewer);
+  if (request.role === 'reviewer' && reviewer && !turn) return { ok: false, reason: 'REVIEW_PROFILE_REQUIRED: incompatible route' };
+  if (turn) system = turn.role === 'reviewer' ? STREAM_REVIEW_TEXT : system + guidance(turn.role);
   const { caps } = payload;
   for (const value of [caps.timeoutMs, caps.maxInputTokens, caps.maxOutputTokens, caps.maxBillableTokens]) {
     if (!isNonNegativeInteger(value) || value <= 0) return { ok: false, reason: 'UNSUPPORTED_BOUND: timeout and token bounds must be finite positive integers' };
@@ -185,9 +192,9 @@ export function admit(payload: HostModelTransportPayload, pricing: DeepSeekPrici
   }
   const body =
     target === GEMINI_ENDPOINT
-      ? geminiRequestBody(request.modelId, request.maxOutputTokens, system, prompt)
+      ? geminiRequestBody(request.modelId, request.maxOutputTokens, system, prompt, Boolean(turn))
       : target === GROQ_ENDPOINT
         ? groqRequestBody(request.modelId, request.maxOutputTokens, system, prompt, format)
         : requestBody(prompt, request, system);
-  return { ok: true, request, body, target };
+  return { ok: true, request, body, target, turn };
 }

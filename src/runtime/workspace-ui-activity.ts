@@ -4,6 +4,7 @@
  * atomic snapshot+live subscription, Last-Event-ID replay, 15s heartbeats, and slow-reader eviction.
  */
 
+import { previewCompletion, type ControlledAnswer, interruptedTurn, deliverPreview, type previewOf, type PreviewReader } from './workspace-ui-preview.ts';
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
@@ -71,14 +72,14 @@ export type ActivityAllocationResult =
   { readonly ok: true; readonly activityId: string } | { readonly ok: false; readonly status: number; readonly code: 'ACTIVITY_CAPACITY_EXHAUSTED' | 'INVALID_ACTIVITY_SCOPE' };
 
 export interface WorkspaceActivityRegistryOptions {
+  readonly controlledAnswer?: ControlledAnswer;
   readonly now?: () => number;
   readonly ids?: () => string;
   readonly setIntervalFn?: (cb: () => void, ms: number) => ReturnType<typeof setInterval>;
   readonly clearIntervalFn?: (handle: ReturnType<typeof setInterval>) => void;
 }
 
-interface Subscriber {
-  readonly res: ServerResponse;
+interface Subscriber extends PreviewReader {
   readonly cleanup: () => void;
 }
 
@@ -96,6 +97,8 @@ export interface WorkspaceActivityRegistry {
   allocate(input: ActivityAllocationInput): ActivityAllocationResult;
   /** Resolve a reserved default slot once, before its first event. */
   bindIntake(activityId: string, workflow: 'repair' | 'questions'): boolean;
+  completedAnswer?(activityId: string, experimentId: string, runId: string, verified: boolean): Promise<void>;
+  preview?(activityId: string, value: NonNullable<ReturnType<typeof previewOf>>): void;
   emit(activityId: string, event: ActivityEventInput): ActivityEventPayload | null;
   stream(req: IncomingMessage, res: ServerResponse, activityId: string, callerScope: string): void;
   liveRepair?(scope: string, experimentId: string, resumedOnly: boolean): string | undefined;
@@ -276,6 +279,7 @@ export function createWorkspaceActivityRegistry(options: WorkspaceActivityRegist
     return true;
   }
 
+  const producer = options.controlledAnswer;
   return {
     allocate(input: ActivityAllocationInput): ActivityAllocationResult {
       if (!input.ownerScope || !input.bindingKey) {
@@ -319,6 +323,10 @@ export function createWorkspaceActivityRegistry(options: WorkspaceActivityRegist
       return true;
     },
 
+    ...(producer && { completedAnswer: (id: string, eid: string, runId: string, verified: boolean) => previewCompletion(ops.get(id), producer, eid, runId, verified) }),
+    preview(id, value) {
+      deliverPreview(ops.get(id), value);
+    },
     emit(activityId: string, event: ActivityEventInput): ActivityEventPayload | null {
       const entry = ops.get(activityId);
       if (!entry || entry.finishedAtMs !== null) return null;
@@ -369,6 +377,7 @@ export function createWorkspaceActivityRegistry(options: WorkspaceActivityRegist
       }
       const frame = formatSseFrame(payload);
       for (const sub of [...entry.subscribers]) {
+        sub.pending = undefined;
         const alive = writeFrameSafe(sub, frame);
         if (alive && isTerminal) {
           sub.cleanup();
@@ -426,6 +435,7 @@ export function createWorkspaceActivityRegistry(options: WorkspaceActivityRegist
 
       res.writeHead(200, {
         'Content-Type': 'text/event-stream; charset=utf-8',
+        ...(entry.workflow === 'repair' ? { 'X-Studio-Replay-Through': String(entry.events.length) } : {}),
         'Cache-Control': 'no-store',
         'X-Content-Type-Options': 'nosniff',
         'Referrer-Policy': 'no-referrer',
@@ -433,11 +443,20 @@ export function createWorkspaceActivityRegistry(options: WorkspaceActivityRegist
       res.flushHeaders?.();
 
       const missed = entry.events.filter(ev => ev.sequence > lastEventId);
+      // A finished repair has a bounded snapshot and no live writer. Let HTTP flush it
+      // without mistaking a synchronous burst of retained frames for a stalled reader.
+      if (entry.workflow === 'repair' && entry.finishedAtMs !== null && req.headers['x-studio-preview']) {
+        res.end(missed.map(formatSseFrame).join(''));
+        return;
+      }
       let heartbeatHandle: ReturnType<typeof setInterval> | undefined;
       const onClose = (): void => {
         sub.cleanup();
       };
+      const nonce = req.headers['x-studio-preview'];
       const sub: Subscriber = {
+        blocked: interruptedTurn(entry),
+        nonce: typeof nonce === 'string' && SAFE_CODE.test(nonce) ? nonce : undefined,
         res,
         cleanup: () => {
           entry.subscribers.delete(sub);

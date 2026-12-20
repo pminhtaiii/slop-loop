@@ -1,8 +1,10 @@
 /** Project confirmed owner milestones once per activity, including the diff summary and safe commentary. */
-import { bindCommentaryUpdate, isSpecialistRole, validateCommentaryField, type CommentaryTrigger, type SpecialistRole } from './specialist-commentary.ts';
+import { previewOf } from './workspace-ui-preview.ts';
+import { assignmentObjective, transitionFallback, bindCommentaryUpdate, isSpecialistRole, validateCommentaryField, type CommentaryTrigger, type SpecialistRole } from './specialist-commentary.ts';
 import { emitCommentaryActivity } from './repair-commentary.ts';
 import type { ActivityKind, WorkspaceActivityRegistry } from './workspace-ui-activity.ts';
-import { codeOf, isObj } from './workspace-ui-repair-request.ts';
+import { toolEvent } from './repair-tools.ts';
+import { codeOf, idOf, intOf, isObj } from './workspace-ui-repair-request.ts';
 
 type Obj = Record<string, unknown>;
 const STAGES: Readonly<Record<string, string>> = {
@@ -58,6 +60,51 @@ export function commentarySeenSet(activity: WorkspaceActivityRegistry, experimen
   return set;
 }
 
+// Only fixed runtime facts can cross the progress channel as confirmed transitions.
+const objectives = new Set([
+  assignmentObjective('investigator', true),
+  assignmentObjective('coder', true),
+  assignmentObjective('coder', true, true),
+  assignmentObjective('coder', true, false, true),
+  assignmentObjective('reviewer', true),
+]);
+
+type ProgressProjector = (aid: string, id: string, operation: unknown, tool: unknown, update: unknown, continuing: boolean, admittedRefs?: unknown) => void;
+
+/** Bind incremental messages to the admitted execution and reuse its deduplication set on final projection. */
+export function progressProjector(activity: WorkspaceActivityRegistry, origin: string, operations: Set<string>): ProgressProjector {
+  let commentaryRun: string | undefined;
+  let assignment: string | undefined;
+  const emit = repairEmitter(activity);
+  return (aid, id, operation, tool, update, continuing, admittedRefs) => {
+    if (update !== undefined) {
+      if (tool !== undefined || operation !== undefined || !isObj(update)) return;
+      const runId = idOf(update['runId']);
+      if (!runId || (commentaryRun && commentaryRun !== runId) || typeof update['eventId'] !== 'string' || !update['eventId'].startsWith(runId + ':')) return;
+      if (update['preview'] === true) {
+        const preview = previewOf(update, id, runId);
+        if (preview && commentaryRun === runId && assignment === runId + ':assign:' + preview.assignment + ':' + preview.role) activity.preview?.(aid, preview);
+        return;
+      }
+      commentaryRun = runId;
+      if (update['role'] === 'runtime' && update['confirmedOutcome'] === true) {
+        const transition = update['transition'];
+        if (transition === 'assignment_start' || transition === 'handoff') assignment = update['eventId'];
+        if (transition === 'terminal' || transition === 'approval_hold' || transition === 'interrupted') assignment = undefined;
+      }
+      // Older hosts omit reference context. Leave their event unseen until final projection.
+      if (Array.isArray(update['evidenceRefs']) && update['evidenceRefs'].length && !Array.isArray(admittedRefs)) return;
+      projectHostCommentary(activity, aid, { runId, commentary: [update], evidenceRefs: admittedRefs }, id, commentarySeenSet(activity, `${origin}:${id}`));
+    } else if (tool !== undefined) {
+      const fields = toolEvent(tool);
+      if (fields && operation === undefined) emit(aid, 'progress', 'tool', 'Repository activity', id, undefined, fields);
+    } else {
+      const event = admitOperation(operations, operation, continuing);
+      if (event) emit(aid, 'progress', event.stage, 'Confirmed by the repair host.', id, undefined, { outcome: event.outcome });
+    }
+  };
+}
+
 function projectHostCommentary(activity: WorkspaceActivityRegistry, aid: string, exp: Obj, eid: string, seen: Set<string>): void {
   const rawList = exp['commentary'];
   if (!Array.isArray(rawList) || rawList.length === 0) return;
@@ -73,9 +120,33 @@ function projectHostCommentary(activity: WorkspaceActivityRegistry, aid: string,
   }
   for (let i = 0; i < rawList.length; i += 1) {
     const item = rawList[i];
-    if (!isObj(item)) continue;
+    if (!isObj(item) || (item['runId'] !== undefined && item['runId'] !== runId)) continue;
     const role: SpecialistRole | undefined = isSpecialistRole(item['role']) ? item['role'] : undefined;
-    if (!role || role === 'runtime' || role === 'assistant') continue;
+    if (!role || role === 'assistant') continue;
+    if (role === 'runtime') {
+      const transition = item['transition'];
+      const eventId = item['eventId'];
+      const text = item['text'];
+      if (typeof eventId !== 'string' || typeof text !== 'string' || item['confirmedOutcome'] !== true || !eventId.startsWith(runId + ':')) continue;
+      if (transition !== 'handoff' && transition !== 'verification_failed' && transition !== 'revision_requested') continue;
+      if (transition === 'handoff' ? !objectives.has(text) : text !== transitionFallback(transition, role)) continue;
+      const bound = bindCommentaryUpdate({
+        role,
+        runId,
+        eventId,
+        transition,
+        turn: intOf(item['turn'], 0) ?? 0,
+        required: true,
+        confirmedOutcome: true,
+        fallbackText: text,
+        alreadyAnnounced: seen,
+      });
+      if (bound) {
+        seen.add(bound.eventId);
+        emitCommentaryActivity(activity, aid, eid, bound);
+      }
+      continue;
+    }
     const checked = validateCommentaryField({
       text: item['text'],
       purpose: item['purpose'],
@@ -104,7 +175,7 @@ function projectHostCommentary(activity: WorkspaceActivityRegistry, aid: string,
     });
     if (bound) {
       seen.add(bound.eventId);
-      emitCommentaryActivity(activity, aid, eid, bound);
+      emitCommentaryActivity(activity, aid, eid, item['fallback'] === true ? { ...bound, fallback: true } : bound);
     }
   }
 }
@@ -114,7 +185,7 @@ function milestoneTransition(kind: string, outcome: string): { role: SpecialistR
     return { role: 'investigator', transition: 'assignment_start', confirmed: true, text: 'Investigation finished; recorded baseline evidence.' };
   }
   if (kind === 'plan_proposed') {
-    return { role: 'coder', transition: 'handoff', confirmed: true, text: 'Handed off to Coder with a proposed fix plan.' };
+    return { role: 'runtime', transition: 'tool_phase', confirmed: true, text: 'A fix plan was proposed.' };
   }
   if (kind === 'verification_completed' && outcome === 'failure') {
     return { role: 'runtime', transition: 'verification_failed', confirmed: true, text: 'Verification check failed; awaiting next step.' };
@@ -123,7 +194,7 @@ function milestoneTransition(kind: string, outcome: string): { role: SpecialistR
     return { role: 'runtime', transition: 'revision_requested', confirmed: true, text: 'Review requested revisions before completion.' };
   }
   if (kind === 'replan_triggered') {
-    return { role: 'coder', transition: 'handoff', confirmed: true, text: 'Revision requested; returning to Coder.' };
+    return { role: 'runtime', transition: 'revision_requested', confirmed: true, text: 'A plan revision was requested.' };
   }
   if (kind === 'task_failed') {
     return { role: 'runtime', transition: 'unexpected_failure', confirmed: true, text: 'Unexpected failure recorded by the repair host.' };
@@ -137,6 +208,9 @@ export function projectRepair(activity: WorkspaceActivityRegistry, aid: string, 
     runId = typeof exp['runId'] === 'string' && exp['runId'] ? exp['runId'] : eid,
     ms = Array.isArray(exp['milestones']) ? exp['milestones'] : [],
     seen = (tr.announced ??= new Set<string>());
+  const tracked =
+    Array.isArray(exp['commentary']) &&
+    exp['commentary'].some(item => isObj(item) && item['role'] === 'runtime' && item['transition'] === 'assignment_start' && item['runId'] === runId && item['confirmedOutcome'] === true);
   for (; tr.idx < ms.length; tr.idx += 1) {
     const m = ms[tr.idx];
     if (!isObj(m)) continue;
@@ -149,7 +223,7 @@ export function projectRepair(activity: WorkspaceActivityRegistry, aid: string, 
     }
     if (k === 'task_completed' && out !== 'failure' && exp['status'] === 'completed') continue;
     activity.emit(aid, { kind: 'progress', stage: st, summary: 'Milestone recorded.', optionalFields: { experimentId: eid, outcome: out === 'success' || out === 'failure' ? out : 'info' } });
-    const notice = milestoneTransition(k, out);
+    const notice = tracked && k !== 'task_failed' ? undefined : milestoneTransition(k, out);
     if (notice) {
       const eventId = `${runId}:ms:${tr.idx}:${k}`;
       const bound = bindCommentaryUpdate({
@@ -224,7 +298,7 @@ export function emitRepairStartNotices(activity: WorkspaceActivityRegistry, aid:
     transition: 'assignment_start',
     required: true,
     confirmedOutcome: true,
-    fallbackText: 'Assigned to Investigator.',
+    fallbackText: assignmentObjective('investigator', false),
   });
   if (assign) emitCommentaryActivity(activity, aid, eid, assign);
 }

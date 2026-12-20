@@ -4,6 +4,7 @@
  * Owned path: src/foundation/deepseek-review-profile.ts
  */
 
+import { guidance } from './specialist-preview.ts';
 import { computeCanonicalSha256 } from '../contracts/foundation/uc03.ts';
 
 export interface DeepSeekReviewPrompt {
@@ -22,6 +23,9 @@ export const DEEPSEEK_REVIEW_PROMPT = Object.freeze({ version: 'uc06-review-prom
 /** The system text admitted for the pinned reviewer template. */
 export const REVIEW_SYSTEM_TEXT = REVIEW_SYSTEM_PROMPT;
 
+export const STREAM_REVIEW_TEXT = REVIEW_SYSTEM_TEXT + guidance('reviewer');
+export const STREAM_REVIEW_PROMPT = Object.freeze({ version: 'uc06-controlled-commentary-v1', digest: computeCanonicalSha256(STREAM_REVIEW_TEXT) });
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -36,8 +40,7 @@ export function admitReviewProfile(configured: DeepSeekReviewPrompt | undefined)
   if (
     !isRecord(configured) ||
     Object.keys(configured).sort().join(',') !== 'digest,maxOutputBytes,maxResponseBytes,version' ||
-    configured.version !== DEEPSEEK_REVIEW_PROMPT.version ||
-    configured.digest !== DEEPSEEK_REVIEW_PROMPT.digest ||
+    ![DEEPSEEK_REVIEW_PROMPT, STREAM_REVIEW_PROMPT].some(profile => profile.version === configured.version && profile.digest === configured.digest) ||
     !isNonNegativeInteger(configured.maxOutputBytes) ||
     configured.maxOutputBytes <= 0 ||
     !isNonNegativeInteger(configured.maxResponseBytes) ||

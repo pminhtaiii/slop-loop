@@ -1,4 +1,4 @@
-import { withRepairProgress } from './repair-progress.ts';
+import { finishRepairProgress, withRepairProgress } from './repair-progress.ts';
 /**
  * Protected loopback console server for runtime-evaluation/1 (T015).
  *
@@ -101,6 +101,7 @@ function safeId(value: string | undefined): string | undefined {
 
 function send(res: ServerResponse, status: number, body: unknown): void {
   if (res.writableEnded || res.destroyed) return;
+  if (finishRepairProgress(res, status, body)) return;
   const text = JSON.stringify(body);
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',

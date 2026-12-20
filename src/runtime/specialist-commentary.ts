@@ -149,6 +149,13 @@ export function isSpecialistRole(value: unknown): value is SpecialistRole {
   return typeof value === 'string' && ALLOWED_ROLES.has(value as SpecialistRole);
 }
 
+export function assignmentObjective(role: SpecialistRole, handoff: boolean, revision = false, replan = false): string {
+  if (role === 'coder' && replan) return `${handoff ? 'Handed off' : 'Assigned'} to ${SPEAKER_LABELS.coder}. Revise the plan.`;
+  const objective =
+    role === 'investigator' ? 'Investigate the reported bug and propose a fix.' : role === 'reviewer' ? 'Review the verified patch.' : revision ? 'Address the review findings.' : 'Prepare the patch.';
+  return `${handoff ? 'Handed off' : 'Assigned'} to ${SPEAKER_LABELS[role]}. ${objective}`;
+}
+
 export function transitionFallback(transition: CommentaryTrigger, role: SpecialistRole, detail?: string): string | undefined {
   const speaker = SPEAKER_LABELS[role];
   const note = detail ? sanitizeCommentaryText(detail).slice(0, 200) : '';
@@ -162,7 +169,7 @@ export function transitionFallback(transition: CommentaryTrigger, role: Speciali
     case 'verification_failed':
       return note ? `Verification failed: ${note}` : 'Verification check failed; awaiting next step.';
     case 'revision_requested':
-      return note ? `Revision requested: ${note}` : 'Revision requested; returning for follow-up.';
+      return note ? `Revision requested: ${note}` : 'Review requested changes to the patch.';
     case 'unexpected_failure':
       return note ? `Unexpected failure: ${note}` : 'Unexpected failure occurred.';
     case 'approval_hold':
@@ -244,8 +251,11 @@ export function bindCommentaryUpdate(input: BindCommentaryInput): BoundCommentar
 
 export interface CommentaryTracker {
   readonly runId: string;
+  readonly assignment: number;
+  readonly nextTurn: number;
+  readonly activeRole: SpecialistRole | undefined;
   introduce(text?: string, eventId?: string): BoundCommentaryUpdate | undefined;
-  assign(role: SpecialistRole, transition: 'assignment_start' | 'handoff', eventId?: string): BoundCommentaryUpdate | undefined;
+  assign(role: SpecialistRole, transition: 'assignment_start' | 'handoff', eventId?: string, purpose?: Parameters<typeof roleForPurpose>[0]): BoundCommentaryUpdate | undefined;
   confirmed(
     transition: 'unexpected_failure' | 'verification_failed' | 'revision_requested' | 'approval_hold' | 'interrupted' | 'terminal',
     detail?: string,
@@ -265,6 +275,7 @@ export interface CommentaryTracker {
 export interface CommentaryTrackerState {
   readonly announced: Set<string>;
   activeRole?: SpecialistRole | undefined;
+  replanning?: boolean;
   turn: number;
   assignmentSeq: number;
   eventSeq: number;
@@ -294,6 +305,15 @@ export function createCommentaryTracker(runId: string, emit: (update: BoundComme
 
   return {
     runId,
+    get assignment() {
+      return state.assignmentSeq;
+    },
+    get nextTurn() {
+      return state.turn + 1;
+    },
+    get activeRole() {
+      return state.activeRole;
+    },
     get hasPendingRequest() {
       return state.pendingRequired !== undefined;
     },
@@ -313,11 +333,12 @@ export function createCommentaryTracker(runId: string, emit: (update: BoundComme
         }),
       );
     },
-    assign(role, transition, eventId) {
+    assign(role, transition, eventId, purpose) {
       if (role === 'runtime' || role === 'assistant') return undefined;
-      // Clear any unanswered prompt from the previous assignment before switching hands.
-      state.pendingRequired = undefined;
-      if (state.activeRole === role && transition === 'assignment_start') return undefined;
+      const replan = purpose === 'propose-replan';
+      if (state.activeRole === role && Boolean(state.replanning) === replan && transition === 'assignment_start') return undefined;
+      state.replanning = replan;
+      if (state.pendingRequired?.role !== role) state.pendingRequired = undefined;
       state.activeRole = role;
       state.assignmentSeq += 1;
       const id = eventId ?? `${runId}:assign:${state.assignmentSeq}:${role}`;
@@ -331,7 +352,7 @@ export function createCommentaryTracker(runId: string, emit: (update: BoundComme
           transition: effectiveTransition,
           required: true,
           confirmedOutcome: true,
-          fallbackText: transitionFallback(effectiveTransition, role),
+          fallbackText: assignmentObjective(role, effectiveTransition === 'handoff', state.pendingRequired?.transition === 'revision_requested', replan),
           alreadyAnnounced: announced,
         }),
       );
@@ -354,8 +375,8 @@ export function createCommentaryTracker(runId: string, emit: (update: BoundComme
           alreadyAnnounced: announced,
         }),
       );
-      if (state.activeRole && (transition === 'unexpected_failure' || transition === 'verification_failed' || transition === 'revision_requested')) {
-        state.pendingRequired = { role: state.activeRole, transition, eventId: `${id}:explain` };
+      if (emitted && state.activeRole && (transition === 'unexpected_failure' || transition === 'verification_failed' || transition === 'revision_requested')) {
+        state.pendingRequired = { role: transition === 'revision_requested' ? 'coder' : state.activeRole, transition, eventId: `${id}:explain` };
       }
       return emitted;
     },
@@ -377,14 +398,18 @@ export function createCommentaryTracker(runId: string, emit: (update: BoundComme
             allowedEvidenceRefs: input.allowedEvidenceRefs,
             allowedPurposes: ['direction_change', 'intention', 'observation'],
             required: true,
-            fallbackText: `${SPEAKER_LABELS[input.role]} received the ${pending.transition.replaceAll('_', ' ')} update and is continuing.`,
+            fallbackText:
+              pending.transition === 'revision_requested'
+                ? 'The Coder is responding to review feedback.'
+                : pending.transition === 'verification_failed'
+                  ? 'The previous check did not pass.'
+                  : 'The runtime reported an unexpected failure.',
             alreadyAnnounced: announced,
           }),
         );
       }
-      // Routine tool-only inspect turns without commentary emit no chat message.
-      if (input.proposalKind === 'inspect' && !input.commentary) return undefined;
-      if (!input.commentary) return undefined;
+      // Inspect turns can report a finding or change of direction, but skip routine read intentions.
+      if (!input.commentary || (input.proposalKind === 'inspect' && input.commentary.purpose === 'intention')) return undefined;
       return publish(
         bindCommentaryUpdate({
           eventId: nextId(`turn-${state.turn}`),
