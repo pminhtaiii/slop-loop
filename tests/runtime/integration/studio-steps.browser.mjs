@@ -90,7 +90,7 @@ try {
         window.sendStep(8, 'approval_pending', 'Decision required', 'waiting');
       });
       await page
-        .getByText(/Inspect exact action/)
+        .getByText(/Review plan|Inspect exact action/)
         .first()
         .waitFor();
       assert.equal(await rows.count(), 8);
@@ -140,7 +140,7 @@ try {
       await rows.nth(5).waitFor();
       assert.equal(await rows.count(), 6);
       assert.match((await rows.allTextContents()).join(' '), /Repair resumed.*Docker workspace.*ready.*Baseline check 1.*preparing.*Baseline check 1.*failed.*Verification check 1.*passed/);
-      assert.doesNotMatch(await page.locator('body').innerText(), /waiting-approval|Inspect exact action|Resume task/);
+      assert.doesNotMatch(await page.locator('body').innerText(), /waiting-approval|Review plan|Inspect exact action|Resume task/);
       assert.equal(starts.length, 1);
       await page.unroute('**/api/conversations/repairs/exp1');
       if (!(await page.locator('#conv-token-input').isVisible())) await page.locator('#conv-operator summary').click();
@@ -162,7 +162,7 @@ try {
       assert.equal(await page.getByText('Wrong activity').count(), 0);
       await page.getByRole('button', { name: 'Reload owner state' }).click();
       await page
-        .getByText(/Inspect exact action/)
+        .getByText(/Review plan|Inspect exact action/)
         .first()
         .waitFor();
       assert.doesNotMatch(await status.innerText(), /Waiting for an update|Unknown status/);

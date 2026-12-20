@@ -403,6 +403,16 @@ try {
           const controls = document.querySelectorAll('button, input, textarea, summary, [role=status], .conv-badge');
           return [...controls]
             .filter(el => {
+              const nav = el.closest('.conv-nav');
+              if (nav && getComputedStyle(nav).overflowX === 'auto') {
+                // Mobile navigation scrolls horizontally. Each button must fit when scrolled into view.
+                const previous = nav.scrollLeft;
+                nav.scrollLeft += el.getBoundingClientRect().left - nav.getBoundingClientRect().left;
+                const bounds = nav.getBoundingClientRect();
+                const button = el.getBoundingClientRect();
+                nav.scrollLeft = previous;
+                return button.left < Math.max(0, bounds.left) - 1 || button.right > Math.min(innerWidth, bounds.right) + 1;
+              }
               const rect = el.getBoundingClientRect();
               return rect.width && (rect.left < 0 || rect.right > innerWidth);
             })
@@ -413,7 +423,8 @@ try {
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     };
     const visible = text => page.getByText(taskText(text), { exact: true }).filter({ visible: true }).first().waitFor();
-    const reviewFinding = () => (tasksLocalized ? page.getByRole('row', { name: 'Cảnh báo · Dòng 12 evidence-12', exact: true }) : page.getByText('warning at line 12 (evidence-12)', { exact: true }));
+    const reviewFinding = () =>
+      tasksLocalized ? page.getByRole('row', { name: 'Cảnh báo · Dòng 12 evidence-12', exact: true }) : page.getByRole('row', { name: 'Warning · Line 12 evidence-12', exact: true });
     try {
       if (locale === 'vi-fixture') {
         await page.addInitScript(
@@ -841,8 +852,8 @@ try {
       const expectedTaskLocale = process.env.STUDIO_BROWSER_TASK_LABELS ?? (locale === 'vi' ? 'vi' : undefined);
       if (expectedTaskLocale) assert.equal(tasksLocalized ? 'vi' : 'base', expectedTaskLocale);
       assert.deepEqual(await shellLayout(), questionLayout);
-      await visible('Khôi phục tác vụ');
-      await visible('Nhập mã tác vụ để xem trạng thái và các thao tác có thể thực hiện.');
+      await visible(tasksLocalized ? 'Khôi phục tác vụ' : 'Resume your task');
+      await visible(tasksLocalized ? 'Nhập mã tác vụ để xem trạng thái và các thao tác có thể thực hiện.' : 'Enter the task ID from the result, or ask the task owner for it.');
       await assertFits();
       await taskInput.fill('   ');
       await button('Inspect task').click();
@@ -850,15 +861,15 @@ try {
       await taskInput.fill('a');
       await button('Inspect task').click();
       await visible('Paused');
-      await visible('Trạng thái tác vụ');
+      await visible(tasksLocalized ? 'Trạng thái tác vụ' : 'Task state');
       assert.ok(await taskInput.evaluate(el => el === document.activeElement));
       await page.locator('#conv-thread summary').first().press('Enter');
       await visible('Request admitted');
       assert.equal(await page.getByText(taskText('Request admitted'), { exact: true }).count(), 1);
       assert.equal(await page.locator('img').count(), 0);
       await button('Resume').click();
-      await visible('Task a · Run two');
-      assert.equal(await page.getByText(taskText('Task a · Run one'), { exact: true }).isVisible(), false);
+      await visible(tasksLocalized ? 'Task a · Run two' : 'a · Run two');
+      assert.equal(await page.getByText(tasksLocalized ? taskText('Task a · Run one') : 'a · Run one', { exact: true }).isVisible(), false);
       assert.equal(mutations, 1);
       assert.ok(await taskInput.evaluate(el => el === document.activeElement));
       await button('Compact').click();
@@ -866,11 +877,11 @@ try {
       await button('Pause').click();
       await button('Resume').waitFor();
       assert.equal(paused, true);
-      await button('＋ Đoạn chat mới').click();
+      await button(tasksLocalized ? '＋ Đoạn chat mới' : 'New chat').click();
       assert.equal(await taskInput.inputValue(), '');
       const beforeRecent = recoveryCalls.length;
       await page.locator('#task-history').getByRole('button', { name: 'a', exact: true }).click();
-      if (tasksLocalized) {
+      {
         assert.equal(await taskInput.inputValue(), 'a');
         assert.equal(recoveryCalls.length, beforeRecent);
         assert.equal(await page.locator('#actions button').count(), 0);
@@ -894,10 +905,10 @@ try {
       await button('Inspect task').click();
       await visible('Checking task state…');
       await button('Verified review').click();
-      await visible('Đánh giá phiên bản');
-      await button('＋ Đoạn chat mới').waitFor();
+      await visible(tasksLocalized ? 'Đánh giá phiên bản' : 'Inspect a verified review');
+      await button(tasksLocalized ? '＋ Đoạn chat mới' : 'New chat').waitFor();
       assert.deepEqual(await shellLayout(), questionLayout);
-      await visible('Chỉ đọc');
+      await visible(tasksLocalized ? 'Chỉ đọc' : 'Read-only');
       late.resolve();
       await taskInput.fill('a');
       await versionInput.fill('v1');
@@ -906,8 +917,8 @@ try {
       await page.locator('#conv-thread summary').press('Enter');
       gate.resolve();
       await visible('Changes requested');
-      await visible('Phát hiện và bằng chứng');
-      const evidence = tasksLocalized ? page.getByRole('row', { name: 'Bằng chứng evidence-12', exact: true }) : page.getByText('Evidence: evidence-12', { exact: true });
+      await visible(tasksLocalized ? 'Phát hiện và bằng chứng' : 'Findings and evidence');
+      const evidence = tasksLocalized ? page.getByRole('row', { name: 'Bằng chứng evidence-12', exact: true }) : page.getByRole('row', { name: 'Evidence evidence-12', exact: true });
       await evidence.waitFor();
       assert.ok(
         await page
@@ -939,7 +950,7 @@ try {
       await visible('Assessment recommendation');
       await button('Verified review').click();
       await page.locator('#task-history').getByRole('button', { name: 'a · v1' }).press('Enter');
-      if (tasksLocalized) {
+      {
         assert.equal(await taskInput.inputValue(), 'a');
         assert.equal(await versionInput.inputValue(), 'v1');
         assert.equal(await reviewFinding().count(), 0);
