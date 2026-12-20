@@ -19,6 +19,10 @@ const labels = new Map([
   ['Clarification answer 2', 'Câu trả lời làm rõ 2'],
   ['Answer every question before submitting.', 'Trả lời tất cả câu hỏi trước khi gửi.'],
   ['Reload owner state', 'Tải lại trạng thái'],
+  ['Control: runnable', 'Trạng thái điều khiển: runnable'],
+  ['Control: expired', 'Trạng thái điều khiển: expired'],
+  ['Inspection missing or mismatched', 'Nội dung đối chiếu bị thiếu hoặc không khớp.'],
+  ['Invalid request version', 'Phiên bản yêu cầu không hợp lệ.'],
   ['Revise task', 'Điều chỉnh tác vụ'],
   ['Final Outcome: completed', 'Kết quả: Đã hoàn tất'],
   ['Final Outcome: incomplete', 'Kết quả: Chưa hoàn tất'],
@@ -122,7 +126,7 @@ try {
       await page.getByText(label('Answer every question before submitting.'), { exact: true }).waitFor();
       assert.equal(writes.length, 0);
       await button('Reload owner state').click();
-      await page.getByText(localized ? 'Trạng thái điều khiển: runnable' : 'Control: runnable').waitFor();
+      await page.getByText(label('Control: runnable')).waitFor();
       assert.equal(await first.inputValue(), 'Round up');
       assert.equal(await resume.count(), 0);
       await page.getByLabel(label('Clarification answer 2'), { exact: true }).fill('Calendar');
@@ -134,23 +138,23 @@ try {
       answers = [{ ...writes[0].body, answers: ['Round up'] }];
       version++;
       await open();
-      await page.getByText(/Control: runnable/).waitFor();
+      await page.getByText(label('Control: runnable')).waitFor();
       assert.equal(await resume.count(), 0);
       status = 'waiting-approval';
       version++;
       mode = 'expired';
       await open();
-      await page.getByText(/Control: expired/).waitFor();
+      await page.getByText(label('Control: expired')).waitFor();
       assert.ok((await approve.isDisabled()) && (await reject.isDisabled()));
       mode = 'waiting';
       pages = ['first page'];
       await open();
-      await page.getByText(/Inspection missing or mismatched/).waitFor();
+      await page.getByText(label('Inspection missing or mismatched')).waitFor();
       assert.ok((await approve.isDisabled()) && (await reject.isDisabled()));
       pages.push('second page');
       requestVersion = 0;
       await open();
-      await page.getByText(/Invalid request version/).waitFor();
+      await page.getByText(label('Invalid request version')).waitFor();
       assert.ok(await approve.isDisabled());
       requestVersion = 1;
       await open();
