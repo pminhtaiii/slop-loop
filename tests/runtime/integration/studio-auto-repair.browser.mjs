@@ -2,9 +2,33 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { repairFixture, positive, high, vetoes, low, unsupported, extract } from './studio-auto-repair-fixture.ts';
 import { clear, question } from './studio-auto-fixture.ts';
-import { token } from './studio-intake-fixture.ts';
+import { repairUsesVietnamese, token } from './studio-intake-fixture.ts';
 const { chromium } = createRequire(import.meta.url)('playwright');
 const browser = await chromium.launch({ channel: 'chrome' });
+const repairLabels = new Map([
+  ['Auto selected Fix bug for Calculator', 'Tự động chọn Sửa lỗi cho Calculator'],
+  ['Final Outcome: completed', 'Kết quả: Đã hoàn tất'],
+  ['Final Outcome: failed', 'Kết quả: Thất bại'],
+  ['Checks: Verification passed', 'Kiểm thử: Xác minh đã đạt'],
+  ['Checks: Verification failed', 'Kiểm thử: Xác minh thất bại'],
+  ['Edit your description', 'Sửa mô tả hoặc gửi nguyên văn để bắt đầu.'],
+  ['Please provide expected behavior', 'Vui lòng bổ sung kết quả mong đợi.'],
+  ['Send uses Groq', 'Mô tả mục tiêu, kết quả thực tế và kết quả mong đợi. Groq có thể trích thông tin và bắt đầu lượt sửa ngay.'],
+  ['Cancel draft', 'Hủy bản nháp'],
+  ['Inspect exact action', /^Xem hành động chính xác \(\d+ trang\)$/u],
+  ['Page 2 of 2', 'Trang 2 / 2'],
+  ['Approve Action', 'Chấp thuận'],
+  ['Reject', 'Từ chối'],
+  ['Resume task', 'Tiếp tục tác vụ'],
+  ['Reload owner state', 'Tải lại trạng thái'],
+  ['Reopen experiment', /^Mở lại lượt sửa /u],
+  ['Inspection missing', 'Nội dung đối chiếu bị thiếu hoặc không khớp.'],
+  ['Rejected .* held', 'Đã từ chối. Tác vụ chờ chỉ dẫn.'],
+  ['Cleared by newer patch', 'Đã thay thế bằng bản vá mới'],
+  ['Failing check: Subtraction failed', 'Kiểm thử thất bại: Subtraction failed'],
+  ['Outcome unknown', 'Chưa rõ kết quả. Kiểm tra trạng thái hoặc liên hệ người vận hành.'],
+  ['Check status', 'Kiểm tra trạng thái'],
+]);
 try {
   for (const width of [390, 1280]) {
     const { ui, policy, counts, options, actions, questions } = await repairFixture();
@@ -13,11 +37,14 @@ try {
     try {
       page.setDefaultTimeout(6000);
       page.on('pageerror', e => console.error(e));
-      const button = name => page.getByRole('button', { name, exact: true });
-      const visible = pattern => page.getByText(pattern).first().waitFor();
       const prompt = page.locator('#conv-prompt-input'),
         submit = page.locator('#conv-submit-btn'),
         auto = page.locator('#auto-mode');
+      await page.goto(ui.url + '/conversation/repair');
+      const localized = repairUsesVietnamese(await prompt.getAttribute('aria-label'));
+      const label = pattern => (localized ? (repairLabels.get(pattern instanceof RegExp ? pattern.source : pattern) ?? pattern) : pattern);
+      const button = name => page.getByRole('button', { name: label(name), exact: true });
+      const visible = pattern => page.getByText(label(pattern)).filter({ visible: true }).first().waitFor();
       const authorize = async () => {
         if (!(await page.locator('#conv-token-input').isVisible())) await page.locator('#conv-operator summary').click();
         await page.fill('#conv-token-input', token);
@@ -42,7 +69,7 @@ try {
       await page.route(
         '**/api/activity/*',
         async route => {
-          selectedBeforeProgress = await page.getByText('Auto selected Fix bug for Calculator').isVisible();
+          selectedBeforeProgress = await page.getByText(label('Auto selected Fix bug for Calculator'), { exact: true }).isVisible();
           await route.continue();
         },
         { times: 1 },
@@ -220,9 +247,9 @@ try {
       assert.ok(lost);
       assert.ok(await submit.isDisabled());
       const inspect = async () => {
-        await page.getByText(/Inspect exact action/).press('Enter');
+        await page.getByText(label(/Inspect exact action/)).press('Enter');
         await visible('Page 2 of 2');
-        await page.getByRole('button', { name: 'Approve Action', disabled: false }).waitFor();
+        await page.getByRole('button', { name: label('Approve Action'), exact: true, disabled: false }).waitFor();
       };
       const approve = button('Approve Action');
       assert.ok(await approve.isDisabled());
@@ -261,7 +288,7 @@ try {
       await visible('Checks: Verification passed');
       assert.ok(disconnected);
       assert.deepEqual(actions, ['approve', 'resume', 'continue', 'approve', 'resume', 'continue']);
-      await page.getByRole('link', { name: /Reopen experiment/ }).press('Enter');
+      await page.getByRole('link', { name: label(/Reopen experiment/) }).press('Enter');
       await authorize();
       await visible('Final Outcome: completed');
       check(before, [1, 1, 1], 'lost response, stale inspection, two holds, reconnect and reopen');
