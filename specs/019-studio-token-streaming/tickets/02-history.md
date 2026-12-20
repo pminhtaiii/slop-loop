@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** in-progress
 
 - [ ] Replay two reads, one search, a failed check and a successful retry. Verify one collapsed group with correct counts, an exposed failure and a separate collapsed retry. Expansion reveals ordered sanitized details.
 - [ ] Interleave roles, messages, holds and active, cancelled or unknown calls. No group crosses a boundary. Duplicate replay leaves counts unchanged and truncated history is marked partial.

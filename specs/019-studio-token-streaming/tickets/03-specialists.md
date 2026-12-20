@@ -4,7 +4,7 @@
 
 **Blocked by:** 01
 
-**Status:** pending-dependencies
+**Status:** in-progress
 
 - [ ] For each specialist drive a controlled Gemini JSON-object turn with two eligible phrases. Pause after each delimiter. See successive distinct provisional text before completion, unchanged objective timing, then one settled row and one accessible announcement. Compare against 01 on the same unsupported input with zero preview frames.
 - [ ] Split UTF-8, escapes, credentials, markup, private reasoning, patch content and tool arguments across frames. Inspect wire, DOM, logs and replay for leaks. Test ambiguous keys, wrong purpose, unbound evidence, malformed actions and 480/481 units. Retract invalid drafts and preserve baseline action and fallback decisions.
