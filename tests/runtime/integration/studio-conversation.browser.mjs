@@ -16,6 +16,39 @@ import { createRuntimeReviewer, reviewerContextDigest } from '../../../src/found
 import { parseCoderProposalWithCommentary } from '../../../src/uc03/agent-proposal.ts';
 import { createFixtureBugTask, createFixtureProviderRequest, createFixtureTaskState, createFixtureProviderAdmissionContextV02 } from '../support/uc03/port-fixtures.ts';
 
+const navigationLabels = {
+  questions: ['Ask codebase', 'Hỏi về mã nguồn'],
+  triage: ['Triage issue', 'Phân tích vấn đề'],
+  repair: ['Fix bug', 'Sửa lỗi'],
+  approval: ['Inspect approval', 'Phê duyệt'],
+  recovery: ['Task recovery', 'Khôi phục tác vụ'],
+  review: ['Verified review', 'Đánh giá mã nguồn'],
+};
+const locale = process.env.STUDIO_BROWSER_LABELS ?? 'base';
+assert.ok(['base', 'vi-fixture', 'vi'].includes(locale), 'Select a known Studio label contract');
+const localized = locale !== 'base';
+const repairLocalized = process.env.STUDIO_BROWSER_REPAIR_LABELS === 'vi' || locale === 'vi';
+const tasksLocalized = process.env.STUDIO_BROWSER_TASK_LABELS === 'vi' || locale === 'vi';
+const taskLabels = new Map([
+  ['Inspect task', 'Tra cứu tác vụ'],
+  ['Inspect review', 'Xem đánh giá'],
+  ['Resume', 'Tiếp tục'],
+  ['Compact', 'Rút gọn ngữ cảnh'],
+  ['Pause', 'Tạm dừng'],
+  ['Complete the selection.', 'Nhập đủ thông tin tra cứu.'],
+  ['Request admitted', 'Đã tiếp nhận yêu cầu'],
+  ['Checking task state…', 'Đang tra cứu trạng thái…'],
+  ['Checking verified review…', 'Đang tra cứu đánh giá…'],
+  ['Changes requested', 'Cần chỉnh sửa'],
+  ['Review unavailable', 'Không thể xem đánh giá'],
+  ['Review accepted', 'Đánh giá đã chấp nhận'],
+  ['Review failed', 'Đánh giá thất bại'],
+  ['Request refused. Check the selection and operator access.', 'Yêu cầu bị từ chối. Kiểm tra thông tin và quyền vận hành.'],
+  ['Invalid activity. Inspect current state again.', 'Tiến trình không hợp lệ. Hãy tra cứu lại trạng thái hiện tại.'],
+  ['Connection interrupted. Inspect current state before trying again.', 'Kết nối bị gián đoạn. Hãy tra cứu trạng thái trước khi thử lại.'],
+]);
+const taskText = label => (tasksLocalized ? (taskLabels.get(label) ?? label) : label);
+
 function scripted(role, first, second, inspect = false, liveStreaming = false, groq = false) {
   const modelId = groq ? 'openai/gpt-oss-120b' : 'gemini-3.5-flash-lite';
   const review = role === 'reviewer';
@@ -346,7 +379,11 @@ try {
     page.setDefaultTimeout(6000);
     const errors = [];
     page.on('pageerror', e => errors.push(e.message));
-    const button = name => page.getByRole('button', { name, exact: true });
+    const button = name => {
+      const nav = Object.entries(navigationLabels).find(([, [original]]) => original === name);
+      if (!nav) return page.getByRole('button', { name: taskText(name), exact: true });
+      return page.locator(`#conv-wf-nav button[data-conv-wf="${nav[0]}"]`);
+    };
     const assertFits = async () => {
       assert.deepEqual(
         await page.evaluate(() => {
@@ -362,8 +399,23 @@ try {
       );
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     };
-    const visible = text => page.getByText(text, { exact: true }).filter({ visible: true }).first().waitFor();
+    const visible = text => page.getByText(taskText(text), { exact: true }).filter({ visible: true }).first().waitFor();
+    const reviewFinding = () =>
+      tasksLocalized
+        ? page.getByRole('row', { name: 'Cảnh báo · Dòng 12 evidence-12', exact: true })
+        : page.getByText('warning at line 12 (evidence-12)', { exact: true });
     try {
+      if (locale === 'vi-fixture') {
+        await page.addInitScript(labels => {
+          window.addEventListener('DOMContentLoaded', () => {
+            for (const [workflow, [original, localized]] of Object.entries(labels)) {
+              const button = document.querySelector(`#conv-wf-nav button[data-conv-wf="${workflow}"]`);
+              if (button?.textContent === original) button.textContent = localized;
+              if (button?.getAttribute('aria-label') === original) button.setAttribute('aria-label', localized);
+            }
+          });
+        }, navigationLabels);
+      }
       // Deliver actual server frames in fragments and replay the first observation.
       await page.addInitScript(() => {
         const request = window.fetch;
@@ -413,7 +465,12 @@ try {
       await visible('Controlled data');
       assert.equal(await page.getByLabel('Verified version').isVisible(), false);
       const navigation = page.getByRole('navigation', { name: 'Workflow navigation' });
-      assert.deepEqual(await navigation.getByRole('button').allTextContents(), ['Ask codebase', 'Triage issue', 'Fix bug', 'Inspect approval', 'Task recovery', 'Verified review']);
+      assert.deepEqual(await navigation.getByRole('button').allTextContents(), Object.values(navigationLabels).map(labels => labels[Number(localized)]));
+      for (const [workflow, labels] of Object.entries(navigationLabels)) {
+        const navButton = button(labels[0]);
+        const accessibleName = RegExp(`^(?:[☵◎⚒↺✓]\\s*)?${labels[Number(localized)]}$`, 'u');
+        assert.equal(await navButton.and(navigation.getByRole('button', { name: accessibleName })).count(), 1, await navButton.ariaSnapshot());
+      }
       assert.equal(await button('Ask codebase').getAttribute('aria-pressed'), 'true');
       const inspector = page.locator('#conv-inspector summary');
       await inspector.press('Enter');
@@ -454,11 +511,20 @@ try {
       const questionLayout = await shellLayout();
       async function startRepair() {
         await button('Fix bug').click();
-        await page.fill('#conv-repair-repo', 'calc');
-        await page.fill('#conv-repair-checkset', 'unit');
+        await page.fill('#conv-prompt-input', 'Fix division');
+        if (!(await page.locator('#conv-repair-observed').isVisible())) {
+          const next = page.locator('#conv-submit-btn').and(page.getByRole('button', { name: 'Tiếp tục', exact: true }));
+          await next.click();
+        }
+        for (const [id, value] of [['#conv-repair-repo', 'calc'], ['#conv-repair-checkset', 'unit']]) {
+          await page.locator(id).waitFor({ state: 'visible' });
+          const select = page.locator(`select${id}`);
+          if (await select.count()) await select.selectOption(value);
+          else await page.fill(id, value);
+          assert.equal(await page.locator(id).inputValue(), value);
+        }
         await page.fill('#conv-repair-observed', 'ZeroDivisionError');
         await page.fill('#conv-repair-expected', 'Reject zero');
-        await page.fill('#conv-prompt-input', 'Fix division');
         await page.click('#conv-submit-btn');
       }
       async function connect(url) {
@@ -492,7 +558,8 @@ try {
         await answer.turn.finish();
         await row.waitFor({ state: 'detached' });
         assert.equal(answer.produced, 0);
-        const controls = () => page.getByRole('button', { name: /Approve Action|Reject|Resume task/ }).evaluateAll(buttons => buttons.map(button => [button.textContent, button.disabled]));
+        const approvalNames = repairLocalized ? ['Chấp thuận', 'Từ chối', 'Tiếp tục tác vụ'] : ['Approve Action', 'Reject', 'Resume task'];
+        const controls = () => page.getByRole('button', { name: RegExp(`^(?:${approvalNames.join('|')})$`, 'u') }).evaluateAll(buttons => buttons.map(button => [button.textContent, button.disabled]));
         const before = await controls();
         answer.confirm.resolve();
         if (mode !== 'whole') {
@@ -740,7 +807,14 @@ try {
       assert.equal(paused, true);
       await button('＋ Đoạn chat mới').click();
       assert.equal(await page.getByLabel('Task ID').inputValue(), '');
+      const beforeRecent = recoveryCalls.length;
       await page.locator('#task-history').getByRole('button', { name: 'a', exact: true }).click();
+      if (tasksLocalized) {
+        assert.equal(await page.getByLabel('Task ID').inputValue(), 'a');
+        assert.equal(recoveryCalls.length, beforeRecent);
+        assert.equal(await page.locator('#actions button').count(), 0);
+        await button('Inspect task').press('Enter');
+      }
       await button('Resume').waitFor();
       assert.equal(mutations, 1);
       assert.equal(paused, true);
@@ -772,7 +846,10 @@ try {
       gate.resolve();
       await visible('Changes requested');
       await visible('Phát hiện và bằng chứng');
-      await visible('Evidence: evidence-12');
+      const evidence = tasksLocalized
+        ? page.getByRole('row', { name: 'Bằng chứng evidence-12', exact: true })
+        : page.getByText('Evidence: evidence-12', { exact: true });
+      await evidence.waitFor();
       assert.ok(
         await page
           .locator('#conv-thread summary')
@@ -783,11 +860,12 @@ try {
       await page.getByLabel('Verified version').fill('v2');
       await button('Inspect review').click();
       await visible('Review unavailable');
-      assert.equal(await page.getByText('Changes requested').count(), 0);
-      assert.equal(await page.getByText('Evidence: evidence-12').count(), 0);
+      assert.equal(await page.getByText(taskText('Changes requested'), { exact: true }).count(), 0);
+      assert.equal(await evidence.count(), 0);
+      if (tasksLocalized) await visible('Chọn đúng phiên bản hiện tại đã xác minh.');
       await page.getByLabel('Verified version').fill('v1');
       await button('Inspect review').click();
-      await visible('warning at line 12 (evidence-12)');
+      await reviewFinding().waitFor();
       assert.equal(await page.getByText('Late task').count(), 0);
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       for (const [taskId, summary] of [
@@ -802,7 +880,13 @@ try {
       await visible('Assessment recommendation');
       await button('Verified review').click();
       await page.locator('#task-history').getByRole('button', { name: 'a · v1' }).press('Enter');
-      await visible('warning at line 12 (evidence-12)');
+      if (tasksLocalized) {
+        assert.equal(await page.getByLabel('Task ID').inputValue(), 'a');
+        assert.equal(await page.getByLabel('Verified version').inputValue(), 'v1');
+        assert.equal(await reviewFinding().count(), 0);
+        await button('Inspect review').press('Enter');
+      }
+      await reviewFinding().waitFor();
       assert.equal(await page.locator('#conv-prompt-input').isVisible(), false);
       assert.deepEqual(recoveryCalls.at(-1), ['slow', 'inspect']);
       assert.equal(mutations, 1);
@@ -821,7 +905,7 @@ try {
       await button('Inspect review').click();
       await visible('Request refused. Check the selection and operator access.');
       await assertFits();
-      assert.equal(await page.getByText('Changes requested').count(), 0);
+      assert.equal(await page.getByText(taskText('Changes requested'), { exact: true }).count(), 0);
       assert.ok(!(await page.content()).includes(token));
       await page.getByLabel('Operator token').fill(token);
       await button('Apply token').click();

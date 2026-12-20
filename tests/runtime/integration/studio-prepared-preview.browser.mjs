@@ -74,10 +74,11 @@ try {
   await page.fill('#conv-token-input', token);
   await page.press('#conv-btn-token', 'Enter');
   await page.selectOption('#python-target', { label: 'Calculator' });
-  await page
-    .getByText(/Send uses Groq/)
-    .first()
-    .waitFor();
+  const repairLocalized = process.env.STUDIO_BROWSER_REPAIR_LABELS === 'vi' || process.env.STUDIO_BROWSER_LABELS === 'vi';
+  const intakeHelp = repairLocalized
+    ? 'Mô tả mục tiêu, kết quả thực tế và kết quả mong đợi. Groq có thể trích thông tin và bắt đầu lượt sửa ngay.'
+    : 'Describe the goal, actual result and expected result. Send uses Groq for extraction and may start a repair immediately.';
+  await page.getByText(intakeHelp, { exact: true }).waitFor();
   await page.fill('#conv-prompt-input', text);
   await page.press('#conv-submit-btn', 'Enter');
   await page.getByText('Experiment admitted', { exact: true }).waitFor();
