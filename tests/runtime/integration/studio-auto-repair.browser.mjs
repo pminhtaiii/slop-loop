@@ -65,20 +65,20 @@ try {
       for (const text of vetoes.slice(0, 3)) {
         before = counts();
         await send(text);
-        await visible(/Choose Fix bug/);
+        await visible(/Choose Fix bug|chọn Sửa lỗi/);
         assert.ok(await prompt.evaluate(el => el === document.activeElement));
         check(before, [1, 0, 0], text);
         await auto.press('Space');
       }
       policy.decision = unsupported;
       await send('Deploy the site');
-      await visible(/Choose a workflow manually/);
+      await visible(/Choose a workflow manually|chọn luồng thủ công/);
       policy.decision = clear;
       await page.selectOption('#python-target', { label: 'Other' });
       await auto.press('Space');
       await send(question);
       await visible(/calculator.py:3/);
-      await visible(/Auto selected Ask codebase for Other/);
+      await visible(/Auto selected Ask codebase for Other|Chế độ tự động đã chọn Hỏi về mã nguồn cho Other/);
       assert.equal(questions.length, 1);
       check(before, [3, 0, 0], 'veto, unsupported and cited question');
       for (const changeTarget of [false, true]) {
@@ -303,11 +303,11 @@ try {
       before = counts();
       options.lose = true;
       await send(positive);
-      await visible(/Outcome unknown/);
+      await visible(/Outcome unknown|Chưa rõ kết quả/);
       await page.reload();
       await authorize();
       await button('Check status').press('Enter');
-      await visible(/Outcome unknown/);
+      await visible(/Outcome unknown|Chưa rõ kết quả/);
       await page.selectOption('#python-target', { label: 'Calculator' });
       assert.equal(await page.isVisible('#conv-repair-observed'), false);
       await prompt.fill('Fix subtraction');

@@ -748,7 +748,7 @@ test('browser disables consent on every presentation/inspection/stream violation
   assert.equal(brokenUi.button('Approve Action').disabled, false);
   brokenUi.button('Approve Action').click();
   await settle(20);
-  assert.match(brokenUi.thread.textContent, /Malformed activity event/u);
+  assert.match(brokenUi.thread.textContent, /Malformed activity event|Sự kiện hoạt động không hợp lệ/u);
   assert.equal(brokenUi.button('Approve Action').disabled, true);
 });
 

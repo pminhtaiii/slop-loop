@@ -4,6 +4,32 @@ import { toolLabels } from './repair-tools.ts';
 export const CONVERSATION_STEPS = String.raw`
 ${CONVERSATION_COMMENTARY}
   var toolLabels = ${JSON.stringify(toolLabels)};
+  var toolLabelsVi = {
+    "read-file": "Đọc tệp",
+    "list-dir": "Liệt kê thư mục",
+    "search-code": "Tìm mã nguồn",
+    "run-command": "Chạy lệnh",
+    "run-check": "Chạy kiểm tra",
+    "inspect-diff": "Xem khác biệt",
+    "apply-patch": "Áp dụng bản vá"
+  };
+  function toolLabelVi(op) {
+    return Object.hasOwn(toolLabelsVi, op) ? toolLabelsVi[op] : "Thao tác công cụ";
+  }
+  function roleLabelVi(role) {
+    return String(role).toLowerCase() === "coder" ? "Kỹ sư mã nguồn" : "Hệ thống";
+  }
+  function ownerStatusLabelVi(status) {
+    var map = {
+      "waiting-approval": "Đang chờ phê duyệt",
+      "waiting-info": "Đang chờ bổ sung thông tin",
+      "completed": "Đã hoàn tất",
+      "failed": "Thất bại",
+      "running": "Đang xử lý",
+      "rejected": "Đã từ chối"
+    };
+    return typeof status === "string" && Object.hasOwn(map, status) ? map[status] : "Chưa xác định";
+  }
   function recordTool(rec, event) {
     var d = event.details;
     if (!d || !["runtime","coder"].includes(d.role) || !Object.hasOwn(toolLabels,d.operation) || !Number.isSafeInteger(d.invocation) || d.invocation < 1 ||
@@ -52,20 +78,20 @@ ${CONVERSATION_COMMENTARY}
     clearEl(items);
     calls.forEach(function(entry){
       var op=entry.call.operation;
-      var role=entry.call.role;
-      var status=entry.live?"running":entry.call.phase==="start"?"last seen running":entry.call.phase==="end"?"finished":entry.call.phase;
-      items.appendChild(h("li",null,role+" · "+toolLabels[op]+" · "+status));
+      var role=roleLabelVi(entry.call.role);
+      var status=entry.live?"đang chạy":entry.call.phase==="start"?"ghi nhận đang chạy lần cuối":entry.call.phase==="end"?"hoàn tất":entry.call.phase==="error"?"lỗi":entry.call.phase==="cancelled"?"đã hủy":"chưa rõ kết quả";
+      items.appendChild(h("li",null,role+" · "+toolLabelVi(op)+" · "+status));
     });
     group.appendChild(details);
     items.scrollTop=scroll;
     function tick(){
-      var label="Tool history";
+      var label="Lịch sử công cụ";
       if(current){
-        label=toolLabels[current.operation];
-        if(running.length>1)label+=" + "+(running.length-1)+" other active";
-        if(current.since!==null)label+=" · "+Math.max(0,Math.floor((Date.now()-current.since)/1000))+"s";
+        label=toolLabelVi(current.operation);
+        if(running.length>1)label+=" + "+(running.length-1)+" thao tác khác đang chạy";
+        if(current.since!==null)label+=" · "+Math.max(0,Math.floor((Date.now()-current.since)/1000))+" giây";
       }else if(timing)label=waitText(rec.observedAt,Date.now());
-      details.firstElementChild.textContent=label+" · "+calls.length+(calls.length===1?" call":" calls")+(partial?" · Partial history":"");
+      details.firstElementChild.textContent=label+" · "+calls.length+" lượt gọi"+(partial?" · Lịch sử chưa đầy đủ":"");
       if(timing)stepTimer=setTimeout(tick,1000);
     }
     tick();
@@ -73,8 +99,8 @@ ${CONVERSATION_COMMENTARY}
   }
 
   function waitText(since, now) {
-    if (since == null) return "Waiting for an update";
-    return "Waiting for an update · " + Math.max(0, Math.floor((now-since)/1000)) + "s since last update";
+    if (since == null) return "Đang chờ cập nhật";
+    return "Đang chờ cập nhật · " + Math.max(0, Math.floor((now-since)/1000)) + " giây kể từ cập nhật gần nhất";
   }
 
   var stepTimer;
@@ -86,27 +112,27 @@ ${CONVERSATION_COMMENTARY}
 
   function stepLabel(event) {
     var labels = {
-      experiment_started:"Experiment admitted",workspace_setup:"Setting up Docker workspace",workspace_ready:"Docker workspace ready",workspace_failed:"Docker workspace setup",resumed:"Repair resumed",
-      admitted:"Request accepted", investigating:"Investigation started", investigate:"Investigation",
-      failing_check:"Baseline check", proposed_plan:"Plan proposed", approval_pending:"Approval requested",
-      approval_recorded:"Approval recorded", clarification_pending:"Clarification requested",
-      answers_recorded:"Answers recorded", direction_recorded:"Direction recorded", rejected:"Rejected",
-      patch_applied:"Patch", diff_available:"Diff available", verify:"Verification", review:"Review",
-      replan:"Plan revision", deliver:"Delivery", ended:"Stopped", running:"Last reported running",
-      status_unknown:"Status uncertain"
+      experiment_started:"Đã tiếp nhận thử nghiệm",workspace_setup:"Đang chuẩn bị môi trường Docker",workspace_ready:"Môi trường Docker đã sẵn sàng",workspace_failed:"Chuẩn bị môi trường Docker",resumed:"Đã tiếp tục sửa lỗi",
+      admitted:"Đã tiếp nhận yêu cầu", investigating:"Đã bắt đầu điều tra", investigate:"Điều tra mã nguồn",
+      failing_check:"Kiểm tra ban đầu", proposed_plan:"Đã đề xuất kế hoạch", approval_pending:"Đang chờ phê duyệt",
+      approval_recorded:"Đã ghi nhận phê duyệt", clarification_pending:"Cần bổ sung thông tin",
+      answers_recorded:"Đã ghi nhận câu trả lời", direction_recorded:"Đã ghi nhận chỉ đạo", rejected:"Đã từ chối",
+      patch_applied:"Áp dụng bản vá", diff_available:"Đã có khác biệt mã nguồn", verify:"Kiểm tra xác minh", review:"Đánh giá mã nguồn",
+      replan:"Điều chỉnh kế hoạch", deliver:"Bàn giao kết quả", ended:"Đã dừng", running:"Ghi nhận đang chạy lần cuối",
+      status_unknown:"Chưa rõ trạng thái"
     };
     var check=/^(baseline|verification)_([1-9][0-9]{0,2})_(preparing|validating|pass|fail|timeout|error|not-run)$/.exec(event.stage);
-    if(check)return (check[1]==="baseline"?"Baseline":"Verification")+" check "+check[2]+" · "+({preparing:"preparing",validating:"awaiting validation",pass:"passed",fail:"failed",timeout:"timed out",error:"error","not-run":"not run"})[check[3]];
-    var name = Object.hasOwn(labels,event.stage) ? labels[event.stage] : "Repair update";
-    if (event.kind === "failed" || event.details?.outcome === "failure") return name+" · failed";
-    if (event.details?.outcome === "success") return name+" · succeeded";
+    if(check)return (check[1]==="baseline"?"Kiểm tra ban đầu":"Kiểm tra xác minh")+" "+check[2]+" · "+({preparing:"đang chuẩn bị",validating:"chờ xác nhận",pass:"đạt",fail:"không đạt",timeout:"quá thời gian",error:"lỗi","not-run":"chưa chạy"})[check[3]];
+    var name = Object.hasOwn(labels,event.stage) ? labels[event.stage] : "Cập nhật sửa lỗi";
+    if (event.kind === "failed" || event.details?.outcome === "failure") return name+" · thất bại";
+    if (event.details?.outcome === "success") return name+" · thành công";
     return name;
   }
 
   var activityKinds = {
-    "read-file":["read","reads"], "search-code":["search","searches"], "run-check":["check","checks"],
-    "list-dir":["directory listing","directory listings"], "run-command":["command","commands"],
-    "inspect-diff":["diff inspection","diff inspections"], "apply-patch":["patch","patches"]
+    "read-file":["lượt đọc tệp","lượt đọc tệp"], "search-code":["lượt tìm mã nguồn","lượt tìm mã nguồn"], "run-check":["lượt kiểm tra","lượt kiểm tra"],
+    "list-dir":["lượt liệt kê thư mục","lượt liệt kê thư mục"], "run-command":["lượt chạy lệnh","lượt chạy lệnh"],
+    "inspect-diff":["lượt xem khác biệt","lượt xem khác biệt"], "apply-patch":["lượt áp dụng bản vá","lượt áp dụng bản vá"]
   };
 
   function renderSuccess(group, rec, index, batch, role, operation) {
@@ -121,7 +147,7 @@ ${CONVERSATION_COMMENTARY}
       clearEl(batch.list);
       group.appendChild(row);
     }
-    batch.list.appendChild(h("li",null,toolLabels[operation]));
+    batch.list.appendChild(h("li",null,toolLabelVi(operation)));
     batch.counts.set(operation,(batch.counts.get(operation) || 0)+1);
     batch.summary.textContent = role+" · "+Array.from(batch.counts,function(entry){
       return entry[1]+" "+activityKinds[entry[0]][entry[1]===1 ? 0 : 1];
@@ -133,20 +159,20 @@ ${CONVERSATION_COMMENTARY}
     var latest = rec.events.at(-1);
     var active = state.repair.pendingActivityId === id;
     var group = h("section","repair-steps");
-    group.setAttribute("aria-label","Repair history");
+    group.setAttribute("aria-label","Lịch sử sửa lỗi");
     var timing = active && !rec.terminal && !rec.interrupted && !rec.reconnecting && !state.streamBroken;
     var hasTools = renderTools(group,rec,id,timing);
     var truncated = rec.events.some(function(event){return event.stage === "tool_partial";});
-    if (rec.partial || rec.unavailable) group.appendChild(h("p","muted","Partial history"));
+    if (rec.partial || rec.unavailable) group.appendChild(h("p","muted","Lịch sử chưa đầy đủ"));
     if (active) {
       var interrupted = rec.interrupted || latest?.stage === "status_unknown";
       var uncertain = state.streamBroken || rec.reconnecting || (interrupted && (!state.repair.experiment || state.repair.experiment.status === "running"));
       var label = h("div","repair-wait");
       if (uncertain) {
-        label.textContent = "Status uncertain · " + (rec.reconnecting && !state.streamBroken ? "Reconnecting…" :
-          state.repair.experimentId ? "Reload owner state" : "Check the original request before continuing");
+        label.textContent = "Trạng thái chưa xác định · " + (rec.reconnecting && !state.streamBroken ? "Đang kết nối lại…" :
+          state.repair.experimentId ? "Tải lại trạng thái từ hệ thống" : "Kiểm tra yêu cầu ban đầu trước khi tiếp tục");
       } else if (interrupted) {
-        label.textContent = "Owner status · " + state.repair.experiment.status;
+        label.textContent = "Trạng thái từ hệ thống · " + ownerStatusLabelVi(state.repair.experiment.status);
       } else if (latest && !rec.terminal && !hasTools) {
         function tick() {
           label.textContent = waitText(rec.observedAt,Date.now());
@@ -154,7 +180,7 @@ ${CONVERSATION_COMMENTARY}
         }
         tick();
       } else if (latest && rec.terminal) {
-        label.textContent = (latest.stage === "running" ? "Refresh required" : latest.kind === "waiting" ? "Paused" : "Activity ended") + " · " + latest.summary;
+        label.textContent = (latest.stage === "running" ? "Cần làm mới" : latest.kind === "waiting" ? "Đang tạm dừng" : "Hoạt động đã kết thúc") + " · " + latest.summary;
       }
       if (label.textContent) group.appendChild(label);
     }
@@ -165,26 +191,26 @@ ${CONVERSATION_COMMENTARY}
       if (event.stage === "resumed") segment = event.sequence;
       if (event.stage === "tool_partial") {
         batch = null;
-        group.appendChild(h("p","muted","Partial history"));
+        group.appendChild(h("p","muted","Lịch sử chưa đầy đủ"));
         return;
       }
       if (event.stage==="tool") {
         var d = event.details;
         if (d.experimentId !== state.repair.experimentId) return;
-        var role = d.role === "coder" ? "Coder" : "Runtime";
+        var role = roleLabelVi(d.role);
         if (d.phase === "start") {
           // Only an immediately paired completion can extend the preceding group.
           var next = rec.events[i+1];
           if (next?.stage !== "tool" || next.details.invocation !== d.invocation) batch = null;
           if (rec.tools.get(segment+":"+d.invocation)?.phase !== "start") return;
           var running = timing && !truncated && segment === (rec.resumeSequence || 0);
-          group.appendChild(h("p",null,role+" · "+toolLabels[d.operation]+(running ? " · running" : " · outcome unknown")));
+          group.appendChild(h("p",null,role+" · "+toolLabelVi(d.operation)+(running ? " · đang chạy" : " · chưa rõ kết quả")));
         } else if (d.phase === "end") {
           batch = renderSuccess(group,rec,i,batch,role,d.operation);
         } else {
           batch = null;
-          var status = d.phase === "error" ? "failed" : d.phase === "cancelled" ? "cancelled" : "outcome unknown";
-          group.appendChild(h("p","bad-text",role+" · "+toolLabels[d.operation]+" · "+status));
+          var status = d.phase === "error" ? "lỗi" : d.phase === "cancelled" ? "đã hủy" : "chưa rõ kết quả";
+          group.appendChild(h("p","bad-text",role+" · "+toolLabelVi(d.operation)+" · "+status));
         }
         return;
       }

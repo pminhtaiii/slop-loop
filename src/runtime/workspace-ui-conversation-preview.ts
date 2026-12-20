@@ -47,7 +47,7 @@ export const CONVERSATION_PREVIEW = String.raw`
       card.dataset.role=role;
       card.dataset.provisional="true";
       card.setAttribute("aria-live","off");
-      card.appendChild(h("strong",null,ALLOWED_SPEAKER_ROLES[role]+" - Draft"));
+      card.appendChild(h("strong",null,ALLOWED_SPEAKER_ROLES[role]+" · Bản nháp"));
       card.appendChild(h("p","conv-commentary-text"));
       draft=rec.draft={eventId,card,role,turn};
     }

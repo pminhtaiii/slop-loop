@@ -7,9 +7,38 @@ import { RAG_CHAT } from './studio-rag-chat.ts';
 export const CONVERSATION_QUESTIONS_SCRIPT = String.raw`
   ${RAG_CHAT}
   sliceHandlers.questions = (function () {
+    var EXAMPLE_QUESTIONS = [
+      "Luồng xử lý chính của dự án bắt đầu từ đâu?",
+      "Các bài kiểm tra nằm ở thư mục nào và chạy như thế nào?",
+      "Những tệp nào quản lý cấu hình và quyền truy cập?",
+    ];
+
+    function questionOutcome(result) {
+      if (!result || typeof result !== "object") return { label: "Chưa xác định", status: "Outcome unknown", blocked: true };
+      if (result.expired) return { label: "Phiên đã hết hạn", status: "Session Expired", blocked: true };
+      if (result.kind === "insufficient-evidence") return { label: "Thiếu bằng chứng", status: "Insufficient Evidence", blocked: false, noSource: true };
+      if (result.kind === "budget-exhausted") return { label: "Hết hạn mức", status: "Budget Exhausted", blocked: true };
+      if (result.kind === "blocked") return { label: "Bị chặn", status: "Blocked", blocked: true };
+      if (result.kind === "failed") return { label: "Thất bại", status: "Failed", blocked: true };
+      if (result.kind === "awaiting-clarification" || result.clarification) return { label: "Cần làm rõ", status: "Clarification Needed", blocked: false };
+      if (result.kind === "answered") return { label: "Đã trả lời", status: "Answered", blocked: false };
+      return { label: "Chưa xác định", status: "Outcome unknown", blocked: true };
+    }
+
     function renderTurnResult(card, result, ctx, turn) {
-      if(ctx.state.questions.autoTarget && (result.kind==="insufficient-evidence" || (result.status==="completed"&&!result.citations?.length&&!result.clarification))){
-        card.appendChild(ctx.h("p",null,"Insufficient evidence to answer this question."));
+      var outcome = questionOutcome(result);
+      var noEvidence = outcome.noSource || (ctx.state.questions.autoTarget && result.status === "completed" && !result.citations?.length && !result.clarification);
+      if (outcome.blocked && !result.expired && ["budget-exhausted", "blocked", "failed"].includes(result.kind)) {
+        var blockMsg = result.kind === "budget-exhausted"
+          ? "Yêu cầu đã dừng do hết hạn mức xử lý. Hãy tạo câu hỏi mới hoặc thu hẹp phạm vi."
+          : result.kind === "blocked"
+            ? "Yêu cầu bị chặn bởi chính sách hoặc trạng thái phiên hiện tại. Không có thay đổi nào được thực hiện."
+            : "Không thể hoàn tất câu hỏi này. Hãy làm mới trạng thái phiên hoặc tạo câu hỏi mới.";
+        card.appendChild(ctx.h("p", "bad-text", blockMsg));
+        if (result.explanation || result.message) card.appendChild(ctx.h("p", "muted", result.explanation || result.message));
+      } else if (noEvidence) {
+        card.appendChild(ctx.h("p", null, "Chưa đủ bằng chứng trong mã nguồn để trả lời câu hỏi này."));
+        if (result.explanation || result.message) card.appendChild(ctx.h("p", "muted", result.explanation || result.message));
       } else if (Array.isArray(result.claims) && result.claims.length) {
         result.claims.forEach(function(cl){renderRagClaim(card,cl,result);});
       } else if (result.answer || result.explanation || result.message) {
@@ -18,14 +47,14 @@ export const CONVERSATION_QUESTIONS_SCRIPT = String.raw`
 
       if (result.clarification && result.clarification.question) {
         var clarBox = ctx.h("div", "conv-kv-cell");
-        clarBox.appendChild(ctx.h("div", "conv-kv-label", "Clarification Needed"));
+        clarBox.appendChild(ctx.h("div", "conv-kv-label", "Cần làm rõ"));
         clarBox.appendChild(ctx.h("p", null, result.clarification.question));
         if (result.clarification.explanation) clarBox.appendChild(ctx.h("div", "muted", result.clarification.explanation));
         card.appendChild(clarBox);
       }
 
       if (Array.isArray(result.limitations) && result.limitations.length) {
-        card.appendChild(ctx.h("div", "conv-label", "Limitations"));
+        card.appendChild(ctx.h("div", "conv-label", "Giới hạn"));
         var ul = document.createElement("ul");
         result.limitations.forEach(function (lim) {
           ul.appendChild(ctx.h("li", null, String(lim)));
@@ -33,7 +62,7 @@ export const CONVERSATION_QUESTIONS_SCRIPT = String.raw`
         card.appendChild(ul);
       }
 
-      ragActions(card,result,turn);
+      ragActions(card, noEvidence && !result.citations?.length ? { ...result, citations: [] } : result, turn);
     }
 
     function syncComposer(ctx) {
@@ -64,7 +93,7 @@ export const CONVERSATION_QUESTIONS_SCRIPT = String.raw`
       try {
         var snap = await ctx.apiCall("questionSessionRefresh", { sessionId: q.sessionId });
         if (!current()) return;
-        if (!snap || typeof snap !== "object" || !snap.status) throw new Error("Invalid question state.");
+        if (!snap || typeof snap !== "object" || !snap.status) throw new Error("Trạng thái hỏi đáp không hợp lệ.");
         if (["accepted","queued","running","accounting-pending"].includes(snap.status)) {
           ctx.state.pendingSubmit = false;
           ctx.state.streamBroken = true;
@@ -73,13 +102,13 @@ export const CONVERSATION_QUESTIONS_SCRIPT = String.raw`
         }
         if (snap.status === "refused") {
           startFreshDraft(ctx);
-          ctx.state.error = "Question refused. Choose a project and try again.";
+          ctx.state.error = "Câu hỏi bị từ chối. Vui lòng chọn dự án phù hợp rồi thử lại.";
           return ctx.renderAll();
         }
         var pending = q.unconfirmed;
         if (pending && !snap.expired) {
           if (!snap.activityId || snap.submissionId !== pending.submissionId || q.turns.some(function(t){return t.activityId===snap.activityId;})) {
-            throw new Error("Submission not confirmed. Refresh session state.");
+            throw new Error("Chưa xác nhận được lượt gửi. Hãy làm mới trạng thái phiên.");
           }
           q.turns.push({question:pending.text,activityId:snap.activityId});
         }
@@ -95,25 +124,26 @@ export const CONVERSATION_QUESTIONS_SCRIPT = String.raw`
         var lastTurn = q.turns.length ? q.turns[q.turns.length - 1] : null;
         var same = lastTurn && (!snap.activityId || snap.activityId === lastTurn.activityId);
         var completed = snap.status === "completed" || Boolean(snap.clarification);
+        var outcome = questionOutcome(snap);
         if (same && !lastTurn.result) {
           if (completed || q.expired) {
             lastTurn.result = snap;q.scroll=true;
-            lastTurn.failed = false;
+            lastTurn.failed = Boolean(outcome.blocked);
             lastTurn.error = null;
           } else {
             lastTurn.failed = true;
-            lastTurn.error = snap.status === "interrupted" ? "Question interrupted before an answer was saved." : lastTurn.error || "Question unfinished.";
+            lastTurn.error = snap.status === "interrupted" ? "Câu hỏi bị gián đoạn trước khi lưu câu trả lời." : lastTurn.error || "Câu hỏi chưa hoàn tất.";
           }
         }
         ctx.state.streamBroken = false;
         ctx.state.error = null;
         ctx.state.pendingSubmit = false;
-        ctx.setStatus(q.expired ? "Session Expired" : snap.status === "interrupted" ? "Interrupted" : !same || !completed ? "Failed" : snap.clarification ? "Clarification Needed" : "Answered");
+        ctx.setStatus(q.expired ? "Session Expired" : snap.status === "interrupted" ? "Interrupted" : !same || !completed ? "Failed" : outcome.status);
       } catch (err) {
         if (!current()) return;
         ctx.state.pendingSubmit = false;
         ctx.state.streamBroken = true;
-        ctx.state.error = (err && err.message) || "Refresh failed.";
+        ctx.state.error = (err && err.safeMessage) || (err && err.message) || "Không thể làm mới trạng thái phiên. Vui lòng thử lại.";
       }
       ctx.renderAll();
     }
@@ -152,12 +182,28 @@ export const CONVERSATION_QUESTIONS_SCRIPT = String.raw`
         var q = ctx.state.questions;
         syncComposer(ctx);
 
-        if(q.autoTarget)thread.appendChild(ctx.h("p",null,"Auto selected Ask codebase for "+q.autoTarget));
+        if(q.autoTarget)thread.appendChild(ctx.h("p",null,"Chế độ tự động đã chọn Hỏi về mã nguồn cho "+q.autoTarget));
         if (!q.turns.length) {
           var intro = ctx.h("div", "conv-card");
           intro.classList.add("rag-welcome");
           intro.appendChild(ctx.h("strong", null, "Bạn muốn tìm hiểu gì về mã nguồn?"));
-          intro.appendChild(ctx.h("p", "muted", "Đặt câu hỏi, kiểm tra từng trích dẫn và hỏi tiếp trong cùng cuộc trò chuyện."));
+          var projectName = q.project || ctx.state.target?.name || ctx.byId("rag-project")?.textContent || "";
+          if (projectName) intro.appendChild(ctx.h("p", "muted", "Dự án: " + projectName + " · Chỉ đọc — không chỉnh sửa mã nguồn"));
+          else intro.appendChild(ctx.h("p", "muted", "Chỉ đọc — đặt câu hỏi, kiểm tra từng trích dẫn và hỏi tiếp trong cùng cuộc trò chuyện."));
+          var examples = ctx.h("div", "conv-actions");
+          EXAMPLE_QUESTIONS.forEach(function (exampleText) {
+            var exBtn = ctx.h("button", "rag-example", exampleText);
+            exBtn.type = "button";
+            exBtn.addEventListener("click", function () {
+              var promptEl = ctx.byId("conv-prompt-input");
+              if (!promptEl || promptEl.disabled) return;
+              promptEl.value = exampleText;
+              q.draft = exampleText;
+              promptEl.focus();
+            });
+            examples.appendChild(exBtn);
+          });
+          intro.appendChild(examples);
           thread.appendChild(intro);
         }
 
@@ -166,9 +212,9 @@ export const CONVERSATION_QUESTIONS_SCRIPT = String.raw`
           var card = ctx.h("div", "conv-card");
           var head = ctx.h("div", "conv-kv");
           var statusText = turn.result
-            ? (turn.result.expired ? "Session expired" : (turn.result.kind || turn.result.status || "Answered"))
-            : (turn.error ? "Failed" : "Searching…");
-          head.appendChild(ctx.h("strong", null, "Ask codebase"));
+            ? questionOutcome(turn.result).label
+            : (turn.error ? "Thất bại" : "Đang tìm kiếm…");
+          head.appendChild(ctx.h("strong", null, "Hỏi về mã nguồn"));
           head.appendChild(ctx.h("span", "conv-badge", statusText));
           card.appendChild(head);
           if(turn.result){card.classList.add("rag-answer"); head.className="rag-name";head.firstChild.textContent="slop-loop";}
@@ -187,18 +233,18 @@ export const CONVERSATION_QUESTIONS_SCRIPT = String.raw`
         if (ctx.state.streamBroken && !q.admitting) {
           var recCard = ctx.h("div", "conv-card error");
           recCard.setAttribute("role", "status");
-          recCard.appendChild(ctx.h("strong", null, "Actions paused"));
-          recCard.appendChild(ctx.h("p", "muted", "Pending actions are disabled until authorized session state is refreshed."));
+          recCard.appendChild(ctx.h("strong", null, "Tạm dừng thao tác"));
+          recCard.appendChild(ctx.h("p", "muted", "Các thao tác gửi tiếp đang tạm khóa cho tới khi làm mới trạng thái phiên hợp lệ. Hệ thống không tự gửi lại."));
           var recActions = ctx.h("div", "conv-actions");
           if (q.sessionId) {
-            var refBtn = ctx.h("button", "primary", "Refresh session state");
+            var refBtn = ctx.h("button", "primary", "Làm mới trạng thái phiên");
             refBtn.type = "button";
             refBtn.addEventListener("click", function () {
               void refreshSession(ctx);
             });
             recActions.appendChild(refBtn);
           }
-          var resetBtn = ctx.h("button", null, "Start fresh question");
+          var resetBtn = ctx.h("button", null, "Tạo câu hỏi mới");
           resetBtn.type = "button";
           resetBtn.addEventListener("click", function () {
             startFreshDraft(ctx);
@@ -211,10 +257,10 @@ export const CONVERSATION_QUESTIONS_SCRIPT = String.raw`
         if (q.expired) {
           var expCard = ctx.h("div", "conv-card error");
           expCard.setAttribute("role", "status");
-          expCard.appendChild(ctx.h("strong", null, "Session expired"));
-          expCard.appendChild(ctx.h("p", null, "This question session expired. Start a fresh question to continue without auto-submitting."));
+          expCard.appendChild(ctx.h("strong", null, "Phiên đã hết hạn"));
+          expCard.appendChild(ctx.h("p", null, "Phiên hỏi đáp này đã hết hạn. Hãy chọn Tạo câu hỏi mới để giữ lại nội dung nháp và tiếp tục mà không tự động gửi."));
           var expActions = ctx.h("div", "conv-actions");
-          var freshBtn = ctx.h("button", "primary", "Start fresh question");
+          var freshBtn = ctx.h("button", "primary", "Tạo câu hỏi mới");
           freshBtn.type = "button";
           freshBtn.addEventListener("click", function () {
             startFreshDraft(ctx);
@@ -271,7 +317,7 @@ export const CONVERSATION_QUESTIONS_SCRIPT = String.raw`
 
           q.admitting = false;
           var activityId = startRes && startRes.activityId;
-          if (!activityId) throw new Error("Missing activityId from server.");
+          if (!activityId) throw new Error("Máy chủ không trả về mã hoạt động hợp lệ.");
           if (startRes.sessionId) q.sessionId = startRes.sessionId;
           if (startRes.taskId && startRes.taskId !== "pending") q.taskId = startRes.taskId;
           q.pendingActivityId = activityId;
@@ -296,7 +342,7 @@ export const CONVERSATION_QUESTIONS_SCRIPT = String.raw`
                 if (ev.kind === "failed") {
                   if (ev.outcomeCode === "SESSION_EXPIRED") q.expired = true;
                   turn.failed = true;
-                  turn.error = ev.summary || "Question failed.";
+                  turn.error = ev.summary || "Câu hỏi thất bại.";
                 }
               },
               onTerminal: async function () {
@@ -323,13 +369,13 @@ export const CONVERSATION_QUESTIONS_SCRIPT = String.raw`
           if (ctx.state.workflow !== "questions") {
             q.blocked = !err.status || err.status >= 500;
             if (!q.blocked && !q.draft) q.draft = text;
-            q.error = q.blocked ? "Outcome unknown. Inspect session state." : err.message;
+            q.error = q.blocked ? "Chưa rõ kết quả gửi yêu cầu. Vui lòng kiểm tra trạng thái phiên trước khi thao tác tiếp." : (err.safeMessage || err.message);
             return;
           }
           ctx.state.pendingSubmit = false;
           q.pendingActivityId = null;
           ctx.state.streamBroken = !err.status || err.status >= 500;
-          ctx.state.error = ctx.state.streamBroken ? "Outcome unknown. Inspect session state." : err.message;
+          ctx.state.error = ctx.state.streamBroken ? "Chưa rõ kết quả gửi yêu cầu. Vui lòng kiểm tra trạng thái phiên trước khi thao tác tiếp." : (err.safeMessage || err.message);
           if (!q.unconfirmed && promptInput && !promptInput.value) promptInput.value = text;
           ctx.setStatus("Error");
           ctx.renderAll();
