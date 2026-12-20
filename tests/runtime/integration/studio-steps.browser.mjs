@@ -47,6 +47,13 @@ try {
       await page.evaluate(() => window.sendStep(1, 'admitted', '<img src=x>', 'started'));
       const rows = page.locator('.repair-step summary');
       const status = page.locator('.repair-wait');
+      const activity = page.locator('.repair-toggle');
+      await activity.waitFor();
+      assert.equal(await activity.getAttribute('aria-expanded'), 'false');
+      assert.equal(await rows.first().isVisible(), false);
+      assert.equal(await activity.innerText(), 'Preparing the workspace');
+      await activity.press('Enter');
+      assert.equal(await activity.innerText(), 'Hide activity');
       await rows.first().waitFor();
       assert.match(await rows.first().innerText(), /Request accepted/);
       await rows.first().press('Enter');
@@ -118,7 +125,8 @@ try {
         window.sendStep(3, 'workspace_ready', 'Ready');
         window.sendStep(4, 'baseline_1_preparing', 'Preparing');
       });
-      await rows.nth(3).waitFor();
+      await rows.nth(3).waitFor({ state: 'attached' });
+      assert.equal(await activity.innerText(), 'Waiting for an update');
       assert.match(await page.locator('body').innerText(), /Repair Pipeline \(running\)/);
       await page.clock.fastForward(2200);
       await page.evaluate(() => {
@@ -126,6 +134,9 @@ try {
         window.sendStep(5, 'baseline_1_fail', 'Failed', 'progress', 'failure');
         window.sendStep(6, 'verification_1_pass', 'Passed');
       });
+      await rows.nth(4).waitFor();
+      assert.equal(await rows.first().isVisible(), false);
+      await activity.press('Space');
       await rows.nth(5).waitFor();
       assert.equal(await rows.count(), 6);
       assert.match((await rows.allTextContents()).join(' '), /Repair resumed.*Docker workspace.*ready.*Baseline check 1.*preparing.*Baseline check 1.*failed.*Verification check 1.*passed/);

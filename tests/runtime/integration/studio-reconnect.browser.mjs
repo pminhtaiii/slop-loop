@@ -61,7 +61,7 @@ try {
       });
       await page.getByText('Changing hands', { exact: true }).waitFor();
       assert.deepEqual(await page.locator('.conv-commentary-text').allTextContents(), ['Rejected', 'Correction requested', 'Changing hands']);
-      const row = page.locator('.tool-history summary');
+      const row = page.locator('.repair-toggle');
       assert.match(await row.innerText(), /Waiting.*1 call/);
       assert.doesNotMatch(await row.innerText(), /\d+s\b/);
       await page.evaluate(() => {
@@ -141,7 +141,7 @@ async function controlledCheck(width, disconnect) {
     assert.ok(Number.isSafeInteger(check.observedAt));
     assert.equal((await fetch(stream, { headers: { ...headers, 'x-studio-caller': 'foreign', 'Last-Event-ID': '1' } })).status, 403);
     await reopen('exp1');
-    const row = page.locator('.tool-history summary');
+    const row = page.locator('.repair-toggle');
     await row.waitFor();
     assert.match(await row.innerText(), /Running check · (4[89]|5\d)s · 1 call/);
     if (disconnect) {

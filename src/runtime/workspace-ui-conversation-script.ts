@@ -288,7 +288,7 @@ ${TASK_CONVERSATION_SCRIPT}
     }
     renderTargets();
     renderAuto(thread);
-    if (focused?.isConnected && focused.closest?.('.repair-step')) focused.focus({preventScroll:true});
+    if (focused?.isConnected && focused.closest?.('.repair-step, .repair-toggle')) focused.focus({preventScroll:true});
     if (focusId) {
       for (var item of thread.querySelectorAll("details.conv-activity")) {
         if (item.getAttribute("data-activity") === focusId) item.querySelector("summary").focus({preventScroll:true});

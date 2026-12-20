@@ -485,7 +485,7 @@ try {
           end: Promise.withResolvers(),
         };
         await startRepair();
-        await page.locator('.conv-confirmed[data-transition="assignment_start"]').waitFor();
+        await page.locator('.conv-confirmed[data-transition="assignment_start"]').waitFor({ state: 'attached' });
         const row = page.locator('[data-provisional]');
         await answer.turn.send('{"commentary":{"purpose":"intention","text":"I will inspect the failure.');
         await row.getByText(answer.turn.first).waitFor();
@@ -542,6 +542,7 @@ try {
       }
       await startRepair();
       const objective = page.locator('.conv-confirmed[data-transition="assignment_start"]');
+      await page.locator('.repair-toggle').press('Enter');
       await objective.waitFor();
       assert.match(await objective.innerText(), /Investigate the reported bug/);
       const clock = page.locator('.repair-wait');

@@ -63,6 +63,8 @@ try {
       const row = page.locator('.tool-history summary'),
         list = page.locator('.tool-history ol');
       const advance = ms => page.clock.fastForward(ms);
+      const activity = page.locator('.repair-toggle').last();
+      await activity.press('Enter');
       await row.waitFor();
       assert.match(await row.innerText(), /Running command.*21 calls/);
       assert.equal(await list.isVisible(), false);
@@ -120,6 +122,7 @@ try {
       assert.match(await row.innerText(), /· Partial history/);
       assert.doesNotMatch(await row.innerText(), /Reading file/);
       await page.evaluate(() => window.emit('deliver', {}, 'completed'));
+      if (!(await row.isVisible())) await activity.press('Enter');
       await row.click();
       assert.equal(await list.locator('li').count(), 24);
       assert.ok(await list.isVisible());

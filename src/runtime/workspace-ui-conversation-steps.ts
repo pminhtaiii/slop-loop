@@ -19,7 +19,7 @@ ${CONVERSATION_COMMENTARY}
     return true;
   }
 
-  function renderTools(group,rec,id,timing) {
+  function renderTools(group,rec,id,timing,toggle) {
     var repair = state.repair;
     if (repair.activityIds?.at(-1)!==id) return false;
     var calls=[],partial=false;
@@ -66,6 +66,7 @@ ${CONVERSATION_COMMENTARY}
         if(current.since!==null)label+=" · "+Math.max(0,Math.floor((Date.now()-current.since)/1000))+"s";
       }else if(timing)label=waitText(rec.observedAt,Date.now());
       details.firstElementChild.textContent=label+" · "+calls.length+(calls.length===1?" call":" calls")+(partial?" · Partial history":"");
+      if(timing)setActivityTitle(toggle,details.firstElementChild.textContent);
       if(timing)stepTimer=setTimeout(tick,1000);
     }
     tick();
@@ -129,13 +130,42 @@ ${CONVERSATION_COMMENTARY}
     return batch;
   }
 
+  function setActivityTitle(button,title) {
+    button.title = title;
+    button.textContent = button.getAttribute?.("aria-expanded")==="true" ? "Hide activity" : title;
+  }
+
+  function progressTitle(stage) {
+    if (/^(workspace_|experiment_started|admitted)/.test(stage)) return "Preparing the workspace";
+    if (/^(baseline_|failing_check)/.test(stage)) return "Checking the reported bug";
+    if (/^(verification_|verify)/.test(stage)) return "Checking the fix";
+    if (stage === "review") return "Reviewing changes";
+    if (stage === "replan") return "Revising the plan";
+    if (stage === "investigate" || stage === "investigating") return "Investigating the bug";
+    return "Working";
+  }
+
   function renderRepairSteps(container, rec, id) {
     var latest = rec.events.at(-1);
     var active = state.repair.pendingActivityId === id;
     var group = h("section","repair-steps");
     group.setAttribute("aria-label","Repair history");
     var timing = active && !rec.terminal && !rec.interrupted && !rec.reconnecting && !state.streamBroken;
-    var hasTools = renderTools(group,rec,id,timing);
+    // Keep the original event order and keyboard focus when the stream redraws.
+    if (!rec.toggle) {
+      var button = h("button","repair-toggle");
+      button.type = "button";
+      button.setAttribute("aria-expanded","false");
+      button.onclick = function() {
+        button.setAttribute("aria-expanded",button.getAttribute("aria-expanded")==="true"?"false":"true");
+        setActivityTitle(button,button.title);
+      };
+      rec.toggle = button;
+    }
+    var toggle = rec.toggle;
+    setActivityTitle(toggle,"Activity details");
+    group.appendChild(toggle);
+    var hasTools = renderTools(group,rec,id,timing,toggle);
     var truncated = rec.events.some(function(event){return event.stage === "tool_partial";});
     if (rec.partial || rec.unavailable) group.appendChild(h("p","muted","Partial history"));
     if (active) {
@@ -148,8 +178,11 @@ ${CONVERSATION_COMMENTARY}
       } else if (interrupted) {
         label.textContent = "Owner status · " + state.repair.experiment.status;
       } else if (latest && !rec.terminal && !hasTools) {
+        label.className += " repair-routine";
         function tick() {
-          label.textContent = waitText(rec.observedAt,Date.now());
+          var now = Date.now();
+          label.textContent = waitText(rec.observedAt,now);
+          setActivityTitle(toggle,rec.observedAt == null || now-rec.observedAt >= 15000 ? label.textContent : progressTitle(latest.stage));
           stepTimer = setTimeout(tick,1000);
         }
         tick();
@@ -178,7 +211,7 @@ ${CONVERSATION_COMMENTARY}
           if (next?.stage !== "tool" || next.details.invocation !== d.invocation) batch = null;
           if (rec.tools.get(segment+":"+d.invocation)?.phase !== "start") return;
           var running = timing && !truncated && segment === (rec.resumeSequence || 0);
-          group.appendChild(h("p",null,role+" · "+toolLabels[d.operation]+(running ? " · running" : " · outcome unknown")));
+          group.appendChild(h("p",running ? "repair-routine" : "bad-text",role+" · "+toolLabels[d.operation]+(running ? " · running" : " · outcome unknown")));
         } else if (d.phase === "end") {
           batch = renderSuccess(group,rec,i,batch,role,d.operation);
         } else {
@@ -194,8 +227,8 @@ ${CONVERSATION_COMMENTARY}
         return;
       }
       if (!rec.steps[i]) {
-        var row = h("details","repair-step");
-        var failed = event.kind === "failed" || event.details?.outcome === "failure";
+        var failed = event.kind === "failed" || event.details?.outcome === "failure" || event.stage === "workspace_failed" || /^(baseline|verification)_\d+_(fail|timeout|error|not-run)$/.test(event.stage);
+        var row = h("details",failed || event.stage === "status_unknown" ? "repair-step" : "repair-step repair-routine");
         row.appendChild(h("summary",failed ? "bad-text" : null,stepLabel(event)));
         row.appendChild(h("p",null,event.summary));
         rec.steps[i] = row;
