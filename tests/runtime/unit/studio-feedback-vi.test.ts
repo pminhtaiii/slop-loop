@@ -170,6 +170,46 @@ test('formatSafeError hides tokens, raw exceptions, revoked previews, and unknow
   }
   const safeVi = 'Vui lòng tải lại trạng thái trước khi thao tác tiếp.';
   assert.equal(evaluate(safeVi), safeVi);
+  assert.match(evaluate('REVISION_DIRECTION_UNAVAILABLE: owner cannot revise'), /REVISION_DIRECTION_UNAVAILABLE/u);
+  assert.match(evaluate('Choose an admitted repository.'), /kho mã nguồn đã được cấp phép/u);
+  assert.match(evaluate('Describe bug goal.'), /mục tiêu sửa lỗi/u);
+  assert.match(evaluate('Draft cancelled. Send a fresh description to try again.'), /Đã hủy bản nháp/u);
+  assert.match(evaluate('Outcome unknown. Inspect owner state before another action. HTTP_500'), /Chưa rõ kết quả/u);
+  const statusMasked = evaluate(`leak ${token}`, 403, 'FORBIDDEN_TOKEN');
+  assert.equal(statusMasked.includes(token), false);
+  assert.match(statusMasked, /Thiếu quyền truy cập/u);
+});
+
+test('effectiveDisplayStatus keeps waiting-approval consistent between badge and inspector summary', () => {
+  const badge = new MockEl('span');
+  const inspector = new MockEl('div');
+  const map: Record<string, MockEl> = { 'conv-status-badge': badge, 'conv-inspector-body': inspector };
+  runInNewContext(
+    `${CONVERSATION_FEEDBACK_VI}
+     renderInspectorSummary();
+     renderApprovalNotices(thread);`,
+    {
+      memToken: '',
+      byId: (id: string) => map[id] ?? null,
+      clearEl: (el: MockEl) => el.replaceChildren(),
+      h: (tag: string, cls: string | null, txt?: string) => {
+        const el = new MockEl(tag);
+        if (cls) el.className = cls;
+        if (txt !== undefined) el.textContent = txt;
+        return el;
+      },
+      thread: new MockEl('section'),
+      sliceHandlers: {},
+      state: {
+        workflow: 'repair',
+        statusLabel: 'Ready',
+        questions: {},
+        repair: { experiment: { status: 'waiting-approval' }, approval: { control: { mode: 'waiting' } } },
+      },
+    },
+  );
+  assert.equal(badge.textContent, 'Đang chờ phê duyệt');
+  assert.match(inspector.allText(), /Trạng thái=Đang chờ phê duyệt/u);
 });
 
 test('commentary, preview draft header, auto controls, and target picker render Vietnamese while keeping machine markers', () => {

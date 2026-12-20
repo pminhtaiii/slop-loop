@@ -17,7 +17,8 @@ ${CONVERSATION_COMMENTARY}
     return Object.hasOwn(toolLabelsVi, op) ? toolLabelsVi[op] : "Thao tác công cụ";
   }
   function roleLabelVi(role) {
-    return String(role).toLowerCase() === "coder" ? "Kỹ sư mã nguồn" : "Hệ thống";
+    var key = String(role).toLowerCase();
+    return Object.hasOwn(ALLOWED_SPEAKER_ROLES, key) ? ALLOWED_SPEAKER_ROLES[key] : ALLOWED_SPEAKER_ROLES.runtime;
   }
   function ownerStatusLabelVi(status) {
     var map = {
@@ -130,9 +131,9 @@ ${CONVERSATION_COMMENTARY}
   }
 
   var activityKinds = {
-    "read-file":["lượt đọc tệp","lượt đọc tệp"], "search-code":["lượt tìm mã nguồn","lượt tìm mã nguồn"], "run-check":["lượt kiểm tra","lượt kiểm tra"],
-    "list-dir":["lượt liệt kê thư mục","lượt liệt kê thư mục"], "run-command":["lượt chạy lệnh","lượt chạy lệnh"],
-    "inspect-diff":["lượt xem khác biệt","lượt xem khác biệt"], "apply-patch":["lượt áp dụng bản vá","lượt áp dụng bản vá"]
+    "read-file":"lượt đọc tệp", "search-code":"lượt tìm mã nguồn", "run-check":"lượt kiểm tra",
+    "list-dir":"lượt liệt kê thư mục", "run-command":"lượt chạy lệnh",
+    "inspect-diff":"lượt xem khác biệt", "apply-patch":"lượt áp dụng bản vá"
   };
 
   function renderSuccess(group, rec, index, batch, role, operation) {
@@ -150,7 +151,7 @@ ${CONVERSATION_COMMENTARY}
     batch.list.appendChild(h("li",null,toolLabelVi(operation)));
     batch.counts.set(operation,(batch.counts.get(operation) || 0)+1);
     batch.summary.textContent = role+" · "+Array.from(batch.counts,function(entry){
-      return entry[1]+" "+activityKinds[entry[0]][entry[1]===1 ? 0 : 1];
+      return entry[1]+" "+activityKinds[entry[0]];
     }).join(", ");
     return batch;
   }

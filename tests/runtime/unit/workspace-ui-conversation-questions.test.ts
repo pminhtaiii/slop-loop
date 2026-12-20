@@ -915,4 +915,35 @@ test('Vietnamese questions welcome fills examples without submitting, separates 
     assert.equal(row.hasSources, false, `${row.kind} must not show fake citations`);
     assert.doesNotMatch(row.text, /Đã trả lời/u, `${row.kind} must not report Answered`);
   }
+
+  // Default static workflow heading in #rag-project must not be labeled as a project name.
+  const noRepoNodes: Record<string, QEl> = {
+    'conv-slice-fields': new QEl('div'),
+    'conv-submit-btn': new QEl('button'),
+    'conv-prompt-input': new QEl('textarea'),
+    'rag-project': Object.assign(new QEl('strong'), { textContent: 'Hỏi đáp mã nguồn' }),
+  };
+  const noRepoThread = new QEl('section');
+  const noRepoState = { ...state, target: null, questions: { ...state.questions, project: null, turns: [] } };
+  runInNewContext(
+    `var sliceHandlers = {};
+     var auto = null, picker = null;
+     function isTask() { return false; }
+     function clearAuto() {}
+     function initialState() { return { questions: {} }; }
+     function renderAll() {}
+     ${CONVERSATION_QUESTIONS_SCRIPT}
+     sliceHandlers.questions.render(thread, ctx);`,
+    {
+      thread: noRepoThread,
+      ctx: { ...ctx, state: noRepoState, byId: (id: string) => noRepoNodes[id] ?? null },
+      state: noRepoState,
+      h,
+      byId: (id: string) => noRepoNodes[id] ?? null,
+      clearEl: (el: QEl) => el.replaceChildren(),
+      document: { body: new QEl('body'), createElement: (tag: string) => new QEl(tag), addEventListener: () => undefined },
+    },
+  );
+  assert.doesNotMatch(noRepoThread.allText(), /Dự án:\s*Hỏi đáp mã nguồn/u, 'Default workflow heading must not be presented as a project name');
+  assert.match(noRepoThread.allText(), /Chỉ đọc/u);
 });

@@ -187,7 +187,8 @@ export const CONVERSATION_QUESTIONS_SCRIPT = String.raw`
           var intro = ctx.h("div", "conv-card");
           intro.classList.add("rag-welcome");
           intro.appendChild(ctx.h("strong", null, "Bạn muốn tìm hiểu gì về mã nguồn?"));
-          var projectName = q.project || ctx.state.target?.name || ctx.byId("rag-project")?.textContent || "";
+          var fallbackHeading = (ctx.byId("rag-project")?.textContent || "").trim();
+          var projectName = q.project || ctx.state.target?.name || (fallbackHeading && fallbackHeading !== "Hỏi đáp mã nguồn" && fallbackHeading !== "Ask codebase" ? fallbackHeading : "");
           if (projectName) intro.appendChild(ctx.h("p", "muted", "Dự án: " + projectName + " · Chỉ đọc — không chỉnh sửa mã nguồn"));
           else intro.appendChild(ctx.h("p", "muted", "Chỉ đọc — đặt câu hỏi, kiểm tra từng trích dẫn và hỏi tiếp trong cùng cuộc trò chuyện."));
           var examples = ctx.h("div", "conv-actions");

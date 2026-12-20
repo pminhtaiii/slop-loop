@@ -36,6 +36,15 @@ export const CONVERSATION_FEEDBACK_VI = String.raw`
     "Completed": "Đã hoàn tất",
     "Fresh thread": "Cuộc trò chuyện mới",
     "Token required": "Cần mã truy cập",
+    "Status uncertain": "Chưa rõ trạng thái",
+    "Host Required": "Cần máy chủ sửa lỗi",
+    "Unknown": "Chưa xác định",
+    "Refused": "Bị từ chối",
+    "started": "Đã tiếp nhận yêu cầu",
+    "progress": "Đang xử lý",
+    "waiting": "Đang chờ",
+    "completed": "Đã hoàn tất",
+    "failed": "Thất bại",
   };
   var WORKFLOW_LABELS_VI = {
     questions: "Hỏi về mã nguồn",
@@ -76,7 +85,37 @@ export const CONVERSATION_FEEDBACK_VI = String.raw`
 
   var SAFE_OWNER_MESSAGES_VI = {
     REVISION_DIRECTION_UNAVAILABLE: "Máy chủ không hỗ trợ chỉnh sửa chỉ đạo (REVISION_DIRECTION_UNAVAILABLE). Tác vụ vẫn đang tạm dừng.",
+    EXPERIMENT_ACTIVE: "Đang có thử nghiệm hoạt động (EXPERIMENT_ACTIVE). Vui lòng tải lại hoặc kiểm tra thử nghiệm hiện tại.",
+    REAL_REPAIR_HOST_REQUIRED: "Chưa kết nối máy chủ sửa lỗi (REAL_REPAIR_HOST_REQUIRED). Hãy khởi động Studio với --host hoặc --target.",
+    UPSTREAM_UNREACHABLE: "Không thể kết nối máy chủ xử lý. Vui lòng thử lại sau.",
+    UPSTREAM_UNCONFIGURED: "Máy chủ xử lý chưa được cấu hình.",
+    CONFLICTING_REPLAY: "Yêu cầu trùng khóa nhưng khác nội dung. Vui lòng kiểm tra trạng thái trước khi gửi mới.",
+    INTAKE_BUSY: "Đang có yêu cầu đang xử lý. Vui lòng chờ hoặc kiểm tra trạng thái hiện tại.",
   };
+  var SAFE_CLIENT_MESSAGES_VI = {
+    "Describe bug goal.": "Vui lòng mô tả mục tiêu sửa lỗi.",
+    "Provide observed behavior.": "Vui lòng nhập hành vi thực tế đang gặp.",
+    "Provide expected behavior.": "Vui lòng nhập hành vi mong đợi.",
+    "Control versions unavailable; reload first.": "Chưa có thông tin phiên bản điều khiển; vui lòng tải lại trạng thái trước.",
+    "Repository choices unavailable. Apply an operator token and check the repair host.": "Chưa tải được danh sách kho mã. Hãy áp dụng mã truy cập và kiểm tra máy chủ sửa lỗi.",
+    "Choose an admitted repository.": "Vui lòng chọn kho mã nguồn đã được cấp phép.",
+    "Choose an admitted check set.": "Vui lòng chọn bộ kiểm tra đã được cấp phép.",
+    "Project selection unavailable. Choose a project again, review your description and Send.": "Lựa chọn dự án không còn khả dụng. Hãy chọn lại dự án, xem lại mô tả rồi gửi.",
+    "No repair started. Send a fresh description with the goal, actual and expected behavior. Remove sensitive details or ask the operator to check extraction.": "Chưa bắt đầu sửa lỗi. Hãy gửi mô tả mới gồm mục tiêu, hành vi thực tế và mong đợi. Loại bỏ thông tin nhạy cảm hoặc kiểm tra cấu hình trích xuất.",
+    "Draft cancelled. Send a fresh description to try again.": "Đã hủy bản nháp. Gửi mô tả mới để thử lại.",
+    "Approval changed. Reload and inspect the current action.": "Thông tin phê duyệt đã thay đổi. Vui lòng tải lại và kiểm tra thao tác hiện tại.",
+    "Refresh failed": "Không thể làm mới trạng thái. Vui lòng thử lại.",
+    "Refused": "Yêu cầu bị từ chối. Vui lòng kiểm tra trạng thái hiện tại.",
+    "Outcome unknown. Inspect the new experiment in a separate tab.": "Chưa rõ kết quả. Hãy kiểm tra thử nghiệm mới ở một thẻ trình duyệt riêng.",
+    "Outcome unknown. Inspect owner state before another action.": "Chưa rõ kết quả. Vui lòng kiểm tra trạng thái từ hệ thống trước khi thao tác tiếp.",
+  };
+
+  function hasUnsafeSecretOrStack(text) {
+    if (memToken && text.includes(memToken)) return true;
+    if (/\b(?:TypeError|ReferenceError|SyntaxError|RangeError|URIError|Error):|\n\s+at\s+/u.test(text)) return true;
+    if (/\b(?:Bearer\s+\S+|x-operator-token|data-provisional|revoked|preview\s+retracted)\b/iu.test(text)) return true;
+    return false;
+  }
 
   function formatSafeError(raw, status, code) {
     if (status === 401 || status === 403 || code === "FORBIDDEN_TOKEN" || code === "UNAUTHORIZED") {
@@ -97,15 +136,42 @@ export const CONVERSATION_FEEDBACK_VI = String.raw`
     if (typeof code === "string" && Object.hasOwn(SAFE_OWNER_MESSAGES_VI, code)) return SAFE_OWNER_MESSAGES_VI[code];
     if (typeof raw !== "string") return UNKNOWN_ERROR_VI;
     var text = raw.trim();
-    if (!text) return UNKNOWN_ERROR_VI;
-    if (memToken && text.includes(memToken)) return UNKNOWN_ERROR_VI;
+    if (!text || hasUnsafeSecretOrStack(text)) return UNKNOWN_ERROR_VI;
+    if (Object.hasOwn(SAFE_CLIENT_MESSAGES_VI, text)) return SAFE_CLIENT_MESSAGES_VI[text];
+    if (text.startsWith("Outcome unknown. Inspect owner state before another action.")) return SAFE_CLIENT_MESSAGES_VI["Outcome unknown. Inspect owner state before another action."];
     var knownCode = Object.keys(SAFE_OWNER_MESSAGES_VI).find(function (k) { return text.startsWith(k + ":") || text === k; });
     if (knownCode) return SAFE_OWNER_MESSAGES_VI[knownCode];
-    if (/\b(?:TypeError|ReferenceError|SyntaxError|RangeError|URIError|Error):|\n\s+at\s+/u.test(text)) return UNKNOWN_ERROR_VI;
-    if (/\b(?:Bearer\s+\S+|x-operator-token|data-provisional|revoked|preview\s+retracted)\b/iu.test(text)) return UNKNOWN_ERROR_VI;
     if (/^[A-Z0-9_:-]+$/u.test(text) || /^HTTP_\d+$/u.test(text)) return UNKNOWN_ERROR_VI;
     if (/[àáảãạăắằẳẵặâấầẩẫậđèéẻẽẹêếềểễệìíỉĩịòóỏõọôốồổỗộơớờởỡợùúủũụưứừửữựỳýỷỹỵ]/iu.test(text)) return text;
     return UNKNOWN_ERROR_VI;
+  }
+
+  function isWaitingApprovalActive() {
+    var appMode = state.repair.approval && state.repair.approval.control && state.repair.approval.control.mode;
+    return Boolean(state.repair.experiment && state.repair.experiment.status === "waiting-approval" && (!appMode || appMode === "waiting"));
+  }
+
+  function effectiveDisplayStatus() {
+    return isWaitingApprovalActive() ? "waiting-approval" : state.statusLabel;
+  }
+
+  function renderApprovalNotices(thread) {
+    if (state.workflow === "approval" && !sliceHandlers[state.workflow]?.render) {
+      var infoCard = h("div", "conv-card");
+      infoCard.appendChild(h("strong", null, APPROVAL_INFO_TITLE_VI));
+      infoCard.appendChild(h("p", "muted", APPROVAL_INFO_DESC_VI));
+      thread.appendChild(infoCard);
+    }
+    if (isWaitingApprovalActive()) {
+      var waitBadge = byId("conv-status-badge");
+      if (waitBadge) waitBadge.textContent = displayStatus("waiting-approval");
+      if (state.workflow === "repair") {
+        var waitNote = h("div", "conv-card");
+        waitNote.setAttribute("role", "status");
+        waitNote.appendChild(h("p", "muted", APPROVAL_WAITING_NOTE_VI));
+        thread.appendChild(waitNote);
+      }
+    }
   }
 
   function syncDefaultSubmitButton() {
@@ -119,7 +185,7 @@ export const CONVERSATION_FEEDBACK_VI = String.raw`
     if (!inspectorSummary) return;
     clearEl(inspectorSummary);
     inspectorSummary.appendChild(
-      h("div", "muted", "Chẩn đoán máy chủ (không ẩn trạng thái phê duyệt): Luồng=" + displayWorkflow(state.workflow) + " · Trạng thái=" + displayStatus(state.statusLabel)),
+      h("div", "muted", "Chẩn đoán máy chủ (không ẩn trạng thái phê duyệt): Luồng=" + displayWorkflow(state.workflow) + " · Trạng thái=" + displayStatus(effectiveDisplayStatus())),
     );
   }
 `;

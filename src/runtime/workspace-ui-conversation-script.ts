@@ -287,23 +287,8 @@ ${TASK_CONVERSATION_SCRIPT}
     var handler = sliceHandlers[state.workflow];
     if (handler && handler.render) {
       handler.render(thread, ctx);
-    } else if (state.workflow === "approval") {
-      var infoCard = h("div", "conv-card");
-      infoCard.appendChild(h("strong", null, APPROVAL_INFO_TITLE_VI));
-      infoCard.appendChild(h("p", "muted", APPROVAL_INFO_DESC_VI));
-      thread.appendChild(infoCard);
     }
-    var appMode = state.repair.approval && state.repair.approval.control && state.repair.approval.control.mode;
-    if (state.repair.experiment && state.repair.experiment.status === "waiting-approval" && (!appMode || appMode === "waiting")) {
-      var waitBadge = byId("conv-status-badge");
-      if (waitBadge) waitBadge.textContent = displayStatus("waiting-approval");
-      if (state.workflow === "repair") {
-        var waitNote = h("div", "conv-card");
-        waitNote.setAttribute("role", "status");
-        waitNote.appendChild(h("p", "muted", APPROVAL_WAITING_NOTE_VI));
-        thread.appendChild(waitNote);
-      }
-    }
+    renderApprovalNotices(thread);
     syncDefaultSubmitButton();
     renderTargets();
     renderAuto(thread);

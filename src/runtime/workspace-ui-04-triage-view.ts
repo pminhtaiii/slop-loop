@@ -23,8 +23,9 @@ export const TRIAGE_VIEW_HELPERS = String.raw`
       return typeof val === 'string' && Object.hasOwn(map, val) ? map[val] : 'Nhận định';
     }
     function hasRepoLocation(c) {
-      return !!(c && c.repository && typeof c.repository.path === 'string' && c.repository.path.trim() &&
-        Number.isSafeInteger(c.repository.startLine) && Number.isSafeInteger(c.repository.endLine));
+      return !!(c && c.kind === 'repository' && c.repository && typeof c.repository.path === 'string' && c.repository.path.trim() &&
+        Number.isSafeInteger(c.repository.startLine) && c.repository.startLine >= 1 &&
+        Number.isSafeInteger(c.repository.endLine) && c.repository.endLine >= c.repository.startLine);
     }
     function renderAssessmentCards(ctx, thread, result, card) {
       if (result.controlled) card(ctx, thread, 'Dữ liệu kiểm soát cục bộ', ['Dữ liệu từ máy chủ kiểm soát; không chứng minh chất lượng mô hình thực tế.']);
