@@ -4,10 +4,10 @@
 
 **Blocked by:** 01
 
-**Status:** in-progress
+**Status:** done
 
-- [ ] Verify supported Groq calls preserve strict proposal format and ordinary validation, with one usage settlement even when the final frame duplicates usage in provider metadata.
-- [ ] Exercise split text and single-chunk delivery, no raw reasoning or patch leakage, interrupted responses and no post-dispatch fallback call.
-- [ ] Confirm progressive display and settlement through Studio on controlled split frames and retain Gemini regression coverage.
-- [ ] Document Groq activation and buffering. Exercise both providers on isolated Calculator inputs, record actual live observations and separate controlled results.
-- [ ] With the live switch enabled, pause controlled provider frames before the first period. Observe “I will” then “I will inspect” in the same provisional browser row before completion for this provider. Legacy controlled mode still emits nothing before the first period.
+- [x] Verify supported Groq calls preserve strict proposal format and ordinary validation, with one usage settlement even when the final frame duplicates usage in provider metadata.
+- [x] Exercise split text and single-chunk delivery, no raw reasoning or patch leakage, interrupted responses and no post-dispatch fallback call.
+- [x] Confirm progressive display and settlement through Studio on controlled split frames and retain Gemini regression coverage.
+- [x] Document Groq activation and buffering. Exercise both providers on isolated Calculator inputs, record actual live observations and separate controlled results.
+- [x] With the live switch enabled, pause controlled provider frames before the first period. Observe “I will” then “I will inspect” in the same provisional browser row before completion for this provider. Legacy controlled mode still emits nothing before the first period.

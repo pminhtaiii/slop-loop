@@ -223,6 +223,7 @@ export async function startIntakeRepair(
 ): Promise<true | undefined> {
   const origin = originOf(ctx);
   if (!origin) return;
+  emitRepairStartNotices(ctx.activity, aid);
   return makeOps(ctx, origin).start(aid, body, remember, discard);
 }
 
