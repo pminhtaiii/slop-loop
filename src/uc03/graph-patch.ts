@@ -1,7 +1,7 @@
 import { patchSettled } from '../runtime/repair-progress.ts';
 import { validateRepositoryAdmissionV02, validateRepositoryExecutionReceiptV02, type TaskState } from '../contracts/foundation/uc03.ts';
-import { generate, generationRefusal, generates } from './graph-generation.ts';
-import type { UC03GraphConfig, UC03GraphPorts } from './graph-types.ts';
+import { generate, generationRefusal, generates, type PatchGenerationContext } from './graph-generation.ts';
+import type { UC03GraphConfig, UC03GraphPorts, UC03PatchPending, UC03RepositoryAdmission } from './graph-types.ts';
 import type { UC03GraphNode, UC03GraphState } from './graph-state.ts';
 import { addMilestone, currentPlanBindingDigest, patchResult, resolveExecutionGuard, samePaths } from './graph-validation.ts';
 import { loadCurrentOwnerState, reloadAuthoritativeState } from './graph-transitions.ts';
@@ -19,42 +19,66 @@ export function createPatchNode(ports: UC03GraphPorts, config?: UC03GraphConfig)
     if (retained?.outcome === 'unavailable') return { state: current, terminalOutcome: 'INCOMPLETE' as const, reasons: [retained.reason] };
     const admissionSource = config?.admissionContext;
     const guard = resolveExecutionGuard(ports, config);
-    let patchContent = retained?.outcome === 'retained' ? retained.request.patchContent : config?.patchContent;
-    let targetPaths = retained?.outcome === 'retained' ? retained.request.targetPaths : config?.targetPaths;
-    if (generates(config) && patchContent === undefined) {
-      const generated = await generate(config, state.task, current, 'propose-patch', []);
-      if (!generated.ok) return { state: current, terminalOutcome: generated.reason.startsWith('HUMAN_WAIT') ? ('needs-info' as const) : ('INCOMPLETE' as const), reasons: [generated.reason] };
-      if (generated.proposal.kind !== 'propose-patch') return { state: current, terminalOutcome: 'INCOMPLETE' as const, reasons: [`Expected a patch proposal, received ${generated.proposal.kind}`] };
-      // Same as the plan path: the coder claim moved the ledgers, not the state version.
-      const postClaim = await reloadAuthoritativeState(current, ports.statePort, { allowAccountingChange: true });
-      if (!postClaim.ok) return { state: current, terminalOutcome: 'INCOMPLETE' as const, reasons: [postClaim.reason] };
-      current = postClaim.state;
-      patchContent = generated.proposal.diff;
-      targetPaths = generated.proposal.targetPaths;
+    const turn: PatchGenerationContext = { requests: new Set(), evidence: new Map() };
+    let corrected = false;
+    // Only newly generated proposals can be replaced, before any repository action
+    // or approval hold. Reconcile the owner's accounting before a fresh admission.
+    const fresh = generates(config) && config.generationV02 !== undefined && typeof config.coderAdmission === 'function' && retained?.outcome !== 'retained';
+    let patchContent: string | undefined;
+    let targetPaths: readonly string[] | undefined;
+    let admission: UC03RepositoryAdmission | UC03PatchPending | undefined;
+    for (;;) {
+      if (corrected) {
+        const refreshed = await reloadAuthoritativeState(current, ports.statePort, { allowAccountingChange: true });
+        if (!refreshed.ok) return { state: current, terminalOutcome: 'INCOMPLETE' as const, reasons: [refreshed.reason] };
+        current = refreshed.state;
+      }
+      patchContent = retained?.outcome === 'retained' ? retained.request.patchContent : config?.patchContent;
+      targetPaths = retained?.outcome === 'retained' ? retained.request.targetPaths : config?.targetPaths;
+      if (generates(config) && patchContent === undefined) {
+        const generated = await generate(config, state.task, current, 'propose-patch', [], turn);
+        if (!generated.ok && fresh && !corrected && /^REAL_PROFILE_GENERATION_INVALID: PROPOSAL_INVALID:DIFF_(?:NOT_UNIFIED|INVALID_BODY)$/u.test(generated.reason)) {
+          corrected = true;
+          continue;
+        }
+        if (!generated.ok) return { state: current, terminalOutcome: generated.reason.startsWith('HUMAN_WAIT') ? ('needs-info' as const) : ('INCOMPLETE' as const), reasons: [generated.reason] };
+        if (generated.proposal.kind !== 'propose-patch') return { state: current, terminalOutcome: 'INCOMPLETE' as const, reasons: [`Expected a patch proposal, received ${generated.proposal.kind}`] };
+        // Same as the plan path: the coder claim moved the ledgers, not the state version.
+        const postClaim = await reloadAuthoritativeState(current, ports.statePort, { allowAccountingChange: true });
+        if (!postClaim.ok) return { state: current, terminalOutcome: 'INCOMPLETE' as const, reasons: [postClaim.reason] };
+        current = postClaim.state;
+        patchContent = generated.proposal.diff;
+        targetPaths = generated.proposal.targetPaths;
+      }
+      if (!admissionSource || !guard || !patchContent || !targetPaths?.length) {
+        return { state: current, terminalOutcome: 'INCOMPLETE' as const, reasons: ['Patch requires explicit v0.2 admission, guarded workspace, patch bytes, and target paths'] };
+      }
+      let refusalCode: string | undefined;
+      admission =
+        typeof admissionSource === 'function'
+          ? await admissionSource({
+              task: state.task,
+              state: current,
+              patchContent,
+              targetPaths,
+              reportRefusal: code => {
+                refusalCode = code;
+              },
+            })
+          : admissionSource;
+      if (!admission && fresh && !corrected && refusalCode === 'PATCH_CONTEXT_MISMATCH') {
+        corrected = true;
+        continue;
+      }
+      if (!admission)
+        return {
+          state: current,
+          terminalOutcome: 'INCOMPLETE' as const,
+          reasons: ['Owner did not issue a patch admission for the current task state', ...(refusalCode === undefined ? [] : [`patch-refusal:${refusalCode}`])],
+        };
+      if ('outcome' in admission) return { state: current, terminalOutcome: 'pending-approval' as const };
+      break;
     }
-    if (!admissionSource || !guard || !patchContent || !targetPaths?.length) {
-      return { state: current, terminalOutcome: 'INCOMPLETE' as const, reasons: ['Patch requires explicit v0.2 admission, guarded workspace, patch bytes, and target paths'] };
-    }
-    let refusalCode: string | undefined;
-    const admission =
-      typeof admissionSource === 'function'
-        ? await admissionSource({
-            task: state.task,
-            state: current,
-            patchContent,
-            targetPaths,
-            reportRefusal: code => {
-              refusalCode = code;
-            },
-          })
-        : admissionSource;
-    if (!admission)
-      return {
-        state: current,
-        terminalOutcome: 'INCOMPLETE' as const,
-        reasons: ['Owner did not issue a patch admission for the current task state', ...(refusalCode === undefined ? [] : [`patch-refusal:${refusalCode}`])],
-      };
-    if ('outcome' in admission) return { state: current, terminalOutcome: 'pending-approval' as const };
     const beforePatch = await reloadAuthoritativeState(current, ports.statePort, { allowAccountingChange: true });
     if (!beforePatch.ok) return { state: current, terminalOutcome: 'INCOMPLETE' as const, reasons: [beforePatch.reason] };
     const validated = validateRepositoryAdmissionV02(admission.context, admission.trustedContext);
