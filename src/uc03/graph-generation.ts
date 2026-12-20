@@ -55,6 +55,12 @@ export function coderContextDigest(task: BugTask, state: TaskState, purpose: Cod
 
 export type CoderPurpose = 'propose-plan' | 'propose-patch' | 'propose-repair' | 'propose-replan';
 
+/** Shared only across proposals in one patch node. Never reuse a provider request. */
+export interface PatchGenerationContext {
+  readonly requests: Set<string>;
+  readonly evidence: Map<string, SourceEvidence>;
+}
+
 export type CoderGeneration =
   | {
       readonly ok: true;
@@ -70,9 +76,16 @@ export type CoderGeneration =
  * Every check happens before `agent.turn`, so a refused or mismatched admission never reaches the
  * model. The reservation is the owner's; this route never fabricates a request.
  */
-export async function generate(config: UC03GraphConfig, task: BugTask, state: TaskState, purpose: CoderPurpose, evidence: readonly SourceEvidence[]): Promise<CoderGeneration> {
+export async function generate(
+  config: UC03GraphConfig,
+  task: BugTask,
+  state: TaskState,
+  purpose: CoderPurpose,
+  evidence: readonly SourceEvidence[],
+  turn?: PatchGenerationContext,
+): Promise<CoderGeneration> {
   const generationV02 = config.generationV02;
-  if (generationV02) return generateObservedPlan(config, generationV02, task, state, purpose, evidence);
+  if (generationV02) return generateObservedPlan(config, generationV02, task, state, purpose, evidence, turn);
   const trusted = trustedExpectedContext(config, task, state);
   const source = config.coderAdmission;
   if (!trusted?.statePort || !source) return { ok: false, reason: 'REAL_PROFILE_GENERATION_UNWIRED: no owner-issued coder admission for this state' };
@@ -115,6 +128,7 @@ async function generateObservedPlan(
   initialState: TaskState,
   purpose: CoderPurpose,
   initialEvidence: readonly SourceEvidence[],
+  turn?: PatchGenerationContext,
 ): Promise<CoderGeneration> {
   const source = config.coderAdmission;
   if (!source) return { ok: false, reason: 'REAL_PROFILE_GENERATION_UNWIRED: no owner-issued coder admission for this state' };
@@ -122,8 +136,8 @@ async function generateObservedPlan(
   const selector = generation.agentFor;
   if ((fixedAgent !== undefined) === (selector !== undefined)) return { ok: false, reason: 'HOST_CODER_CONFIGURATION_INVALID: exactly one agent or run-scoped selector is required' };
   let state = initialState;
-  const evidence = new Map(initialEvidence.map(item => [item.path, item]));
-  const requests = new Set<string>();
+  const evidence = turn?.evidence ?? new Map(initialEvidence.map(item => [item.path, item]));
+  const requests = turn?.requests ?? new Set<string>();
   for (;;) {
     const observed = [...evidence.values()];
     const admission = typeof source === 'function' ? await source({ task, state, purpose, evidence: observed }) : source;

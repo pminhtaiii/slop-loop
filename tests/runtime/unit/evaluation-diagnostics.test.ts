@@ -303,6 +303,21 @@ test('repair exhaustion has a specific workflow diagnostic', () => {
   assert.deepEqual([diagnostic?.component, diagnostic?.attribution, diagnostic?.reasonCode], ['workflow', 'unknown', 'repair-budget-exhausted']);
 });
 
+test('patch refusals show bounded guidance without leaking opaque references', () => {
+  const prefix = 'REAL_PROFILE_GENERATION_INVALID: ';
+  for (const [code, expected] of [
+    ['PLAN_REF_MISMATCH', /reference the approved plan/],
+    ['PATCH_PATH_MISMATCH', /proposed targets/],
+    ['PATCH_OUTSIDE_PLAN_SCOPE', /outside the approved plan/],
+    ['MODEL_INVALID', /invalid proposal/],
+  ] as const) {
+    assert.match(failureSummary('Patch', [prefix + code]), expected);
+    assert.equal(refused(prefix + code)?.reasonCode, 'coder-proposal-invalid');
+  }
+  assert.match(failureSummary('Patch', ['patch-refusal:PATCH_CONTEXT_MISMATCH']), /current file/);
+  assert.doesNotMatch(failureSummary('Patch', ['replan-owner-outcome-uncertain', 'patch-refusal:PATCH_CONTEXT_MISMATCH']), /current file/);
+  assert.doesNotMatch(failureSummary('Patch', [prefix + 'PLAN_REF_MISMATCH sensitive']), /sensitive|approved plan/);
+});
 test('repair failure summaries identify the stage and never echo opaque output', () => {
   const reason = 'REAL_PROFILE_GENERATION_INVALID: PROPOSAL_INVALID:DIFF_NOT_UNIFIED';
   assert.match(failureSummary('Patch', [reason]), /patch.*unified diff/i);

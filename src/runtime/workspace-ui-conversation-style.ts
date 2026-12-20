@@ -88,6 +88,14 @@ body:is([data-studio-theme="slate"],[data-studio-theme="obsidian"]) .primary:hov
 .conv-card { border: 1px solid var(--line); border-radius: 12px; background: var(--bg); padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .conv-card.error { border-color: var(--bad); background: var(--del); }
 .conv-card.approval { border-left: 4px solid var(--accent); }
+.inline-approval { border-inline-start: 3px solid var(--accent); padding: 4px 16px; overflow-wrap: anywhere; min-width: 0; }
+.inline-approval > strong { display:block; font-size:17px; }
+.inline-approval > code { display:inline-block; margin-top:8px; padding:3px 7px; border-radius:6px; background:var(--soft); max-width:100%; }
+.inline-approval p { margin:8px 0; }
+.approval-review > summary { display:list-item; width:fit-content; padding:8px 14px; border-radius:20px; background:var(--fg); color:var(--bg); font-weight:600; }
+.approval-review > summary:hover { background:var(--fg); text-decoration:underline; }
+.approval-meta { color:var(--muted); font-size:13px; }
+.approval-review .conv-actions { margin-top:10px; }
 .conv-activity summary { font-size: 13px; color: var(--muted); font-weight: 600; }
 .conv-log { display: flex; align-items: baseline; gap: 8px; padding: 3px 0; font-size: 13px; color: var(--muted); }
 .conv-log .ok { color: var(--ok); font-weight: 700; }
