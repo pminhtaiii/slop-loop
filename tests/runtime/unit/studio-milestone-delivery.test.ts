@@ -48,14 +48,19 @@ test('a full progress buffer drops optional updates and still ends with the auth
     return false;
   });
   const end = t.mock.method(res, 'end', () => res);
-  withRepairProgress(req, res, () => {
-    const tracker = createCommentaryTracker('run1', reportRepairUpdate);
-    tracker.assign('investigator', 'assignment_start');
-    tracker.assign('coder', 'handoff');
-    assert.equal(write.mock.callCount(), 1);
-    res.emit('drain');
-    tracker.assign('reviewer', 'handoff');
-  }, 'exp');
+  withRepairProgress(
+    req,
+    res,
+    () => {
+      const tracker = createCommentaryTracker('run1', reportRepairUpdate);
+      tracker.assign('investigator', 'assignment_start');
+      tracker.assign('coder', 'handoff');
+      assert.equal(write.mock.callCount(), 1);
+      res.emit('drain');
+      tracker.assign('reviewer', 'handoff');
+    },
+    'exp',
+  );
   assert.equal(write.mock.callCount(), 2);
   assert.equal(res.destroyed, false);
   assert.equal(finishRepairProgress(res, 409, { ok: false }), true);

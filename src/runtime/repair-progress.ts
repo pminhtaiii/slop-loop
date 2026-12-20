@@ -46,7 +46,9 @@ export function withRepairProgress<T>(req: IncomingMessage, res: ServerResponse,
         }
         if (!res.write(line)) {
           blocked = true;
-          res.once('drain', () => { blocked = false; });
+          res.once('drain', () => {
+            blocked = false;
+          });
         }
         return;
       }

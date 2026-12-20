@@ -56,9 +56,13 @@ try {
                 await tool('read-file');
                 await tool('search-code');
                 await assert.rejects(
-                  observeInvocation('run-check', async () => {
-                    throw new Error('private diagnostic');
-                  }, 'coder'),
+                  observeInvocation(
+                    'run-check',
+                    async () => {
+                      throw new Error('private diagnostic');
+                    },
+                    'coder',
+                  ),
                 );
                 await tool('run-check');
                 await startOverlap.promise;
@@ -318,9 +322,7 @@ try {
       startOverlap.resolve();
       const current = groups.last().locator('summary');
       await groups.nth(6).waitFor();
-      assert.deepEqual(await groups.locator('summary').allTextContents(), [
-        ...initial, 'Coder · 2 reads, 1 search', 'Coder · 1 check', 'Coder · 1 check', 'Runtime · 1 read', 'Coder · 1 read',
-      ]);
+      assert.deepEqual(await groups.locator('summary').allTextContents(), [...initial, 'Coder · 2 reads, 1 search', 'Coder · 1 check', 'Coder · 1 check', 'Runtime · 1 read', 'Coder · 1 read']);
       await visible('Coder · Running command · running');
       const timer = page.locator('.tool-history summary');
       await page.waitForFunction(() => /Running command · [1-9]\d*s/.test(document.querySelector('.tool-history summary')?.textContent));
