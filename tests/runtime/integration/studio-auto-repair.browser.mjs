@@ -54,9 +54,9 @@ try {
         await page.goto(ui.url + '/conversation');
         await authorize();
         await page.selectOption('#python-target', { label: 'Calculator' });
-        await visible('Controlled data');
+        await visible(/Controlled data|Dữ liệu kiểm soát/u);
         await auto.press('Space');
-        await visible(/Gemini.*Groq.*immediately/);
+        await visible(/Gemini.*Groq.*(?:immediately|ngay)/u);
       };
       const send = async text => {
         await prompt.fill(text);
@@ -110,9 +110,9 @@ try {
       check(before, [3, 0, 0], 'veto, unsupported and cited question');
       for (const changeTarget of [false, true]) {
         await open();
-        await button('Fix bug').click();
+        await button(/Fix bug|Sửa lỗi/u).click();
         await prompt.fill('Unsent old repair');
-        await button('Ask codebase').click();
+        await button(/Ask codebase|Hỏi về mã nguồn/u).click();
         await auto.check();
         policy.decision = low;
         await send(positive);
@@ -185,7 +185,7 @@ try {
       check(before, [1, 1, 0], 'double Send and target switch');
       await open();
       for (const manual of [true, false]) {
-        if (manual) await button('Fix bug').press('Enter');
+        if (manual) await button(/Fix bug|Sửa lỗi/u).press('Enter');
         const extracting = Promise.withResolvers(),
           resume = Promise.withResolvers();
         options.extract = async input => {

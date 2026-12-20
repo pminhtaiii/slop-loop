@@ -146,7 +146,7 @@ test('the conversation keeps credentials out of the document and reports the abs
   const doc = await fetch(new URL('/conversation', server.url));
   assert.equal(doc.status, 200);
   const html = await doc.text();
-  assert.match(html, /Verified review/);
+  assert.match(html, /Đánh giá mã nguồn/);
   assert.ok(!html.includes(headers['x-operator-token']));
   const start = await fetch(new URL('/api/studio', server.url), { method: 'POST', headers, body: JSON.stringify({ workflow: 'UC-06', taskId: 'task-a', version: 'v1', action: 'review' }) });
   const { activityId } = (await start.json()) as { activityId: string };
