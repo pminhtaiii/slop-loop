@@ -122,17 +122,17 @@ test('embedded conversation script parses cleanly and maps statuses without muta
     { memToken: 'secret-token-xyz', byId: () => null, state: { workflow: 'questions', statusLabel: 'Ready', questions: {} } },
   ) as Record<string, string>;
 
-  assert.equal(res['ready'], 'Sẵn sàng nhập');
+  assert.equal(res['ready'], 'Ready');
   assert.notEqual(res['ready'], res['tokenSet'], 'Ready must be distinct from applied/connected state');
-  assert.equal(res['waiting'], 'Đang chờ phê duyệt');
-  assert.equal(res['waitingOwner'], 'Đang chờ phê duyệt');
-  assert.equal(res['reconnecting'], 'Đang kết nối lại…');
-  assert.equal(res['interrupted'], 'Mất kết nối luồng cập nhật');
-  assert.equal(res['submitted'], 'Đã tiếp nhận yêu cầu');
+  assert.equal(res['waiting'], 'Waiting for approval');
+  assert.equal(res['waitingOwner'], 'Waiting for approval');
+  assert.equal(res['reconnecting'], 'Reconnecting...');
+  assert.equal(res['interrupted'], 'Stream Interrupted');
+  assert.equal(res['submitted'], 'Request admitted');
   assert.notEqual(res['submitted'], res['completed'], 'Submitted must be distinct from completed');
-  assert.equal(res['unknown'], 'Đang cập nhật trạng thái');
-  assert.equal(res['wf'], 'Phê duyệt');
-  assert.equal(res['kind'], 'đang chờ');
+  assert.equal(res['unknown'], 'Updating status');
+  assert.equal(res['wf'], 'Inspect approval');
+  assert.equal(res['kind'], 'waiting');
 });
 
 test('formatSafeError hides tokens, raw exceptions, revoked previews, and unknown codes', () => {
@@ -147,11 +147,11 @@ test('formatSafeError hides tokens, raw exceptions, revoked previews, and unknow
       state: { workflow: 'questions', statusLabel: 'Ready', questions: {} },
     }) as string;
 
-  assert.match(evaluate('Unauthorized', 401, 'UNAUTHORIZED'), /Thiếu quyền truy cập/u);
-  assert.match(evaluate('Expired', 410, 'ACTIVITY_EXPIRED'), /không còn khả dụng|hết hạn/u);
-  assert.match(evaluate('Down', 503, 'UPSTREAM_UNREACHABLE'), /không khả dụng/u);
-  assert.match(evaluate('Conflict', 409, 'INTAKE_BUSY'), /thay đổi|tải lại/u);
-  assert.match(evaluate('Rate limited', 429), /giới hạn tần suất/u);
+  assert.match(evaluate('Unauthorized', 401, 'UNAUTHORIZED'), /Access denied/u);
+  assert.match(evaluate('Expired', 410, 'ACTIVITY_EXPIRED'), /record is unavailable or the session expired/u);
+  assert.match(evaluate('Down', 503, 'UPSTREAM_UNREACHABLE'), /temporarily unavailable/u);
+  assert.match(evaluate('Conflict', 409, 'INTAKE_BUSY'), /Reload before continuing/u);
+  assert.match(evaluate('Rate limited', 429), /Request rate limited/u);
 
   for (const unsafe of [
     `leak ${token}`,
@@ -166,18 +166,18 @@ test('formatSafeError hides tokens, raw exceptions, revoked previews, and unknow
     assert.equal(out.includes('TypeError'), false);
     assert.equal(out.includes('UNKNOWN_MACHINE_CODE_XYZ'), false);
     assert.equal(out.includes('retracted'), false);
-    assert.match(out, /không xác định/u);
+    assert.match(out, /An unexpected error occurred/u);
   }
-  const safeVi = 'Vui lòng tải lại trạng thái trước khi thao tác tiếp.';
-  assert.equal(evaluate(safeVi), safeVi);
+  const safeMessage = 'Control versions unavailable; reload first.';
+  assert.equal(evaluate(safeMessage), safeMessage);
   assert.match(evaluate('REVISION_DIRECTION_UNAVAILABLE: owner cannot revise'), /REVISION_DIRECTION_UNAVAILABLE/u);
-  assert.match(evaluate('Choose an admitted repository.'), /kho mã nguồn đã được cấp phép/u);
-  assert.match(evaluate('Describe bug goal.'), /mục tiêu sửa lỗi/u);
-  assert.match(evaluate('Draft cancelled. Send a fresh description to try again.'), /Đã hủy bản nháp/u);
-  assert.match(evaluate('Outcome unknown. Inspect owner state before another action. HTTP_500'), /Chưa rõ kết quả/u);
+  assert.match(evaluate('Choose an admitted repository.'), /Choose an admitted repository/u);
+  assert.match(evaluate('Describe bug goal.'), /Describe bug goal/u);
+  assert.match(evaluate('Draft cancelled. Send a fresh description to try again.'), /Draft cancelled/u);
+  assert.match(evaluate('Outcome unknown. Inspect owner state before another action. HTTP_500'), /Outcome unknown/u);
   const statusMasked = evaluate(`leak ${token}`, 403, 'FORBIDDEN_TOKEN');
   assert.equal(statusMasked.includes(token), false);
-  assert.match(statusMasked, /Thiếu quyền truy cập/u);
+  assert.match(statusMasked, /Access denied/u);
 });
 
 test('effectiveDisplayStatus keeps waiting-approval consistent between badge and inspector summary', () => {
@@ -208,11 +208,11 @@ test('effectiveDisplayStatus keeps waiting-approval consistent between badge and
       },
     },
   );
-  assert.equal(badge.textContent, 'Đang chờ phê duyệt');
-  assert.match(inspector.allText(), /Trạng thái=Đang chờ phê duyệt/u);
+  assert.equal(badge.textContent, 'Waiting for approval');
+  assert.match(inspector.allText(), /Status=Waiting for approval/u);
 });
 
-test('commentary, preview draft header, auto controls, and target picker render Vietnamese while keeping machine markers', () => {
+test('commentary, preview draft header, auto controls, and target picker render English while keeping machine markers', () => {
   const h = (tag: string, cls: string | null, txt?: string) => {
     const el = new MockEl(tag);
     if (cls) el.className = cls;
@@ -234,11 +234,11 @@ test('commentary, preview draft header, auto controls, and target picker render 
   ) as { firstRole: string; firstText: string; secondText: string; roles: Record<string, string> };
 
   assert.equal(commentaryOut.firstRole, 'coder');
-  assert.match(commentaryOut.firstText, /Kỹ sư mã nguồn/u);
-  assert.match(commentaryOut.firstText, /Ghi chú chuyên môn/u);
-  assert.match(commentaryOut.firstText, /Cập nhật/u);
+  assert.match(commentaryOut.firstText, /Coder/u);
+  assert.match(commentaryOut.firstText, /Specialist note/u);
+  assert.match(commentaryOut.firstText, /Update/u);
   assert.match(commentaryOut.firstText, /Raw model summary/u);
-  assert.match(commentaryOut.secondText, /Đã xác nhận/u);
+  assert.match(commentaryOut.secondText, /Confirmed/u);
 
   const previewOut = runInNewContext(
     `${CONVERSATION_COMMENTARY}
@@ -268,10 +268,10 @@ test('commentary, preview draft header, auto controls, and target picker render 
   ) as { draftText: string; provisional: string | null; afterRetract: unknown };
 
   assert.equal(previewOut.provisional, 'true');
-  assert.match(previewOut.draftText, /Điều tra viên · Bản nháp/u);
+  assert.match(previewOut.draftText, /Investigator · Draft/u);
   assert.equal(previewOut.afterRetract, null, 'Empty revision must retract provisional preview');
 
-  // Target selector & Auto controls Vietnamese checks
+  // Target selector & Auto controls English checks
   const picker = new MockEl('select');
   const targetControls = new MockEl('div');
   const targetWorkflows = new MockEl('span');
@@ -315,9 +315,9 @@ test('commentary, preview draft header, auto controls, and target picker render 
       renderAll: () => undefined,
     },
   );
-  assert.match(targetWorkflows.textContent, /Áp dụng mã truy cập/u);
-  assert.match(thread.allText(), /Chưa rõ kết quả/u);
-  assert.match(thread.allText(), /Kiểm tra trạng thái tự động/u);
+  assert.match(targetWorkflows.textContent, /Apply an operator token/u);
+  assert.match(thread.allText(), /Outcome unknown/u);
+  assert.match(thread.allText(), /Check Auto status/u);
   assert.equal(submitBtn.disabled, true);
 });
 
@@ -356,19 +356,19 @@ test('approval lookup info card, waiting status visibility, and error role=alert
   const badge = ids.get('conv-status-badge');
   const submit = ids.get('conv-submit-btn');
   assert.ok(thread && badge && submit);
-  assert.match(thread.allText(), /Tra cứu yêu cầu chờ phê duyệt/u);
-  assert.equal(badge.textContent, 'Sẵn sàng nhập');
-  assert.equal(submit.textContent, 'Gửi');
+  assert.match(thread.allText(), /Inspect a pending approval/u);
+  assert.equal(badge.textContent, 'Ready');
+  assert.equal(submit.textContent, 'Send');
 
-  // Submit invalid approval lookup -> role="alert" error card + Vietnamese message
+  // Submit invalid approval lookup -> role="alert" error card + English message
   const expInput = ids.get('experiment');
   const approvalForm = ids.get('approval-form') as (MockEl & { onsubmit?: (e: { preventDefault(): void }) => void }) | undefined;
   assert.ok(expInput && approvalForm?.onsubmit);
   expInput.value = 'bad id!';
   approvalForm.onsubmit({ preventDefault: () => undefined });
-  assert.equal(badge.textContent, 'Có lỗi xảy ra');
+  assert.equal(badge.textContent, 'Error');
   const alertEl = thread.children.find(c => c.getAttribute('role') === 'alert');
   assert.ok(alertEl, 'Error card must have role=alert');
-  assert.match(alertEl.allText(), /Thông báo/u);
-  assert.match(alertEl.allText(), /mã truy cập/u);
+  assert.match(alertEl.allText(), /Notice/u);
+  assert.match(alertEl.allText(), /operator token/u);
 });

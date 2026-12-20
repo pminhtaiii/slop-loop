@@ -6,14 +6,14 @@ import { CONVERSATION_STREAM } from '../../../src/runtime/workspace-ui-conversat
 
 test('repair wait displays seconds since the last observed event without inferring execution', () => {
   const wording = runInNewContext(CONVERSATION_STEPS + '\nwaitText(2300, 25500)') as unknown;
-  assert.equal(wording, 'Đang chờ cập nhật · 23 giây kể từ cập nhật gần nhất');
+  assert.equal(wording, 'Waiting for an update · 23s since last update');
 });
 
 test('a failed check is distinct from a successful step and arbitrary stage values stay out of the label', () => {
   const evaluate = (event: object): unknown => runInNewContext(CONVERSATION_STEPS + '\nstepLabel(event)', { event });
-  assert.equal(evaluate({ stage: 'verify', details: { outcome: 'failure' } }), 'Kiểm tra xác minh · thất bại');
-  assert.equal(evaluate({ stage: 'verify', details: { outcome: 'success' } }), 'Kiểm tra xác minh · thành công');
-  assert.equal(evaluate({ stage: '__proto__' }), 'Cập nhật sửa lỗi');
+  assert.equal(evaluate({ stage: 'verify', details: { outcome: 'failure' } }), 'Verification check · failed');
+  assert.equal(evaluate({ stage: 'verify', details: { outcome: 'success' } }), 'Verification check · succeeded');
+  assert.equal(evaluate({ stage: '__proto__' }), 'Repair update');
 });
 
 test('only new events advance repair time, disclosures survive replay and terminal events stop the clock', () => {
@@ -104,13 +104,13 @@ test('tool history follows experiment and resume boundaries, including partial m
   view.append('a', { sequence: 3, stage: 'tool_partial' });
   const prior = view.render('a');
   prior.open = true;
-  assert.match(prior.firstElementChild.textContent, /Lịch sử chưa đầy đủ/);
+  assert.match(prior.firstElementChild.textContent, /Partial history/);
   repair.experimentId = 'second';
   repair.activityIds.push('b');
   view.append('b', tool(1, 'start'));
   view.append('b', tool(2, 'end'));
   const current = view.render('b');
-  assert.equal(current.firstElementChild.textContent, 'Lịch sử công cụ · 1 lượt gọi');
+  assert.equal(current.firstElementChild.textContent, 'Tool history · 1 calls');
   assert.ok(!current.open);
   current.open = true;
   const resume = { sequence: 3, kind: 'progress', stage: 'resumed', details: { experimentId: 'second' } };
@@ -120,5 +120,5 @@ test('tool history follows experiment and resume boundaries, including partial m
   assert.equal(view.append('b', tool(5, 'end')), 'ok');
   assert.equal(view.append('b', tool(6, 'start')), 'duplicate');
   assert.equal(view.render('b'), current);
-  assert.equal(current.firstElementChild.textContent, 'Lịch sử công cụ · 2 lượt gọi');
+  assert.equal(current.firstElementChild.textContent, 'Tool history · 2 calls');
 });

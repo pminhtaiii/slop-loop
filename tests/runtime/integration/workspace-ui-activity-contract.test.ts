@@ -301,7 +301,7 @@ test('workspace UI defaults to conversation, retains the previous workspace and 
     const convRes = await fetch(ui.url + '/conversation');
     assert.equal(convRes.status, 200);
     const convText = await convRes.text();
-    assert.match(convText, /Đánh giá mã nguồn/u);
+    assert.match(convText, /Verified review/u);
     assert.equal(convText, defaultText);
     for (const workflow of ['questions', 'repair', 'triage']) {
       const path = '/conversation/' + workflow;
