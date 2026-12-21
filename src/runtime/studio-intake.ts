@@ -6,15 +6,16 @@ import { studioScope } from './workspace-ui-proxy.ts';
 import { requestTargets } from './studio-targets.ts';
 import { createExtractor, type IntakeProvider } from './studio-intake-provider.ts';
 import { permitted, extractFacts, roles, type Facts } from './studio-extraction.ts';
-import { sendJson, idOf, only, parseStart, readBody } from './workspace-ui-repair-request.ts';
+import { sendJson, idOf, isObj, only, parseStart, readBody } from './workspace-ui-repair-request.ts';
 import { startIntakeRepair } from './workspace-ui-activity-repair.ts';
 import type { WorkspaceActivityRegistry } from './workspace-ui-activity.ts';
 
-import { createClassifier, explicitRepair, uncertain } from './studio-routing.ts';
-import { pendingQuestion, reserveAutoQuestion } from './studio-question-sessions.ts';
+import { createClassifier, explicitRepair, uncertain, affirmativeRepair, singleSubject } from './studio-routing.ts';
+import { pendingQuestion, reserveAutoQuestion, currentSubject, trackerFor, type Tracked } from './studio-question-sessions.ts';
 import { startIntakeQuestion } from './workspace-ui-activity-questions.ts';
 
 interface Draft {
+  reference?: Tracked;
   readonly mode: 'auto' | 'repair';
   confirm?: boolean;
   reselect?: boolean;
@@ -107,7 +108,7 @@ export function createIntake(
     const { selection, version, mode } = b;
     const text = permitted(b['text']);
     if (
-      !only(b, ['selection', 'version', 'mode', 'text', 'idempotencyKey']) ||
+      !only(b, ['selection', 'version', 'mode', 'text', 'idempotencyKey', 'reference']) ||
       !text ||
       text.includes(token) ||
       (mode !== 'auto' && (mode !== 'repair' || !url)) ||
@@ -116,10 +117,15 @@ export function createIntake(
       (version !== 1 && version !== 2 && version !== 3)
     )
       return refuse();
+    const ref = b['reference'];
+    const affirmative = req.headers['x-studio-thread'] === '1' && affirmativeRepair(text);
+    if (ref !== undefined && (!affirmative || mode !== 'auto' || version !== 1 || !isObj(ref) || !only(ref, ['sessionId', 'turnId', 'version', 'activityId']))) return refuse();
     const hash = createHash('sha256')
-      .update(JSON.stringify([mode, selection, text]))
+      .update(JSON.stringify([mode, selection, text, ref]))
       .digest('hex');
     if (draft?.hashes[version - 1]) return hash === draft.hashes[version - 1] ? reply(draft) : refuse(409);
+    if (affirmative && version === 1 && mode === 'auto' && !ref) return refuse(409);
+    if (affirmative && pendingRepairs.has(scope)) return refuseRetry(res);
     if (!draft && ((pendingRepairs.has(scope) && (mode === 'repair' || explicitRepair(text))) || (mode === 'auto' && pendingQuestion(activity, scope, text, key))))
       return sendJson(res, 409, { ok: false, error: { code: 'INTAKE_BUSY', message: 'Check the current task before starting another.' } });
     if (pendingRepairs.has(scope) && (mode === 'repair' || explicitRepair(text))) return refuseRetry(res);
@@ -138,7 +144,29 @@ export function createIntake(
     const d = draft;
     // A full draft replaces its text on Send. A missing fact extends the original.
     const editing = !!d.spans;
-    const input = version === 1 || editing ? text : d.text + '\n' + text;
+    let input = version === 1 || editing ? text : d.text + '\n' + text;
+    if (isObj(ref)) {
+      const q = trackerFor(activity).get(idOf(ref['sessionId']) ?? '');
+      const subject = q?.subject;
+      if (
+        !q ||
+        !subject ||
+        q.ownerScope !== scope ||
+        q.ver !== ref['version'] ||
+        q.turnId !== ref['turnId'] ||
+        q.activityId !== ref['activityId'] ||
+        q.activityId !== subject.activityId ||
+        subject.selection !== selection ||
+        subject.claimed ||
+        !singleSubject(subject.text)
+      ) {
+        stop(d, 'manual');
+        return refuse(409);
+      }
+      subject.claimed = identity;
+      d.reference = q;
+      input = text + '\n' + subject.text;
+    }
     d.hashes.push(hash);
     d.state = 'extracting';
     // Only the submitting connection owns this version. Losing a status read must not cancel it.
@@ -158,14 +186,18 @@ export function createIntake(
     if (mode === 'auto' && version === 1) {
       if (!initial || !eligible()) return manual();
       d.target = initial.target.name;
+      const q = d.reference;
+      const sourceUrl = questionUrl();
+      if (affirmative && (!q || !sourceUrl || !(await currentSubject(q, sourceUrl, token).catch(() => false)))) return manual();
       const decision = await classify(input, d.activityId, signal).catch(() => undefined);
       if (!eligible()) return manual();
       if (decision === 'question') {
-        if (!questionUrl() || uncertain(input)) return manual();
+        if (affirmative || !questionUrl() || uncertain(input)) return manual();
         const current = await targets.resolve(req, selection).catch(() => undefined);
         if (!current?.target.questionId || !eligible()) return manual();
         const reservation = reserveAutoQuestion(activity, scope, d.activityId, input, current.fetch, key);
         if (!reservation) return manual();
+        if (req.headers['x-studio-thread'] === '1') reservation.t.subject = { text, selection, activityId: d.activityId };
         activity.emit(d.activityId, { kind: 'started', stage: 'intake', summary: 'Ask codebase for ' + d.target });
         d.state = 'started';
         d.sessionId = reservation.sid;
@@ -175,13 +207,13 @@ export function createIntake(
       if (decision !== 'repair' && decision !== 'draft') return manual();
       d.confirm = decision === 'draft';
       d.suggestion = 'repair';
-      if (!explicitRepair(input) || !activity.bindIntake(d.activityId, 'repair')) return manual();
+      if ((!affirmative && !explicitRepair(input)) || !activity.bindIntake(d.activityId, 'repair')) return manual();
       activity.emit(d.activityId, { kind: 'started', stage: 'intake', summary: 'Fix bug for ' + d.target });
     }
     const repairEligible = () => eligible() && provider?.allowed === true;
     if (!initial?.target.repair && mode === 'repair') d.reselect = true;
     if (!initial?.target.repair || !url || !repairEligible()) return manual();
-    if (mode === 'auto' && version > 1 && !explicitRepair(input)) return manual();
+    if (mode === 'auto' && version > 1 && (d.reference ? (editing ? input !== d.text : uncertain(text)) : !explicitRepair(input))) return manual();
     // A low-confidence draft completed on the second extraction can only be confirmed unchanged.
     if (version === 3 && (!editing || input !== d.text)) return manual();
     d.target = initial.target.name;
@@ -200,6 +232,9 @@ export function createIntake(
       }, 900000).unref();
       return reply(d);
     }
+    const sourceUrl = questionUrl();
+    const q = d.reference;
+    if (q && (!sourceUrl || q.subject?.claimed !== identity || trackerFor(activity).get(q.studioId ?? '') !== q || !(await currentSubject(q, sourceUrl, token).catch(() => false)))) return manual();
     const selected = await targets.resolve(req, selection).catch(() => undefined);
     if (!selected?.target.repair && mode === 'repair') d.reselect = true;
     if (!selected?.target.repair || !repairEligible()) return manual();
@@ -211,7 +246,7 @@ export function createIntake(
     });
     if (!body) return manual();
     const owner = await selected.prepareRepair().catch(() => undefined);
-    if (!owner || !repairEligible() || pendingRepairs.has(scope)) {
+    if (!owner || (q && (q.active || q.expired || q.unknown || q.activityId !== q.subject?.activityId)) || !repairEligible() || pendingRepairs.has(scope)) {
       await selected.discard();
       return manual();
     }
@@ -226,7 +261,7 @@ export function createIntake(
       d.state = 'started';
       d.reconcile = undefined;
       pending.id = id;
-      if (!provisional && pendingRepairs.get(scope) === pending) pendingRepairs.delete(scope);
+      if (req.headers['x-studio-thread'] !== '1' && !provisional && pendingRepairs.get(scope) === pending) pendingRepairs.delete(scope);
     };
     const lookup = targets.findExperiment;
     if (lookup)

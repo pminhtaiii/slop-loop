@@ -1,5 +1,11 @@
+import { threadTriage } from './thread-triage.ts';
+import { threadIntake } from './thread-intake.ts';
+import { threadRepair } from './thread-repair.ts';
 // Read the authoritative answer after the admitted question activity finishes.
 export const threadQuestions = String.raw`
+${threadRepair}
+${threadTriage}
+${threadIntake}
 async function questionActivity(t, id, status) {
   const response = await fetch('/api/activity/' + encodeURIComponent(id), {
     headers: { 'x-operator-token': token },
@@ -59,10 +65,37 @@ function answer(t, snap, revision) {
 }
 async function submit(t, text) {
   const signal = t.controller.signal;
-  const key = crypto.randomUUID();
-  const prior = t.question;
+  const key = t.revision?.key || crypto.randomUUID();
+
+  const affirmative = /^(?:(?:ok(?:ay)?|yes)[, ]+)?(?:please )?(?:fix|repair) (?:it|this|that)[.!]*$/iu.test(text);
+  const explicit = /^(?:fix|repair)\b/iu.test(text);
+  if (!t.revision && affirmative && (!t.question?.citations?.length || t.question.clarification)) {
+    append(
+      t,
+      el(
+        'p',
+        tr(
+          'Which problem should I fix? Include what happened and what you expected.',
+          'Bạn muốn sửa vấn đề nào? Hãy nêu kết quả thực tế và kết quả mong đợi.',
+        ),
+      ),
+    );
+    return;
+  }
+  const prior = t.revision || explicit || affirmative ? null : t.question;
+  const q = t.question;
+  const reference =
+    affirmative && q && !t.revision
+      ? { sessionId: q.sessionId, activityId: q.activityId, turnId: q.turnId, version: q.sessionVersion }
+      : undefined;
+
   const status = append(t, el('p', tr('Checking request…', 'Đang kiểm tra yêu cầu…')));
   try {
+    if (t.assessment || (!t.revision && /^(?:please )?triage(?:\s|:|$)/iu.test(text))) {
+      t.question = null;
+      return await triageThread(t, text, status);
+    }
+    if (!prior && !reference) t.question = null;
     const receipt = prior
       ? await request(
           'conversations/questions/' +
@@ -81,9 +114,17 @@ async function submit(t, text) {
         )
       : await request(
           'conversations/intake',
-          { selection: t.project.selection, mode: 'auto', text, version: 1, idempotencyKey: key },
+          {
+            selection: t.project.selection,
+            mode: 'auto',
+            reference,
+            text,
+            version: t.revision?.version || 1,
+            idempotencyKey: key,
+          },
           signal,
         );
+    if (clarification(t, receipt, key)) return;
     if (receipt.state === 'manual' || receipt.state === 'cancelled') {
       append(
         t,
@@ -97,7 +138,8 @@ async function submit(t, text) {
       );
       return;
     }
-    if (!receipt.sessionId || !receipt.activityId) throw Error();
+    if (!receipt.activityId) throw Error();
+    if (!receipt.sessionId) return await followRepair(t, receipt, key, status);
     await questionActivity(t, receipt.activityId, status);
     const snap = await request('conversations/questions/' + encodeURIComponent(receipt.sessionId), null, signal);
     if (
@@ -109,6 +151,20 @@ async function submit(t, text) {
     t.question = snap;
     t.pending = !!snap.clarification;
     answer(t, snap, t.project.revision);
+  } catch (error) {
+    if (error.status !== 409) throw error;
+    delete t.revision;
+    t.pending = false;
+    append(
+      t,
+      el(
+        'p',
+        tr(
+          'Check the current project and any pending plan. Ask a fresh question or describe one repair.',
+          'Kiểm tra dự án và kế hoạch đang chờ. Đặt câu hỏi mới hoặc mô tả một lỗi.',
+        ),
+      ),
+    );
   } finally {
     status.remove();
   }

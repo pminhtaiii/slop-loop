@@ -1,3 +1,5 @@
+import { requestTargets } from './studio-targets.ts';
+import { permitted } from './studio-extraction.ts';
 /** Independent UC-01 conversation transport. Wraps canonical HTTP operations; never grants repair or consent. */
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -22,6 +24,7 @@ type ObjectValue = Record<string, unknown>;
 interface Operation {
   readonly scope: string;
   readonly target: string;
+  readonly selection?: string;
   readonly created: number;
   finished: number | undefined;
   taskId: string | undefined;
@@ -173,7 +176,7 @@ function project(value: unknown): ObjectValue {
 /** Mount after normal Studio admission. This handler also enforces its loopback, origin and operator boundaries. */
 export function createConversationTriageRoutes(ctx: ConversationTriageContext): (req: IncomingMessage, res: ServerResponse, path: string, scope: string) => Promise<boolean> {
   const operations = new Map<string, Operation>();
-  const tasks = new Map<string, { scope: string; target: string }>();
+  const tasks = new Map<string, { scope: string; target: string; selection?: string }>();
   const now = ctx.now ?? Date.now;
   const request = ctx.fetch ?? globalThis.fetch;
   function removeOperation(id: string): void {
@@ -248,7 +251,7 @@ export function createConversationTriageRoutes(ctx: ConversationTriageContext): 
         op.result = result;
         const prior = tasks.get(op.taskId);
         if (prior && (prior.scope !== op.scope || prior.target !== op.target)) throw new Error('INVALID_OWNER_BINDING');
-        tasks.set(op.taskId, { scope: op.scope, target: op.target });
+        tasks.set(op.taskId, { scope: op.scope, target: op.target, ...(op.selection ? { selection: op.selection } : {}) });
       }
     } catch (error) {
       op.result = failure(error instanceof Error && error.message === 'INVALID_EVIDENCE' ? 'error' : 'uncertain');
@@ -349,6 +352,20 @@ export function createConversationTriageRoutes(ctx: ConversationTriageContext): 
     }
     const body = await parseBody(req);
     const issue = object(body?.['issue']);
+    const selection = body?.['selection'];
+    if (body && (req.headers['x-studio-thread'] === '1' || selection !== undefined || binding?.selection)) {
+      const input = answer && Array.isArray(body['answers']) ? body['answers'][0] : issue['body'];
+      const selected = await requestTargets(req)
+        ?.resolve(req, selection)
+        .catch(() => undefined);
+      const repo = selected?.target.repair?.repositoryId ?? selected?.target.questionId;
+      if (typeof selection !== 'string' || (answer && selection !== binding?.selection) || !repo || !permitted(input) || String(input).includes(ctx.operatorToken)) {
+        send(res, 409, 'STALE_SNAPSHOT');
+        return true;
+      }
+      body['repositoryId'] = repo;
+      issue['title'] = String(input).slice(0, 120);
+    }
     if (
       !body ||
       typeof body['idempotencyKey'] !== 'string' ||
@@ -379,7 +396,7 @@ export function createConversationTriageRoutes(ctx: ConversationTriageContext): 
       return true;
     }
     const activityId = allocation.activityId;
-    const op: Operation = { scope, target, created: now(), finished: undefined, taskId: undefined, done: false, result: undefined };
+    const op: Operation = { scope, target, ...(typeof selection === 'string' ? { selection } : {}), created: now(), finished: undefined, taskId: undefined, done: false, result: undefined };
     operations.set(activityId, op);
     ctx.activity.emit(activityId, { kind: 'started', stage: 'admitted', summary: 'Triage operation admitted.' });
     send(res, 202, { activityId });

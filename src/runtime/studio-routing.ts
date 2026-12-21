@@ -74,3 +74,11 @@ export function uncertain(input: string): boolean {
     .replace(/^(does|do) ([^?.!;,]+ use [^?.!;,]+) or ((?:(?:a|an|the) (?:[\w-]+ )?)?[\w-]+)\?$/u, '$1 $2 $3?');
   return /\b(?:fix|repair|no|not|never|don't|do not|won't|can't|shouldn't|then|and also|or|change|modify|edit|delete)\b/u.test(text);
 }
+
+/** A follow-up may supply intent, never the subject or repair facts. */
+export function affirmativeRepair(input: string): boolean {
+  return /^(?:(?:ok(?:ay)?|yes)[, ]+)?(?:please )?(?:fix|repair) (?:it|this|that)[.!]*$/u.test(normalize(input));
+}
+export function singleSubject(input: string): boolean {
+  return !uncertain(input) && !/[?].*[?]|\b(?:and|also|both|another|either|these|those|they|them|issues|bugs)\b/u.test(normalize(input));
+}

@@ -1,4 +1,3 @@
-/** Conversational UC-03 repair & UC-05 approval HTTP/SSE route handler for Studio. */
 import { admitView, answerView } from './workspace-ui-repair-evidence.ts';
 import { commentarySeenSet, emitRepairOutcomeNotice, emitRepairStartNotices, progressProjector, projectRepair, repairEmitter } from './workspace-ui-repair-projection.ts';
 import { requestTargets, type StructuredSlot } from './studio-targets.ts';
@@ -307,10 +306,10 @@ export async function handleConversationRepairRoute(req: IncomingMessage, res: S
         sendJson(res, 200, { ok: true, result: { experiment: exp, liveActivityId: live } });
         return true;
       }
-      // Release only the matching terminal admission.
       if (targets?.pendingRepairs.get(callerScope)?.id === rawId && typeof exp['status'] === 'string' && ['completed', 'failed', 'incomplete', 'implemented-unverified'].includes(exp['status'])) {
         targets.pendingRepairs.delete(callerScope);
       }
+      if (req.headers['x-studio-thread'] === '1') return (sendJson(res, 200, { ok: true, result: { experiment: exp } }), true);
     }
     if (up.ok && up.status < 400) sendJson(res, up.status, up.body ?? { ok: true, result: null });
     else {

@@ -1,0 +1,39 @@
+export const threadRepair = String.raw`
+async function followRepair(t, receipt, key, status) {
+  const signal = t.controller.signal;
+  t.pending = t.locked = true;
+  status.textContent = tr('Following isolated repair…', 'Đang theo dõi lần sửa trong môi trường cô lập…');
+  await questionActivity(t, receipt.activityId, status);
+  const latest = await request('conversations/intake', { idempotencyKey: key, action: 'status' }, signal);
+  if (latest.activityId !== receipt.activityId) throw Error();
+  if (latest.state === 'manual') {
+    t.locked = t.pending = false;
+    append(
+      t,
+      el('p', tr('No repair started. Check the host and selected project.', 'Chưa bắt đầu sửa lỗi. Kiểm tra máy chủ và dự án.')),
+    );
+    return;
+  }
+  if (!latest.experimentId) throw Error();
+  const path = 'conversations/repairs/' + encodeURIComponent(latest.experimentId);
+  const state = await request(path, null, signal);
+  const experiment = state.experiment || state;
+  if (experiment.id !== latest.experimentId || !Number.isSafeInteger(experiment.version)) throw Error();
+  t.repair = { path, experiment, activityId: receipt.activityId };
+  displayRepair(t, experiment);
+}
+function displayRepair(t, experiment) {
+  const card = append(t, el('section'));
+  for (const m of experiment.milestones || []) {
+    if (['plan_proposed', 'baseline_completed', 'reproduction_completed'].includes(m.kind) && typeof m.summary === 'string') {
+      card.append(el('p', m.summary, 'talk'));
+    }
+  }
+  if (experiment.status === 'waiting-approval') {
+    card.append(el('strong', tr('Waiting for plan approval', 'Đang chờ phê duyệt kế hoạch')));
+    return;
+  }
+  t.pending = t.locked = !['failed', 'completed', 'incomplete', 'implemented-unverified'].includes(experiment.status);
+  card.append(el('p', tr('Repair status: ', 'Trạng thái sửa lỗi: ') + experiment.status));
+}
+`;
