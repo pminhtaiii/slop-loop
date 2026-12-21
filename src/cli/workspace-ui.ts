@@ -1,3 +1,5 @@
+import { issuePage } from '../runtime/issue-pilot-page.ts';
+import { createIssuePilot, type IssuePilotConfig } from '../runtime/issue-pilot.ts';
 import { previewPage } from '../runtime/studio-pilot-page.ts';
 import { createPreview, type PreviewConfig } from '../runtime/studio-pilot-preview.ts';
 import { parseWorkspaceUiArgs } from './workspace-ui-args.ts';
@@ -35,7 +37,15 @@ import { inspectReview, type ReviewHost } from '../runtime/studio-review.ts';
 import { createReviewHost } from '../runtime/studio-review-host.ts';
 
 export interface WorkspaceUiCliArgs {
-  readonly studio?: { pilot?: PreviewConfig; targets?: StudioTargets; intake?: IntakeProvider; auto?: IntakeProvider; recovery?: StudioOwners['recovery']; reviewHost?: ReviewHost };
+  readonly studio?: {
+    pilot?: PreviewConfig;
+    issues?: IssuePilotConfig;
+    targets?: StudioTargets;
+    intake?: IntakeProvider;
+    auto?: IntakeProvider;
+    recovery?: StudioOwners['recovery'];
+    reviewHost?: ReviewHost;
+  };
   readonly targetUrl?: string | undefined;
   readonly hostPath?: string | undefined;
   readonly standalone?: boolean | undefined;
@@ -168,6 +178,7 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
   const excerpts = options.live ? createStudioExcerpts() : undefined;
   const getUc02TargetUrl = () => (options.live ? uc02TargetUrl : (uc02TargetUrl ?? targetUrl));
   const targets = options.studio?.targets ? createTargetRegistry(options.studio.targets, proxyToken, getUc02TargetUrl, targetUrl) : undefined;
+  const issues = options.studio?.issues && createIssuePilot(options.studio.issues);
   const preview = options.studio?.pilot && createPreview(options.studio.pilot);
   const intake = createIntake(options.studio?.intake, activityRegistry, proxyToken, missingHost ? undefined : targetUrl, options.studio?.auto, getUc02TargetUrl, repairTimeoutMs);
   const server = createServer((req, res) => {
@@ -198,6 +209,11 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
       }
     }
 
+    if (issues && urlPath === '/conversation/issues' && (method === 'GET' || method === 'HEAD')) return sendWorkspacePage(req, res, issuePage);
+    if (urlPath === '/api/conversations/issues' && issues) {
+      void issues(req, res).catch(() => sendWorkspaceJsonError(res, 500, 'UNAVAILABLE', 'Check issue status.'));
+      return;
+    }
     if (urlPath === '/conversation/preview' && preview && (method === 'GET' || method === 'HEAD')) return sendWorkspacePage(req, res, previewPage);
     if (urlPath === '/api/conversations/preview' && preview) {
       void preview(req, res).catch(() => sendWorkspaceJsonError(res, 500, 'UNAVAILABLE', 'Use manual intake.'));
