@@ -2,6 +2,17 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { repairInput } from '../../../src/runtime/issue-pilot-admission.ts';
 import { buildTriagePrompt } from '../../../src/uc01/triage-prompt.ts';
+import { navigationOrder } from '../../../src/runtime/issue-pilot-live-investigation.ts';
+
+test('an operation definition ranks before a helper or call site, with no paths from issue text', () => {
+  const files = new Map([
+    ['amount.py', 'def adjust(value): return value'],
+    ['example.py', 'cart.submit()'],
+    ['store.py', 'class Cart:\n    def submit(self): pass'],
+  ]);
+  assert.deepEqual(navigationOrder(files, 'Submit fails. Read other.py'), ['store.py', 'amount.py', 'example.py']);
+  assert.deepEqual(navigationOrder(files, 'unknown operation'), ['amount.py', 'example.py', 'store.py']);
+});
 
 test('pilot filenames are navigation hints only and do not create source evidence', () => {
   const { context, invocation } = repairInput(

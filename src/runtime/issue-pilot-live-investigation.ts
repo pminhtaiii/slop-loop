@@ -26,6 +26,18 @@ interface Options extends Pick<IssueSource, 'source' | 'revision' | 'repositoryI
 const pricing = { pricingId: 'pilot-tokens-v1', inputRate: 1, outputRate: 1, denominator: 1 };
 const ceiling = { pricingId: pricing.pricingId, inputTokens: 32768, outputTokens: 4096, totalTokens: 36864, costUnits: 36864 };
 
+/** Order only the registered paths. Never send source text or issue-supplied paths as hints. */
+export function navigationOrder(files: ReadonlyMap<string, string>, report: string): string[] {
+  const terms = new Set(report.toLowerCase().match(/[a-z_][a-z0-9_]*/gu));
+  const matches = new Set<string>();
+  for (const [file, source] of files) {
+    for (const match of source.matchAll(/^[ \t]*(?:async +)?def +([a-zA-Z_]\w*) *\(/gmu)) {
+      if (match[1] && terms.has(match[1].toLowerCase())) matches.add(file);
+    }
+  }
+  return [...files.keys()].sort().sort((a, b) => Number(matches.has(b)) - Number(matches.has(a)));
+}
+
 export function createLiveInvestigation({ budget, source, storeRoot, apiKey, model, permitsText, onDiagnostic, revision, repositoryId, commit }: Options): {
   investigation: Investigation;
   assess: Assess;
@@ -39,14 +51,8 @@ export function createLiveInvestigation({ budget, source, storeRoot, apiKey, mod
     signal.throwIfAborted();
     if (context.repositoryId !== repositoryId || context.workspaceId !== commit || context.repositorySnapshotDigest !== revision || !matchesStore(source, revision))
       throw Error('UC01 stale registration');
-    const snapshotManifest = new Map(
-      readdirSync(source).map(path => [
-        path,
-        createHash('sha256')
-          .update(readFileSync(join(source, path)))
-          .digest('hex'),
-      ]),
-    );
+    const contents = new Map(readdirSync(source).map(path => [path, readFileSync(join(source, path))]));
+    const snapshotManifest = new Map([...contents].map(([path, bytes]) => [path, createHash('sha256').update(bytes).digest('hex')]));
     const verifySnapshot = async () => !signal.aborted && !budget.signal.aborted && matchesStore(source, revision);
     const excerptStore = context.continuation ? pending.get(context.taskId) : new Map<string, string>();
     if (!excerptStore) throw Error('UC01 continuation expired');
@@ -62,7 +68,7 @@ export function createLiveInvestigation({ budget, source, storeRoot, apiKey, mod
       groq,
       gemini: !groq,
       pilot: true,
-      pilotFiles: [...snapshotManifest.keys()].sort(),
+      pilotFiles: navigationOrder(new Map([...contents].map(([path, bytes]) => [path, bytes.toString('utf8')])), invocation.issue.originalReport),
       repair: repair && !context.continuation,
       apiKey,
       model,
