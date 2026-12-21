@@ -1,3 +1,4 @@
+import { threadOutcome } from './thread-outcome.ts';
 import { threadApprovalView } from './thread-approval-view.ts';
 import { threadDecisionState } from './thread-decision-state.ts';
 import { threadApproval } from './thread-approval.ts';
@@ -6,6 +7,7 @@ export const threadRepair = String.raw`
 ${threadApprovalView}
 ${threadDecisionState}
 ${threadApproval}
+${threadOutcome}
 async function followRepair(t, receipt, key, status) {
   const signal = t.controller.signal;
   t.pending = t.locked = true;
@@ -39,6 +41,10 @@ async function displayRepair(t, experiment) {
       return;
     }
   }
+  if (['failed', 'completed', 'incomplete', 'implemented-unverified'].includes(experiment.status)) {
+    t.pending = t.locked = false;
+    return displayOutcome(t, experiment, t.repair.prior);
+  }
   const card = append(t, el('section'));
   for (const m of experiment.milestones || []) {
     if (['plan_proposed', 'baseline_completed', 'reproduction_completed'].includes(m.kind) && typeof m.summary === 'string') {
@@ -49,7 +55,7 @@ async function displayRepair(t, experiment) {
     card.append(el('strong', tr('Waiting for plan approval', 'Đang chờ phê duyệt kế hoạch')));
     return;
   }
-  t.pending = t.locked = !['failed', 'completed', 'incomplete', 'implemented-unverified'].includes(experiment.status);
+  t.pending = t.locked = true;
   card.append(el('p', tr('Repair status: ', 'Trạng thái sửa lỗi: ') + experiment.status));
 }
 `;
