@@ -1,3 +1,4 @@
+import type { QuestionOwner } from './issue-pilot-answer.ts';
 import { logQuestionInitializationFailure } from './workspace-ui-question-log.ts';
 import type { StudioExcerpts } from './studio-question-excerpts.ts';
 /**
@@ -110,6 +111,7 @@ export function resolveLiveUc02Artifacts(options: {
 }
 
 export interface LiveUc02Upstream {
+  readonly openOwner: () => Promise<QuestionOwner>;
   readonly url: string;
   readonly retrievalMode: 'host-onnx' | 'fallback-lexical';
   readonly close: () => Promise<void>;
@@ -189,6 +191,7 @@ export async function createLiveUc02Upstream(options: {
 
   let initPromise: Promise<{ readonly service: QuestionService; readonly close: () => Promise<void> } | { readonly error: string }> | undefined;
   let initialized: { readonly service: QuestionService; readonly close: () => Promise<void> } | undefined;
+  let ownerView: QuestionOwner | undefined;
   let closed = false;
 
   async function ensureInner(): Promise<{ readonly service: QuestionService } | { readonly error: string }> {
@@ -304,6 +307,7 @@ export async function createLiveUc02Upstream(options: {
           });
 
           const activeService = service;
+          ownerView = { service: activeService, binding: currentBinding, profileId: QUESTION_DEFAULT_PROFILE_ID, configDigest: activeHost.configurationDigest(profile) };
           const bundle = {
             service: activeService,
             close: async () => {
@@ -399,6 +403,11 @@ export async function createLiveUc02Upstream(options: {
 
   return {
     url: httpServer.origin,
+    openOwner: async () => {
+      const current = await ensureInner();
+      if ('error' in current || !ownerView || closed) throw Error('question owner unavailable');
+      return ownerView;
+    },
     retrievalMode: hostTier === 'host' ? 'host-onnx' : 'fallback-lexical',
     close: async () => {
       await httpServer.close().catch(() => undefined);
