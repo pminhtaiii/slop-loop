@@ -4,7 +4,7 @@
 
 **Blocked by:** 02
 
-**Status:** pending-dependencies
+**Status:** in-progress
 
 Cover stories 8, 9, 12 in ../spec.md. Use the Studio browser and HTTP/SSE checks with controlled owners in Testing Decisions. Apply ../contracts/decisions.md.
 
