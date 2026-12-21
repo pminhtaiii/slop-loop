@@ -18,4 +18,6 @@ For relevant changes the contributor completion command checks the public origin
 
 Existing `test:e2e*` scripts in package.json also require permission. Each CI tier verifies the complete report against its journey inventory. Completion requires the workflow associated with this branch’s open PR to development. Results on a different PR at the same SHA cannot satisfy this check.
 
-Run `node --test tests/ci/e2e-policy.test.mjs tests/ci/e2e-evidence.test.mjs` for the offline policy and workflow checks.
+Readiness, paired merge and contributor completion use the same PR-specific evidence. After adoption, the contributor tool independently runs the standalone approval policy from the PR's development base. This checks protected changes even if a candidate workflow omits the policy step. Use a trusted checkout for the contributor tool. These checks do not govern direct merges outside the tool.
+
+Run `node --test tests/ci/e2e-policy.test.mjs tests/ci/e2e-evidence.test.mjs tests/ci/studio-guards.test.mjs` for the offline policy and workflow checks.

@@ -1,3 +1,4 @@
+import { studioChecks } from './e2e-completion.mjs';
 import { preflight } from './pr-workflow-preflight.mjs';
 import { observeReviewPolicy, query } from './pr-workflow-review-policy.mjs';
 import { spawnSync } from 'node:child_process';
@@ -212,7 +213,8 @@ export async function runWorkflow(args, dependencies = {}) {
       throw new Error(record.reason);
     }
     const pages = json('api', '--paginate', '--slurp', `repos/${remote}/commits/${head}/check-runs?per_page=100`);
-    const result = assess({ head, pr, checks: pages.flatMap(page => page.check_runs), convention: record.conventionVersion, publicationMode: record.publicationMode });
+    const studio = pr?.headRefOid === head ? studioChecks(repo.root, git, head, pr.number) : [];
+    const result = assess({ head, pr, studio, checks: pages.flatMap(page => page.check_runs), convention: record.conventionVersion, publicationMode: record.publicationMode });
     Object.assign(record, { pr: pr.number, url: pr.url, head, status: result.status, observation: result });
     record.reviewPolicy = observeReviewPolicy({ git, head, pr });
     delete record.reason;

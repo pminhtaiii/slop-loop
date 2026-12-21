@@ -27,11 +27,17 @@ test('observed Studio checks surface current failures for repair without blockin
     const e = evidence();
     const job = { ...e.checks[0], name, id: 101, conclusion: 'failure' };
     e.checks.push(job);
+    assert.equal(assess(e).status, 'READY_FOR_HUMAN');
+    e.studio = [job];
     assert.equal(assess(e).status, 'NEEDS_FIX');
     assert.ok(assess(e).failedChecks.some(check => check.name === name));
-    e.checks.push({ ...job, id: 102, status: 'in_progress', conclusion: null });
+    e.studio = [{ ...job, id: 102, status: 'in_progress', conclusion: null }];
     assert.equal(assess(e).status, 'WAITING_CI');
-    e.checks.push({ ...job, id: 103, conclusion: name === 'e2e-policy' ? 'success' : 'skipped' });
+    e.studio = [{ ...job, id: 103, conclusion: 'skipped' }];
+    assert.equal(assess(e).status, 'NEEDS_FIX');
+    e.studio = [undefined];
+    assert.equal(assess(e).status, 'WAITING_CI');
+    e.studio = [];
     assert.equal(assess(e).status, 'READY_FOR_HUMAN');
   }
 });

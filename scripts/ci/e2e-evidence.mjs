@@ -1,3 +1,5 @@
+import { fileURLToPath } from 'node:url';
+import { resolve } from 'node:path';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { select } from '../e2e/journeys.mjs';
@@ -17,7 +19,7 @@ export function assertReport(tier, report) {
   }
 }
 
-if (import.meta.main) {
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const tier = process.argv[2];
   assertReport(tier, JSON.parse(readFileSync('.agent-work/e2e/' + tier + '.json', 'utf8')));
 }

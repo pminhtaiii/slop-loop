@@ -1,7 +1,8 @@
+import { fileURLToPath } from 'node:url';
 /** Launch each controlled journey in a fresh process. Retain structured results only. */
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { root, select } from './journeys.mjs';
 
 export function execute(args, timeout) {
@@ -9,13 +10,12 @@ export function execute(args, timeout) {
   const env = {};
   for (const key of ['PATH', 'HOME', 'USERPROFILE', 'SYSTEMROOT', 'LOCALAPPDATA', 'APPDATA', 'TEMP', 'TMP', 'TMPDIR', 'LANG', 'XDG_RUNTIME_DIR', 'CI'])
     if (process.env[key]) env[key] = process.env[key];
-  const child = spawnSync(process.execPath, args, { cwd: root, timeout, killSignal: 'SIGKILL', encoding: 'utf8', env, maxBuffer: 4 * 1024 * 1024 });
-  const status = child.error?.code === 'ETIMEDOUT' ? 'timeout' : child.error || child.status !== 0 ? 'failed' : 'passed';
-  const frame = (child.stderr + child.stdout).match(/(?:[\w-]+\.)+(?:mjs|ts):\d+:\d+/u)?.[0];
-  return { status, code: child.status, elapsedMs: Date.now() - start, ...(status !== 'passed' && frame ? { frame } : {}) };
+  const child = spawnSync(process.execPath, [join(root, 'scripts/e2e/supervise.mjs'), String(timeout), ...args], { cwd: root, encoding: 'utf8', env });
+  if (child.status !== 0) throw Error('Journey supervisor failed. Stopping the suite before starting another file.');
+  return { ...JSON.parse(child.stdout), elapsedMs: Date.now() - start };
 }
 
-if (import.meta.main) {
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const args = process.argv.slice(2);
   const selected = select(args);
   if (!selected.length) throw Error('No journeys selected');

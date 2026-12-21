@@ -1,3 +1,5 @@
+import { fileURLToPath } from 'node:url';
+import { resolve } from 'node:path';
 /** Shared staged and CI change policy. CI runs the copy from the PR base. */
 import { execFileSync, spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -5,7 +7,17 @@ import { createInterface } from 'node:readline/promises';
 
 const guarded =
   /^(?:tests\/e2e\/|scripts\/(?:pilot|e2e)\/|tests\/runtime\/(?:support\/|integration\/(?:.*\.browser\.mjs|(?:issue-|studio-|question-conversation|interrupted-provider-recovery-restart).*)|unit\/uc03-(?:repair|graph)\.test\.ts)|scripts\/(?:ci\/e2e-policy|agents\/e2e-completion)\.mjs$|tests\/ci\/e2e-policy\.test\.mjs$|\.github\/workflows\/end-to-end\.yml$)/i;
-const protectedPath = path => guarded.test(path) || ['scripts/ci/e2e-evidence.mjs', 'tests/ci/e2e-evidence.test.mjs'].includes(path);
+const enforcement = new Set([
+  '.githooks/pre-commit',
+  'scripts/ci/e2e-evidence.mjs',
+  'tests/ci/e2e-evidence.test.mjs',
+  'tests/ci/studio-guards.test.mjs',
+  'scripts/agents/verification-receipt.mjs',
+  'scripts/agents/pr-workflow-status.mjs',
+  'scripts/agents/pr-workflow.mjs',
+  'scripts/agents/merge-pair.mjs',
+]);
+const protectedPath = path => guarded.test(path) || enforcement.has(path);
 export function relevant(paths) {
   return paths.some(
     path =>
@@ -82,7 +94,7 @@ function ci() {
   }
   appendFileSync(process.env.GITHUB_OUTPUT, 'relevant=' + relevant(fields.filter((_, i) => i % 2)) + '\n');
 }
-if (import.meta.main) {
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const mode = process.argv[2];
   if (mode === 'ci') ci();
   else if (mode === 'approve' || mode === 'staged') await staged(mode === 'approve');
