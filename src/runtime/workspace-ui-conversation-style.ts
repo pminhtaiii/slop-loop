@@ -26,7 +26,13 @@ body[data-studio-theme="obsidian"] {
 #conv-operator summary,#conv-theme {border:1px solid var(--line);border-radius:9px;background:var(--bg);padding:6px 10px;font-size:13px}
 .conv-operator-fields {display:grid;gap:6px;padding-top:8px}
 #conv-operator input {width:100%}
-#conv-theme {max-width:100%}
+.conv-theme-picker {position:relative;max-width:100%}
+#conv-theme {max-width:100%;appearance:none;padding-inline:12px 32px;cursor:pointer}
+.conv-theme-picker::after {
+  content:""; position:absolute; pointer-events:none; inset-inline-end:12px; top:50%;
+  width:7px; height:7px; border:solid currentColor; border-width:0 1.5px 1.5px 0;
+  transform:translateY(-70%) rotate(45deg);
+}
 @media(max-width:760px){#conv-operator {grid-column:1/-1;justify-self:start;width:min(100%,248px)}}
 button, input, textarea, select { font: inherit; color: inherit; }
 .repair-steps { overflow-wrap: anywhere; }

@@ -5,9 +5,11 @@ export const RAG_STYLE = `
 body.studio-chat { font-size:15px }
 body.studio-chat:not([data-studio-theme="slate"]):not([data-studio-theme="obsidian"]) { --bg:#fffefc; --soft:#f5f4ef; --line:#e5e4dd; --active:#fbe5d8; --accent:#ac4119 }
 .studio-chat .conv-sidebar { position:sticky; top:0; align-self:start; height:100dvh; overflow:auto; padding:20px 16px }
+.studio-chat .conv-brand svg {color:var(--accent)}
 .studio-chat .conv-brand {font-size:21px; margin-bottom:12px}
 .studio-chat .conv-brand:before,.rag-name:before,.task-author:before {content:"∞" / "";color:var(--accent);font: bold 29px/1 Arial}
-#rag-new,#task-new {padding:12px; text-align:left;box-shadow:0 2px 3px #27231808;border-radius:12px}
+.rag-chat #rag-new,.studio-chat:has(#task-form:not(.hidden)) #task-new {display:flex;align-items:center;justify-content:flex-start;gap:8px}
+#rag-new,#task-new {padding:12px;box-shadow:0 2px 3px #27231808;border-radius:12px}
 .studio-chat .conv-nav button:before {font:18px/1 "Segoe UI Symbol";width:20px;content:"◇";text-align:center}
 .studio-chat [data-conv-wf=questions]:before {content:"☵" !important}
 .studio-chat [data-conv-wf=triage]:before {content:"◎" !important}

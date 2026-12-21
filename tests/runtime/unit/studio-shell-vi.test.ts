@@ -43,10 +43,10 @@ test('static shell translates forms, warnings, /workspace link, and collapses op
   assert.match(html, /id="python-target"[^>]*required[^>]*disabled/u);
   assert.match(html, /id="auto-mode"/u);
   assert.match(html, /external service/u);
-  assert.match(html, /href="\/workspace"/u);
+  assert.match(html, /href="\/workspace">Previous workspace<\/a>/u);
   assert.match(html, /<button id="rag-new" class="rag-only" type="button">[\s\S]*New chat<\/button>/u);
   assert.match(html, /<button type="button" id="task-new" class="task-only"[^>]*>[\s\S]*New chat<\/button>/u);
   assert.match(html, /<button type="submit" class="primary" id="conv-submit-btn">Send<\/button>/u);
-  assert.match(html, />Previous workspace \(\/workspace\)<\/a>/u);
+  assert.match(html, /<select id="conv-theme" aria-label="Theme"/u);
   assert.match(html, />Apply token<\/button>/u);
 });
