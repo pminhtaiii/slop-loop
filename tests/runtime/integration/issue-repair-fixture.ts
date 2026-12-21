@@ -1,0 +1,179 @@
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, cpSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { computeCanonicalSha256 } from '../../../src/contracts/foundation/uc03/identity.ts';
+import { startWorkspaceUiServer } from '../../../src/cli/workspace-ui.ts';
+import { createDecisionEvaluation } from '../../../src/runtime/studio-decision.ts';
+import { recommend } from '../../../src/runtime/issue-intent.ts';
+import { createRepairLane } from '../../../src/runtime/issue-pilot-repair.ts';
+import { issueFixture, issueToken } from './issue-pilot-fixture.ts';
+import type { Outcome } from '../../../src/uc01/contracts.ts';
+
+export function repairFixture(): ReturnType<typeof setup> {
+  return setup();
+}
+async function setup() {
+  const f = issueFixture();
+  f.issue.body = 'Fix checkout applying SAVE10 twice. Two 500-cent items cost 810 cents instead of 900.';
+  f.comments.length = 0;
+  const decisions: string[] = [],
+    assessments: string[] = [],
+    calls: string[] = [];
+  const decide = createDecisionEvaluation({
+    allowed: true,
+    permitsText: () => true,
+    maxCalls: 4,
+    maxTokens: 100000,
+    maxConcurrent: 1,
+    timeoutMs: 3000,
+    complete: async body => {
+      decisions.push(body);
+      return { choice: { answer: 'repair', probabilities: { repair: 1, question: 0, other: 0 } }, inScope: { answer: true, probability: 1 }, complete: { answer: true, probability: 1 } };
+    },
+  });
+  let copy = '',
+    digest = '';
+  const options = { badTarget: false, lost: false, timeout: false, replace: false, wrongTask: false, unsupported: false };
+  const state = {
+    id: 'experiment',
+    taskId: 'owner-task',
+    runId: 'run',
+    version: 0,
+    status: 'waiting-approval',
+    submission: { repositoryId: f.config.repositoryId, checkSetId: 'pytest' },
+    milestones: [] as { kind: string; summary: string; outcome: string }[],
+    diff: { patch: '' },
+  };
+  const add = (kind: string, summary: string) => state.milestones.push({ kind, summary, outcome: 'success' });
+  const proof = () => ({ experimentDigest: digest, requiredApprovals: 'approved', targeted: 'pass', requiredRegressions: 'pass', review: 'accepted' }) as const;
+  const repair = createRepairLane({
+    ...f.config,
+    get timeoutMs() {
+      return options.timeout ? 75 : 25000;
+    },
+    checkSetId: 'pytest',
+    provenance: 'mock',
+    assess: async (invocation, context): Promise<Outcome> => {
+      assessments.push(invocation.taskId);
+      if (options.unsupported) return { status: 'denied', reasonCode: 'missing', safeMessage: 'Missing', nextAction: 'Stop', eventRef: 'event' };
+      const decision = { assertionIds: ['discount'] },
+        unknown = { known: false, summary: 'Unknown', evidenceIds: [] };
+      return {
+        status: 'assessed',
+        eventRef: 'owner-event',
+        assessment: {
+          assessmentId: 'assessment',
+          issueId: invocation.issue.id,
+          reportDigest: invocation.issue.reportDigest,
+          repositoryId: context.repositoryId,
+          repositorySnapshotDigest: context.repositorySnapshotDigest,
+          catalogId: context.catalog.id,
+          catalogVersion: context.catalog.version,
+          provenance: 'mock',
+          classification: { ...decision, value: 'defect' },
+          destination: { ...decision, value: 'repair' },
+          severity: { ...decision, value: 'undetermined', functionality: unknown, workaround: unknown, affectedUsers: unknown },
+          assertions: [{ id: 'discount', basis: 'fact', text: 'Reporter describes a double discount.', evidenceIds: ['report'] }],
+          evidenceIds: ['report'],
+          questions: [],
+          uncertainties: [],
+        },
+      };
+    },
+    admit: async (report, taskId) => ({
+      taskId,
+      repositoryId: report.repositoryId,
+      commit: report.commit,
+      revision: report.revision,
+      checkSetId: options.badTarget ? 'wrong' : 'pytest',
+      request: { source: { kind: 'bug', repositoryId: report.repositoryId, checkSetId: 'pytest', bugInput: { goal: 'Apply SAVE10 once', observedBehavior: '810', expectedBehavior: '900' } } },
+    }),
+    execute: async command => {
+      calls.push(command.kind);
+      if (options.lost) throw Error('lost');
+      if (options.timeout) {
+        await new Promise(resolve => setTimeout(resolve, 1800));
+        return { experiment: state };
+      }
+      state.version++;
+      if (options.wrongTask) state.taskId = 'other';
+      const price = () =>
+        execFileSync('python', ['-I', '-B', '-c', 'import sys;sys.path.insert(0,".");from orders import Store;print(Store().checkout([500,500],"SAVE10"))'], {
+          cwd: copy,
+          timeout: 5000,
+          encoding: 'utf8',
+        }).trim();
+      const approval = (text: string) => ({ text, presentationDigest: 'sha256:' + computeCanonicalSha256(state).replace(/^sha256:/u, ''), expectedVersion: state.version });
+      if (command.kind === 'start') {
+        copy = mkdtempSync(join(tmpdir(), 'repair-'));
+        cpSync(f.source, copy, { recursive: true });
+        if (price() !== '810') throw Error('no failure');
+        add('investigation_completed', 'Baseline reproduced and test protection digest computed');
+        add('plan_proposed', 'Apply SAVE10 once');
+        return { experiment: state, approval: approval('Reproduced 810 instead of 900. Plan: fix orders.py to apply the discount once.') };
+      }
+      if (command.kind === 'decision') {
+        if (command.request['decision'] === 'approve' && state.version === 2) add('plan_approved', 'Plan approved');
+        return { experiment: state, decision: { eventRef: 'approval-' + state.version, outcome: 'ok', expectedTaskVersion: state.version, expectedControlVersion: state.version } };
+      }
+      if (state.version === 3) {
+        const path = join(copy, 'orders.py');
+        writeFileSync(path, readFileSync(path, 'utf8').replace('apply_discount(price(items, code), code)', 'price(items, code)'));
+        state.diff.patch = '- total = apply_discount(price(items, code), code)\n+ total = price(items, code)';
+        add('patch_applied', 'Changed orders.py');
+        return { experiment: state, approval: approval('Run SAVE10 and pytest regression checks') };
+      }
+      if (price() !== '900') throw Error('discount failed');
+      execFileSync('python', ['-I', '-B', '-m', 'pytest', '-q', '-p', 'no:cacheprovider', '--noconftest', '-o', 'pythonpath=.', 'test_store.py'], {
+        cwd: copy,
+        timeout: 15000,
+        env: { SYSTEMROOT: process.env['SYSTEMROOT'], PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1' },
+      });
+      add('verification_completed', 'All verification checks passed');
+      add('review_completed', 'Reviewer accepted patch');
+      add('task_completed', 'Task completed with current evidence');
+      state.status = 'completed';
+      digest = computeCanonicalSha256(state);
+      if (options.replace) add('patch_applied', 'Replaced');
+      return { experiment: state };
+    },
+    receipt: proof,
+  });
+  const ui = await startWorkspaceUiServer({
+    port: 0,
+    standalone: true,
+    token: issueToken,
+    studio: {
+      issues: {
+        ...f.config,
+        continueIssue: async (report, action, signal) => {
+          if (action['kind'] === 'start') {
+            const scores = await decide(report.body, signal);
+            if (typeof scores === 'string' || recommend(report.body, report.comments, scores) !== 'repair-candidate') throw Error('Expected repair candidate');
+          }
+          return repair(report, action, signal);
+        },
+      },
+    },
+  });
+  const post = async (body: unknown) =>
+    (await (
+      await fetch(ui.url + '/api/conversations/issues', { method: 'POST', headers: { 'x-operator-token': issueToken, 'content-type': 'application/json' }, body: JSON.stringify(body) })
+    ).json()) as { report: { digest: string }; result: { message: string; details?: string; actions?: { label: string; action: Record<string, unknown> }[] } };
+  const { digest: binding } = (await post({ url: f.url })).report;
+  return {
+    ...f,
+    options,
+    ui,
+    decisions,
+    assessments,
+    calls,
+    close: async () => {
+      await ui.close();
+      f.close();
+      if (copy) rmSync(copy, { recursive: true, force: true });
+    },
+    send: async (action: Record<string, unknown> = { kind: 'start', key: 'trial' }) => (await post({ url: f.url, digest: binding, action })).result,
+  };
+}
