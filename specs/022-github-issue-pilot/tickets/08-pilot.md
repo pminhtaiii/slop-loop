@@ -78,3 +78,25 @@ ceilings must be zero. A provider-disabled Docker probe reproduced the
 defect and reached the model transport. This probe did not send a model
 request or earn repair credit. Approval, review and independent replay
 remain required.
+
+### Follow-up through call 143
+
+Across 43 live attempts, six passed. The ledger records zero false repair
+starts, one unnecessary prompt and zero upstream writes. Charges remain
+$0. Three additional Groq usage records are unknown. The HTTP 400 on
+call 125 retains a conservative upper bound of 1,050,624 input and 65,536
+output tokens. The two triage 429s on calls 128 and 140 each retain
+32,768 input and 4,096 output tokens.
+
+The 120B run on the original layout reproduced the defect, applied a
+patch, settled the three verification attempts and reached review after
+two delegated approval and resume pairs in Chrome. Review incorrectly
+inferred that removing a duplicate call would eliminate the discount.
+The unchanged pricing helper applies it. A follow-up coder request failed
+with HTTP 400. No delivery or independent patched replay was recorded.
+
+The next registration adds the pinned pricing helper excerpt to the
+reproduction context. Checks and grading stay unchanged. A 20B run
+reproduced the defect but proposed an invalid path. Subsequent attempts
+stopped at assessment. The operator extended the free-only window to
+189 cumulative requests through 20:30 Bangkok on 2026-12-21.

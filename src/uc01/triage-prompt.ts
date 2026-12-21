@@ -36,6 +36,8 @@ export function buildTriagePrompt(request: ModelRequest, responseLanguage: UC01R
     'Do not repeat an earlier tool request. Once sufficient, or on the last model call, assess now. Expected input validation is not a defect.',
     ...(pilot
       ? [
+          'Classify the reported behavior separately from its root cause. Concrete steps, an expected result and a conflicting observed result can support a defect report even if the exact faulty line or severity is unknown. Check for contradictory evidence. Missing impact data alone does not rule out a repair destination.',
+          'When a report names a callable operation, search its short identifier to locate the implementation. A search hit alone does not prove the call chain. Distinguish reported observations from verified source facts.',
           'When investigating an alleged code defect without relevant admitted source evidence, first issue one read or search request to inspect the store implementation. Use a short literal from the reported operation. Do not invent a path or repeat a request.',
           groq
             ? 'Supply destination.reason exactly once using a fresh ID absent from assertions. Never add destination.assertionIds. A configured destination requires basis "inference" with supporting evidenceIds. For repair both this reason and an assertion referenced by classification.assertionIds must explicitly cite "report". For an undetermined destination supply a reason with basis "unknown" and evidenceIds:[].'

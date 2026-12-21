@@ -184,7 +184,10 @@ export function admit(payload: HostModelTransportPayload, pricing: DeepSeekPrici
     system = instructions + guidance(turn.role, true, Boolean(format));
   } else if (turn) system += guidance(turn.role);
   if (request.role === 'coder' && request.configId === FREE_GROQ && target === GROQ_ENDPOINT) {
-    system = system.replace('list src or tests.', 'Prefer read_file for known paths. Use search_code for unknown paths. Do not guess directories.');
+    system = system.replace(
+      'list src or tests.',
+      'Prefer read_file for known paths. Use search_code for unknown paths. Do not guess directories. For a named entry point, read the named source file first. Use the exact repository-relative filename without a leading slash, ./ prefix, symbol or line number.',
+    );
   }
   const { caps } = payload;
   for (const value of [caps.timeoutMs, caps.maxInputTokens, caps.maxOutputTokens, caps.maxBillableTokens]) {
