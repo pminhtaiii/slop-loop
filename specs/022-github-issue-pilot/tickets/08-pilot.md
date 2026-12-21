@@ -60,3 +60,21 @@ zero-dollar task conflicts with the owner's positive reservation checks.
 No live approval, accepted review, verified delivery or independent patched
 replay occurred. The revised discussion scope prompt still needs a fresh
 live check. Acceptance remains open.
+
+### Follow-up through call 109
+
+The operator authorized another free-only window for 50 calls with a
+149-call cumulative ceiling and no paid fallback. Two attempts on the
+comment-resolved issue routed to questions. The first missed the discount
+definition. After asking for a distinct cited fact for the innermost
+calculation, the second matched all three source excerpts. The cumulative
+result is six passing attempts of 35. No new unknown usage was observed.
+
+For the repair profile, set the task config ID and pricing ID to
+`groq-free-only-v1` only after confirming a free-only Groq account. Set
+`UC03_GROQ_FREE_ONLY_CONFIRMED=yes` in the operator environment. The
+input, output, cache and overhead rates and both task and run cost
+ceilings must be zero. A provider-disabled Docker probe reproduced the
+defect and reached the model transport. This probe did not send a model
+request or earn repair credit. Approval, review and independent replay
+remain required.

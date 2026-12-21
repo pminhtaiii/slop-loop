@@ -1,3 +1,4 @@
+import { permitsProviderCost } from '../contracts/foundation/free-groq.ts';
 /**
  * The approved-plan coder admission for the real tier (`Patch`/`Repair` proposal turns).
  *
@@ -71,7 +72,7 @@ async function resolveAdmission(
   if (!fittedTokens) return undefined;
   const { maxInputTokens, maxOutputTokens, maxBillableTokens } = fittedTokens;
   const maxCostUsd = Math.min(remainingCost, task.budgetLimits.maxCostUsd, microUsd(pricing, maxInputTokens, maxOutputTokens, maxInputTokens) / 1_000_000);
-  if (!(maxCostUsd > 0)) return undefined;
+  if (!permitsProviderCost(maxCostUsd, task, current.budgetLedgers, pricing, assembly.providerIdentity, owner.policyIdentity.configId)) return undefined;
   const providerRequestId = `coder-${randomUUID()}`;
   const providerRequest: ProviderRequest = {
     providerRequestId,

@@ -1,3 +1,4 @@
+import { freeGroqIdentity } from '../../../free-groq.ts';
 import { computeCanonicalSha256 } from '../../identity.ts';
 import type { ProviderAdmissionTrustedContextV02 } from '../ports.ts';
 import type { ValidationError } from '../../v01/types.ts';
@@ -88,7 +89,11 @@ export function isProviderAdmissionTrustedContextV02(value: unknown): value is P
     return false;
   const limits = value['requestLimits'];
   if (!isPlainObject(limits) || Object.keys(limits).some(key => !LIMIT_KEYS.includes(key as (typeof LIMIT_KEYS)[number]))) return false;
-  if (!['timeoutMs', 'maxInputTokens', 'maxOutputTokens', 'maxBillableTokens'].every(key => positiveInteger(limits[key])) || !positiveNumber(limits['maxCostUsd'])) return false;
+  if (
+    !['timeoutMs', 'maxInputTokens', 'maxOutputTokens', 'maxBillableTokens'].every(key => positiveInteger(limits[key])) ||
+    !(positiveNumber(limits['maxCostUsd']) || (limits['maxCostUsd'] === 0 && freeGroqIdentity(identity['providerId'], identity['modelId'], identity['configId'])))
+  )
+    return false;
   return value['role'] === 'reviewer' ? positiveInteger(limits['maxReviewerIterations']) : limits['maxReviewerIterations'] === undefined;
 }
 

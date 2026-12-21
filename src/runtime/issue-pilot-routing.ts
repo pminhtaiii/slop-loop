@@ -35,7 +35,7 @@ export function pilotQuestion(text: string, source: string, revision: string): s
     text +
     '\nNavigation hints only: ' +
     helpers.join(', ') +
-    '\nTrace the value through each nested helper in execution order. Search and read missing definitions. Cite each transformation at its definition and call site. Identify unresolved steps.';
+    '\nTrace the value through each nested helper in execution order. Search and read missing definitions. For each distinct helper, state the rule or arithmetic it implements. Cite each transformation at its definition and call site. Include a separate cited fact for the innermost calculation before drawing conclusions. Identify unresolved steps.';
   return permitted(question) ? question : undefined;
 }
 

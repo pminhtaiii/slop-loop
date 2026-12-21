@@ -1,3 +1,4 @@
+import { freeGroqIdentity, freeGroqPricing, FREE_GROQ } from '../contracts/foundation/free-groq.ts';
 /**
  * Request construction and the shared operator-endpoint rule for the DeepSeek transport (T049).
  * Owned path: src/foundation/deepseek-transport-request.ts
@@ -186,7 +187,9 @@ export function admit(payload: HostModelTransportPayload, pricing: DeepSeekPrici
   for (const value of [caps.timeoutMs, caps.maxInputTokens, caps.maxOutputTokens, caps.maxBillableTokens]) {
     if (!isNonNegativeInteger(value) || value <= 0) return { ok: false, reason: 'UNSUPPORTED_BOUND: timeout and token bounds must be finite positive integers' };
   }
-  if (!Number.isFinite(caps.maxCostUsd) || caps.maxCostUsd <= 0) return { ok: false, reason: 'UNSUPPORTED_COST_BOUND: a finite positive cost bound is required before dispatch' };
+  const free = target === GROQ_ENDPOINT && freeGroqIdentity(request.providerId, request.modelId, request.configId) && freeGroqPricing(pricing) && request.maxCostUsd === 0 && caps.maxCostUsd === 0;
+  if (!free && (!Number.isFinite(caps.maxCostUsd) || caps.maxCostUsd <= 0 || request.configId === FREE_GROQ || freeGroqPricing(pricing)))
+    return { ok: false, reason: 'UNSUPPORTED_COST_BOUND: a finite positive cost bound is required before dispatch' };
   // JSON mode requires an explicit JSON instruction. Keep the pinned review system text intact.
   const prompt = ((target === GROQ_ENDPOINT || target === GEMINI_ENDPOINT) && request.role === 'reviewer' ? 'Return one JSON object.\n' : '') + promptFor(payload, request);
   // UTF-8 bytes upper-bound token count, so this bounds input without guessing a tokenizer.
