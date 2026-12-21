@@ -24,7 +24,7 @@ function recent() {
   const term = $('find').value.trim().toLocaleLowerCase();
   $('history').replaceChildren();
   for (const t of threads) {
-    if (!t.title.toLocaleLowerCase().includes(term)) continue;
+    if (!t.title.toLocaleLowerCase().includes(term)&&!t.issueTitle?.toLocaleLowerCase().includes(term)) continue;
     const b = el('button', t.title);
     b.title = t.title;
     if (t === current) b.setAttribute('aria-current', 'page');

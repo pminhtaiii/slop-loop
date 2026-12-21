@@ -76,6 +76,9 @@ function observeThread(t, id, status) {
     event(ev) {
       const d = ev.details || {};
       if (!stopping) draft.observe(ev, d);
+ if(['issue-triage','issue-action','assessment','admission','decision','continuation'].includes(ev.stage))status.textContent=ev.summary;
+ if(ev.kind==='waiting'&&ev.summary==='Awaiting input.')return;
+ if(ev.stage==='issue-ended')return;
       if (ev.stage === 'specialist_interrupted')
         append(
           t,

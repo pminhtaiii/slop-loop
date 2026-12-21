@@ -6,10 +6,12 @@ async function questionActivity(t, id, status) {
   const signal = t.controller.signal;
   let cursor = 0,
     retries = 0,
+    interrupted=false,
     connection,
     wake;
   const reader = {
     detach() {
+      interrupted=true;
       activity.disconnect();
       connection?.abort();
     },
@@ -69,7 +71,7 @@ async function questionActivity(t, id, status) {
             recovery.remove();
             cursor = ev.sequence;
             retries = 0;
-            if (['completed', 'waiting', 'failed'].includes(ev.kind)) return;
+            if (['completed', 'waiting', 'failed'].includes(ev.kind)) return interrupted;
           }
         }
       } catch {
@@ -77,6 +79,7 @@ async function questionActivity(t, id, status) {
       } finally {
         activity.disconnect();
       }
+      interrupted=true;
       if (++retries > 4) break;
       recovery.textContent = partial;
       append(t, recovery);

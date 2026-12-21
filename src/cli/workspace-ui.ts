@@ -1,4 +1,5 @@
 import { threadPage } from '../runtime/thread-page.ts';
+import { issueThreads } from '../runtime/issue-pilot-thread.ts';
 import { issueActivity } from '../runtime/issue-pilot-activity.ts';
 import { issuePage } from '../runtime/issue-pilot-page.ts';
 import { threadIssueTarget, createIssuePilot, type IssuePilotConfig } from '../runtime/issue-pilot.ts';
@@ -180,8 +181,9 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
   const excerpts = options.live ? createStudioExcerpts() : undefined;
   const getUc02TargetUrl = () => (options.live ? uc02TargetUrl : (uc02TargetUrl ?? targetUrl));
   const targets = options.studio?.targets ? createTargetRegistry(options.studio.targets, proxyToken, getUc02TargetUrl, targetUrl) : undefined;
+  const threadHistory = issueThreads(activityRegistry, req => studioScope(req, proxyToken));
   const issueHistory = issueActivity(activityRegistry);
-  const issues = options.studio?.issues && createIssuePilot(options.studio.issues, (req, result) => issueHistory.record(studioScope(req, proxyToken), result));
+  const issues = options.studio?.issues && createIssuePilot(options.studio.issues, (req, result) => issueHistory.record(studioScope(req, proxyToken), result), threadHistory);
   const preview = options.studio?.pilot && createPreview(options.studio.pilot);
   const intake = createIntake(options.studio?.intake, activityRegistry, proxyToken, missingHost ? undefined : targetUrl, options.studio?.auto, getUc02TargetUrl, repairTimeoutMs);
   const server = createServer((req, res) => {
@@ -248,7 +250,7 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
     }
     if (issues && urlPath.startsWith('/api/activity/')) {
       const streamId = urlPath.slice('/api/activity/'.length);
-      if (issueHistory.owns(streamId)) return activityRegistry.stream(req, res, streamId, studioScope(req, proxyToken));
+      if (threadHistory.owns(streamId) || issueHistory.owns(streamId)) return activityRegistry.stream(req, res, streamId, studioScope(req, proxyToken));
     }
     if (urlPath === '/api/studio' || /^\/api\/activity\/[a-f0-9-]{36}(?:\/result)?$/.test(urlPath)) {
       void studio.handle(req, res, urlPath).catch(() => sendWorkspaceJsonError(res, 500, 'UNAVAILABLE', 'Inspect current state.'));

@@ -58,7 +58,7 @@ function outcomeBlocker(exp, { steps, patch, verification, review }) {
           ? tr('Patch applied', 'Đã áp dụng bản sửa')
           : steps.some(m => m?.kind === 'plan_approved' && m.outcome === 'success')
             ? tr('Plan approved', 'Đã duyệt kế hoạch')
-            : tr('Repair started', 'Đã bắt đầu sửa');
+            : steps.some(m=>m?.kind==='investigation_completed'&&m.outcome==='success'&&m.summary==='Baseline reproduced and test protection digest computed')?tr('Defect reproduced','Đã tái hiện lỗi'): tr('Repair started', 'Đã bắt đầu sửa');
   const stopped = steps.findLast(
     m => m?.kind === 'task_failed' || m?.kind === 'budget_exhausted' || m?.kind === 'task_interrupted',
   );
