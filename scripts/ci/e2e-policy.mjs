@@ -5,18 +5,29 @@ import { createInterface } from 'node:readline/promises';
 
 const guarded =
   /^(?:tests\/e2e\/|scripts\/(?:pilot|e2e)\/|tests\/runtime\/(?:support\/|integration\/(?:.*\.browser\.mjs|(?:issue-|studio-|question-conversation|interrupted-provider-recovery-restart).*)|unit\/uc03-(?:repair|graph)\.test\.ts)|scripts\/(?:ci\/e2e-policy|agents\/e2e-completion)\.mjs$|tests\/ci\/e2e-policy\.test\.mjs$|\.github\/workflows\/end-to-end\.yml$)/i;
+const protectedPath = path => guarded.test(path) || ['scripts/ci/e2e-evidence.mjs', 'tests/ci/e2e-evidence.test.mjs'].includes(path);
 export function relevant(paths) {
   return paths.some(
     path =>
-      guarded.test(path) ||
+      protectedPath(path) ||
       /^(?:src\/|tests\/runtime\/|config\/|docker\/|package\.json$|pnpm-(?:lock|workspace)\.yaml$|tsconfig.*\.json$|\.githooks\/|scripts\/agents\/verification-receipt\.mjs$)/i.test(path),
   );
 }
 // Git --no-renames represents a move as deletion plus addition.
-export function protectedChanges(fields) {
+export function protectedChanges(fields, base = 'HEAD', head = '') {
   const changed = [];
   if (fields.length % 2) throw Error('Malformed staged diff');
-  for (let i = 0; i < fields.length; i += 2) if (fields[i] !== 'A' && guarded.test(fields[i + 1])) changed.push(fields[i + 1]);
+  for (let i = 0; i < fields.length; i += 2) {
+    if (fields[i] === 'A') continue;
+    const path = fields[i + 1];
+    if (protectedPath(path)) changed.push(path);
+    if (path === 'package.json') {
+      const scripts = ref => JSON.parse(git('show', ref + ':package.json')).scripts ?? {};
+      const before = scripts(base);
+      const after = fields[i] === 'D' ? {} : scripts(head);
+      if (Object.keys(before).some(key => key.startsWith('test:e2e') && before[key] !== after[key])) changed.push(path);
+    }
+  }
   return changed;
 }
 export function approved(reviews, head, author) {
@@ -61,7 +72,7 @@ function ci() {
   if (!pr || !Number.isSafeInteger(pr.number) || !pr.user?.login || ![pr.head.sha, pr.base.sha].every(s => /^[a-f0-9]{40}$/.test(s)) || git('rev-parse', 'HEAD').trim() !== pr.head.sha)
     throw Error('Invalid pull request candidate');
   const fields = changes(pr.base.sha + '...' + pr.head.sha);
-  const files = protectedChanges(fields);
+  const files = protectedChanges(fields, git('merge-base', pr.base.sha, pr.head.sha).trim(), pr.head.sha);
   if (files.length) {
     const pages = execFileSync('gh', ['api', '--paginate', '--slurp', 'repos/' + process.env.GITHUB_REPOSITORY + '/pulls/' + pr.number + '/reviews?per_page=100'], {
       encoding: 'utf8',

@@ -31,6 +31,7 @@ async function repository(t) {
   await chmod(join(root, '.githooks/pre-commit'), 0o755);
   await mkdir(join(root, 'scripts/ci'), { recursive: true });
   await copyFile(sizeChecker, join(root, 'scripts/ci/check-staged-file-size.mjs'));
+  await copyFile(resolve(repoRoot, 'scripts/ci/e2e-policy.mjs'), join(root, 'scripts/ci/e2e-policy.mjs'));
   git('config', 'core.hooksPath', '.githooks');
   return { root, env, git, runGit };
 }

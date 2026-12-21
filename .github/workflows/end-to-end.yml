@@ -63,6 +63,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: node --test scripts/e2e/run.test.mjs
       - run: pnpm test:e2e:core
+      - run: node scripts/ci/e2e-evidence.mjs core
       - name: Report core results
         if: always()
         run: |
@@ -89,6 +90,7 @@ jobs:
           run_install: false
       - run: pnpm install --frozen-lockfile
       - run: pnpm test:e2e:integration
+      - run: node scripts/ci/e2e-evidence.mjs integration
       - name: Report integration results
         if: always()
         run: |

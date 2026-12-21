@@ -16,4 +16,6 @@ Application, runtime test, configuration, dependency, hook and E2E changes trigg
 
 For relevant changes the contributor completion command checks the public origin's pull request workflow for the current SHA. All three jobs (`e2e-policy`, `e2e-core`, `e2e-integration`) must succeed. Missing, stale, skipped, pending, failed or manual-only evidence blocks completion. Refresh `origin/development` and authenticate `gh` before checking. Repository branch protection is unchanged.
 
-Run `node --test tests/ci/e2e-policy.test.mjs` for the offline policy and workflow checks.
+Existing `test:e2e*` scripts in package.json also require permission. Each CI tier verifies the complete report against its journey inventory. Completion requires the workflow associated with this branch’s open PR to development. Results on a different PR at the same SHA cannot satisfy this check.
+
+Run `node --test tests/ci/e2e-policy.test.mjs tests/ci/e2e-evidence.test.mjs` for the offline policy and workflow checks.
