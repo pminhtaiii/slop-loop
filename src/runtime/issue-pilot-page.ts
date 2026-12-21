@@ -37,6 +37,7 @@ details{margin-top:18px;padding-top:16px;border-top:1px solid var(--line);font-s
 summary{cursor:pointer;font-weight:600}
 #comments p{margin-top:18px;padding:12px 16px;background:#f6f8f6;border-radius:10px;color:var(--ink);white-space:pre-wrap}
 #journey{border-left:4px solid var(--accent)}
+#journey label{display:block;margin-top:20px}
 #journey button{margin:16px 10px 0 0}
 @media(max-width:680px){form{grid-template-columns:minmax(0,1fr)}main{padding-top:24px}nav{gap:8px}}
 </style>
@@ -78,7 +79,7 @@ function show(r){
   el('revision').textContent=['Commit '+r.commit,'Store '+r.revision,'Issue ID '+r.issueId,'Discussion digest '+r.digest].join('\n');
   report.hidden=false;
 }
-function renderJourney(result,send){
+function renderJourney(result,send,key){
   if(!result||typeof result.message!=='string')return;
   child(journey,'h2',result.message);
   if(typeof result.details==='string')child(journey,'pre',result.details);
@@ -90,6 +91,15 @@ function renderJourney(result,send){
   if(Array.isArray(result.actions))for(const item of result.actions){
     if(item&&typeof item.label==='string'&&item.action&&typeof item.action==='object'&&!Array.isArray(item.action))
       child(journey,'button',item.label).onclick=()=>send(item.action);
+  }
+  if(typeof result.question==='string'){
+    const label=child(journey,'label',result.question);
+    const input=child(label,'input','');input.required=true;input.maxLength=1024;input.autocomplete='off';
+    const submit=child(journey,'button','Submit clarification');
+    submit.onclick=()=>{
+      input.setCustomValidity(!input.value.trim()?'Enter the missing observation.':new TextEncoder().encode(input.value).length>1024?'Shorten this observation.':'');
+      if(input.reportValidity())send({kind:'clarify',key,activityId:result.activityId,text:input.value});
+    };
   }
   journey.hidden=false;
 }
@@ -135,7 +145,7 @@ async function openIssue(){
         }
         const next=await request({url,digest:data.report.digest,action});
         if(!next){report.hidden=true;return}
-        state.textContent='Ready · Checkout verified';renderJourney(next.result,send);
+        state.textContent='Ready · Checkout verified';renderJourney(next.result,send,key);
       }catch{interrupted()}finally{cancel.hidden=true;lock(false)}
     };
     if(data.automatic){lock(false);await send({kind:'start',key})}

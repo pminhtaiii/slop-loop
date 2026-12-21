@@ -1,3 +1,4 @@
+import { investigate, type Pending, type Investigation } from './issue-pilot-assessment.ts';
 /** One authenticated single-operator pilot per server. No execution authority is inferred from classification. */
 import { randomUUID } from 'node:crypto';
 import { createDecisionEvaluation } from './studio-decision.ts';
@@ -11,12 +12,13 @@ import { createQuestions, type OpenQuestions } from './issue-pilot-answer.ts';
 
 type Continue = NonNullable<IssuePilotConfig['continueIssue']>;
 interface Journey {
+  readonly investigation?: Investigation;
   readonly source: IssuePilotConfig;
   readonly provider: IntakeProvider;
   readonly questions: OpenQuestions;
   readonly repair?: Continue;
 }
-interface Run {
+interface Run extends Pending {
   readonly id: string;
   readonly digest: string;
   readonly controller: AbortController;
@@ -24,7 +26,7 @@ interface Run {
   repair: boolean;
 }
 /** Keep 128 receipts through the host lifetime. Retries share work. An uncertain owner call is never automatically reissued. */
-export function createIssueJourney({ source, provider, questions, repair }: Journey): Continue {
+export function createIssueJourney({ source, provider, questions, repair, investigation }: Journey): Continue {
   const read = createIssueReader(source),
     evaluate = createDecisionEvaluation(provider),
     answer = createQuestions(source, questions);
@@ -35,6 +37,7 @@ export function createIssueJourney({ source, provider, questions, repair }: Jour
     const input = JSON.stringify({ title: report.title, text, comments: report.comments });
     const question = [report.title, text, ...report.comments].join('\n');
     if (!permitted(question) || Buffer.byteLength(input) > 4096) return { message: 'Disclosure denied. Use manual intake.' };
+    if (/\b(withdraw(?:n)?|cancel|disregard|retract|never mind|leave the code alone)\b/iu.test(question.normalize('NFKC'))) return { message: 'Request withdrawn. No further action.' };
     const scores = await evaluate(input, signal);
     if (typeof scores === 'string') return { message: 'Decision unavailable: ' + scores + '. Use manual intake.' };
     const choice = recommend(text, report.comments, scores);
@@ -50,7 +53,8 @@ export function createIssueJourney({ source, provider, questions, repair }: Jour
       run.repair = true;
       return repair(report, { kind: 'start', key }, signal);
     }
-    return { message: 'Needs bounded assessment.' };
+    if (choice === 'assessment' && investigation) return investigate(investigation, report, run.id, signal, answer, t => provider.permitsText?.(t) === true, run);
+    return { message: 'Assessment unavailable. Unknown behavior. Use manual intake.' };
   }
   return async (report, action, parent) => {
     const key = idOf(action['key']),
@@ -59,6 +63,30 @@ export function createIssueJourney({ source, provider, questions, repair }: Jour
     if (!key) return conflict;
     const old = runs.get(key);
     if (old && old.digest !== report.digest) return conflict;
+    if (kind === 'clarify') {
+      const text = action['text'];
+      if (
+        !old?.resume ||
+        old.controller.signal.aborted ||
+        !only(action, ['kind', 'key', 'activityId', 'text']) ||
+        old.id !== action['activityId'] ||
+        typeof text !== 'string' ||
+        !text.trim() ||
+        Buffer.byteLength(text) > 1024 ||
+        !permitted(text) ||
+        provider.permitsText?.(text) !== true
+      )
+        return conflict;
+      const resolve = old.resume;
+      delete old.resume;
+      old.result = resolve(text, parent)
+        .then(result => {
+          active.delete(report.digest);
+          return { ...(isObj(result) ? result : {}), activityId: old.id };
+        })
+        .catch(() => ({ message: 'Assessment interrupted. Use manual intake.', activityId: old.id }));
+      return old.result;
+    }
     if (kind === 'repair' && old?.repair && repair) return repair(report, action, parent);
     if (!only(action, ['kind', 'key'])) return conflict;
     if (kind === 'cancel' && !old && runs.size < 128) {
@@ -85,7 +113,7 @@ export function createIssueJourney({ source, provider, questions, repair }: Jour
     const interrupted = new Promise<typeof cancelled>(resolve => signal.addEventListener('abort', () => resolve(cancelled), { once: true }));
     run.result = Promise.race([route(report, key, run, signal).then(result => ({ ...(isObj(result) ? result : { message: 'No result.' }), activityId: id })), interrupted])
       .then(outcome => {
-        if (!signal.aborted && !run.repair && (!('uncertain' in outcome) || !outcome.uncertain)) active.delete(report.digest);
+        if (!signal.aborted && !run.repair && !run.resume && (!('uncertain' in outcome) || !outcome.uncertain)) active.delete(report.digest);
         return outcome;
       })
       .catch(() => ({ message: 'Receipt unavailable. Inspect owner state before retrying.', activityId: id }));
