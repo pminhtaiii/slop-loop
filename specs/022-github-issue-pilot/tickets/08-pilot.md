@@ -19,3 +19,11 @@ Controlled verification at `b35a24b7` covers the shared budget, refusal before d
 A separate Chrome run used read-only GitHub MCP against the six registered synthetic issues, the local lexical question service and controlled model transports. Across eight attempts the routes matched, with zero unnecessary questions and zero false repair starts. Both pricing answers cited all three expected files. The ambiguous and comment-resolved checkout attempts did not cover all expected source ranges. Both repair attempts stopped before opt-in. These observations count as partial evidence. Independent offline Docker replay reproduced 810 instead of 900 with two passing regressions.
 
 No live generation, actual approval, accepted owner delivery or independent patched replay is recorded. The operator still needs confirmed free-only pricing and a bounded live window, a provisioned repair host bound to the store and the required approvals. Keep this ticket open.
+
+## Live Chrome follow-up on 2026-12-21
+
+The operator confirmed free-only keys and approved a cumulative 100 requests at $0. The initial 30-minute window and one authorized follow-up window covered 13 attempts against store revision `4388cc049eeddb8bac0bb6d589fd05b4adb31a5b`. Two attempts passed, withdrawn and unsupported. There were no unnecessary prompts, repair starts or upstream writes.
+
+The 25 requests included 12 Decision 2 calls, four token counts, four question generations and five assessment requests. Both generation paths used `gemini-3.5-flash-lite`. Two assessment requests had unknown usage. The operator reserved the full bounds for each, 32,768 input and 4,096 output tokens. The second returned HTTP 503. The first status is unknown.
+
+Two pricing attempts stopped at the operator disclosure check. After correcting the operator's token-count payload check, both answers cited orders and discounts but omitted pricing. The comment-resolved report routed to assessment. The ambiguous report never reached a clarification. Two repair attempts had no connected owner. After real host admission, UC-01 returned an assessment but the repair handoff stopped before consent. No approval, review, patch or independent patched replay occurred. These observations precede the follow-up evidence validation changes. Keep acceptance open.

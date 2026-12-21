@@ -1,0 +1,166 @@
+/** Same-process real-tier assembly. The native transport still owns its own accounting. */
+import { readFileSync } from 'node:fs';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { loadHostConfiguration, prepareAssembly } from '../cli/evaluate-host.ts';
+import { GROQ_ENDPOINT } from '../foundation/groq.ts';
+import { createHostAssembly, type RealTierDependencies } from './real-tier-assembly.ts';
+import { entryOf, loadFixture } from './real-tier-fixture.ts';
+import { createEvaluationService, type EvaluationService } from './evaluation-service.ts';
+import { createUC03EvaluationGraph } from './evaluation-graph.ts';
+import type { EvaluationConsoleAssembly } from './evaluation-console-host.ts';
+import { matchesStore } from './issue-pilot-checkout.ts';
+import { isObj } from './workspace-ui-repair-request.ts';
+import type { PilotBudget } from './issue-pilot-budget.ts';
+import type { RepairConfig } from './issue-pilot-repair.ts';
+import { computeCanonicalSha256 } from '../contracts/foundation/uc03.ts';
+import { requiredChecksPassed } from '../uc03/graph-validation.ts';
+import type { UC03CompletionContextResolver } from '../uc03/graph-types.ts';
+
+export interface ExperimentOptions extends Pick<RealTierDependencies, 'workspaceProvisioning' | 'host' | 'consequentialCommands'> {
+  readonly env: Readonly<Record<string, string | undefined>>;
+  readonly repositoryRoot: string;
+  readonly repositoryId: string;
+  readonly revision: string;
+  readonly checkSetId: string;
+  readonly hostPath: string;
+  readonly budget: PilotBudget;
+  readonly permitsText: (text: string) => boolean;
+}
+interface Owner {
+  readonly receipt: RepairConfig['receipt'];
+  readonly profileId: string;
+  readonly service: EvaluationService;
+  readonly approval: EvaluationConsoleAssembly['approval'];
+  readonly control: EvaluationConsoleAssembly['control'];
+  run<T>(signal: AbortSignal, operation: () => Promise<T>): Promise<T>;
+}
+
+/** This host only admits non-streaming Groq calls. A response with missing usage freezes the pilot. */
+export function meteredGroq(budget: PilotBudget, current: () => AbortSignal | undefined, permitsText: ExperimentOptions['permitsText'], send: typeof fetch = globalThis.fetch): typeof fetch {
+  return async (url, init) => {
+    const parent = current(),
+      body = init?.body;
+    if (!parent || url !== GROQ_ENDPOINT || init?.method !== 'POST' || !init.signal || typeof body !== 'string' || Buffer.byteLength(body) > 1048576 || permitsText(body) !== true)
+      throw Error('Pilot repair disclosure');
+    const data: unknown = JSON.parse(body);
+    if (!isObj(data) || data['stream'] !== false) throw Error('Pilot repair request');
+    const model = data['model'],
+      output = data['max_completion_tokens'];
+    if ((model !== 'openai/gpt-oss-120b' && model !== 'openai/gpt-oss-20b') || typeof output !== 'number' || !Number.isSafeInteger(output) || output < 1 || output > 65536)
+      throw Error('Pilot repair bounds');
+    return budget.dispatch(model, { input: Buffer.byteLength(body) + 2048, output }, AbortSignal.any([parent, init.signal]), async signal => {
+      const response = await send(url, { ...init, signal, redirect: 'error' });
+      if (!response.ok || !response.body) throw Error('Pilot repair provider');
+      const reader = response.body.getReader();
+      const parts: Uint8Array[] = [];
+      let bytes = 0;
+      for (;;) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        bytes += chunk.value.byteLength;
+        if (bytes > 1048576) {
+          await reader.cancel();
+          throw Error('Pilot repair response');
+        }
+        parts.push(chunk.value);
+      }
+      const raw = Buffer.concat(parts);
+      const result: unknown = JSON.parse(raw.toString('utf8'));
+      const stats = isObj(result) ? result['usage'] : undefined;
+      const input = isObj(stats) ? stats['prompt_tokens'] : undefined,
+        used = isObj(stats) ? stats['completion_tokens'] : undefined;
+      const usage =
+        typeof input === 'number' && typeof used === 'number' && isObj(stats) && (stats['total_tokens'] === undefined || stats['total_tokens'] === input + used) ? { input, output: used } : undefined;
+      return { value: new Response(raw, { status: response.status, headers: response.headers }), usage };
+    });
+  };
+}
+
+/** Build only from a real host configuration and a single registered template. No graph is started here. */
+export function openLiveExperiment(options: ExperimentOptions): Owner {
+  const config = loadHostConfiguration(options.hostPath);
+  if (!config.ok) throw Error('Pilot host configuration');
+  const configuration = config.value;
+  options.budget.check(configuration.requestedModel);
+  const scope = new AsyncLocalStorage<AbortSignal>();
+  const host = createHostAssembly({
+    env: { ...options.env, UC03_LIVE_PREVIEWS: '0' },
+    repositoryRoot: options.repositoryRoot,
+    workspaceProvisioning: options.workspaceProvisioning,
+    host: options.host,
+    consequentialCommands: options.consequentialCommands,
+    fetch: meteredGroq(options.budget, () => scope.getStore(), options.permitsText),
+  });
+  if (!('assembly' in host)) throw Error('Pilot host unavailable: ' + host.reasonCode);
+  const readiness = prepareAssembly(host.host, configuration);
+  if (readiness?.status !== 'ready' || host.assembly.profile.endpoint.href !== GROQ_ENDPOINT) throw Error('Pilot host not admitted');
+  const assembly = host.console({ readiness, configuration });
+  const { catalog, customRoute, checkSetIds, repositoryIds, control, profile, approval } = assembly;
+  const template = catalog[0];
+  if (!template || catalog.length !== 1 || !customRoute || customRoute.readiness !== readiness || !checkSetIds.includes(options.checkSetId) || !repositoryIds.includes(options.repositoryId))
+    throw Error('Pilot template mismatch');
+  const path = host.assembly.profile.catalog.path;
+  const read = (file: string) => readFileSync(file, 'utf8');
+  const entry = entryOf(read(path), template.caseId);
+  if ('status' in entry || entry.fixtureDigest !== template.fixtureDigest) throw Error('Pilot fixture mismatch');
+  const fixture = loadFixture(read, entry, path);
+  if ('status' in fixture || fixture.task.repositoryId !== options.repositoryId || !matchesStore(fixture.repositoryRoot, options.revision)) throw Error('Pilot checkout mismatch');
+  // The real owner resolves completion twice. Only a post-transition recheck on durable Deliver
+  // state can back a receipt. A successful Review proposal or a milestone is insufficient.
+  const bind = customRoute.bindCase;
+  if (!bind) throw Error('Pilot owner binding unavailable');
+  const completed = new Map<string, { taskId: string; runId: string; workspaceId: string }>();
+  const graph = createUC03EvaluationGraph({
+    // The catalog supplies a trusted bug template. Only benchmark runs own graded routes.
+    catalogRoutes: new Map(),
+    customRoute: {
+      ...customRoute,
+      async bindCase(input) {
+        const bound = await bind(input);
+        if (!bound.ok) return bound;
+        const resolve = bound.config.completionContextFor;
+        if (!resolve) return { ok: false, reasonCode: 'COMPLETION_OWNER_REQUIRED' };
+        const completionContextFor: UC03CompletionContextResolver = async request => {
+          completed.delete(input.experimentId);
+          const result = await resolve(request);
+          if (!result) return result;
+          const current = await bound.ports.statePort.loadTask(bound.task.taskId);
+          if (
+            current?.node === 'Deliver' &&
+            current.stateVersion === request.state.stateVersion &&
+            current.runId === result.runId &&
+            current.taskId === result.taskId &&
+            current.repositoryRevisionDigest === result.repositoryRevisionDigest &&
+            result.review?.status === 'accepted' &&
+            result.review.reviewId === current.latestReviewRef &&
+            result.checkSetDigest === request.checkSetDigest &&
+            result.diffDigest === request.diffInfo.diffDigest &&
+            bound.task.requiredChecks.some(c => c.purpose === 'focused') &&
+            bound.task.requiredChecks.some(c => c.purpose === 'regression') &&
+            requiredChecksPassed(bound.task, current, result.diffDigest, request.verificationResults)
+          )
+            completed.set(input.experimentId, { taskId: current.taskId, runId: current.runId, workspaceId: current.workspaceId });
+          return result;
+        };
+        return { ...bound, config: { ...bound.config, completionContextFor } };
+      },
+    },
+  });
+  const service = createEvaluationService({ profile, catalog, repositoryIds, checkSetIds, control, graph });
+  const receipt: RepairConfig['receipt'] = id => {
+    const proof = completed.get(id);
+    const current = service.getExperiment(id);
+    if (!proof || !current.ok || current.value.status !== 'completed') return;
+    const view = current.value;
+    if (
+      view.taskId !== proof.taskId ||
+      view.runId !== proof.runId ||
+      view.workspaceId !== proof.workspaceId ||
+      view.submission?.repositoryId !== options.repositoryId ||
+      view.submission.checkSetId !== options.checkSetId
+    )
+      return;
+    return { experimentDigest: computeCanonicalSha256(view), requiredApprovals: 'approved', targeted: 'pass', requiredRegressions: 'pass', review: 'accepted' };
+  };
+  return { profileId: profile.profileId, service, control, approval, receipt, run: (signal, operation) => options.budget.bounded(signal, active => scope.run(active, operation)) };
+}

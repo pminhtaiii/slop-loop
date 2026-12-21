@@ -55,12 +55,27 @@ a paid fallback, or missing permissions.
 
 The following host composition uses existing operator inputs. Import
 `createPilot` from `src/runtime/issue-pilot-live.ts` and
-`startWorkspaceUiServer` from `src/cli/workspace-ui.ts`.
+`startWorkspaceUiServer` from `src/cli/workspace-ui.ts`. The same host code
+can serve different registrations. The current pilot accepts only the
+four-file Python store. Create a separate registration and state directory
+for each trusted target. Never take a host path or command from an issue.
 
 ```ts
+import { createLiveInvestigation } from '../../src/runtime/issue-pilot-live-investigation.ts'
+import { createLiveRepair } from '../../src/runtime/issue-pilot-live-repair.ts'
+
 const pilot = createPilot({
   source, approved, authorization, apiKey, questionModel, permitsText,
-  owners: budget => openRegisteredOwners(budget),
+  owners(budget) {
+    const { investigation, assess } = createLiveInvestigation({
+      ...source, budget, apiKey, model: questionModel, storeRoot, permitsText,
+    })
+    const repair = createLiveRepair({
+      ...repairRegistration, source: source.source, repositoryId: source.repositoryId,
+      revision: source.revision, commit: source.commit, budget, assess,
+    })
+    return { investigation, repair }
+  },
 })
 const studio = await startWorkspaceUiServer({
   port: 0, standalone: true, token, studio: { issues: pilot.issues },
@@ -80,8 +95,17 @@ const studio = await startWorkspaceUiServer({
   The paid reservation tests use controlled transports only.
 - `permitsText` checks the exact issue, follow-up and serialized question
   payloads. The default question adapter uses the lexical retrieval fallback.
-  The host-defined `openRegisteredOwners` returns the UC-01 investigation
-  and UC-03 repair continuation for this registration. Both retain owner
+  Include the exact original report and serialized Gemini assessment requests
+  in disclosure checks. Keep the durable UC-01 `storeRoot` outside the source.
+- Bind `repairRegistration` to the approved report digest, operator-reviewed
+  bug input and `checks-configured`. Supply `hostPath`, `repositoryRoot`,
+  a server-only `env` containing the real-tier profile path, console token
+  and Groq key, a verified workspace provisioning capability and a separate
+  `permitsText` for serialized Groq requests. The profile must select a single
+  matching store template. Use `openLiveExperiment` from
+  `src/runtime/issue-pilot-live-experiment.ts` to check admission without
+  submitting a bug. Successful admission does not establish completion.
+- Both the UC-01 investigation and UC-03 continuation retain owner
   accounting and must route each model request, including retries and
   reviewer calls, through `budget.dispatch(model, {input, output}, signal,
   send)`. Supply conservative token bounds and return `{value, usage}`
