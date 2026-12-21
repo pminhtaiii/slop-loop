@@ -37,3 +37,7 @@ Use a repository-wide policy in AGENTS.md and fast local guards, with CI verifyi
 ## Out of Scope
 
 Studio UX E36–E40, E41–E44, other clients' private hooks, live acceptance, deployment and changing remote branch protection.
+
+## Further Notes
+
+Pilot issue cases live in scripts/pilot/cases.json. Keep the frozen evaluation datasets outside this effort.
