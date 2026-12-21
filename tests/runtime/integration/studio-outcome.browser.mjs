@@ -47,24 +47,24 @@ try {
       await page.selectOption('#python-target', { label: 'Calculator' });
       await page.fill('#conv-prompt-input', text);
       await page.click('#conv-submit-btn');
-      await see('Final Outcome: completed');
+      await see('Result: Completed');
       const facts = thread.locator('.repair-result');
       await see(/Baseline failed/);
       await inspect();
       const artifact = thread.locator('.conv-artifact');
       const background = () => artifact.evaluate(element => getComputedStyle(element).backgroundColor);
       const lightBackground = await background();
-      await page.getByLabel('Giao diện').selectOption('obsidian');
+      await page.getByLabel('Theme').selectOption('obsidian');
       assert.notEqual(await background(), lightBackground);
-      await page.getByLabel('Giao diện').selectOption('paper');
+      await page.getByLabel('Theme').selectOption('paper');
       const before = await facts.innerText();
-      assert.match(before, /Applied Patch/);
+      assert.match(before, /Applied patch/);
       assert.match(before, /Verification passed/);
       assert.match(before, /Review completed/);
       assert.doesNotMatch(await thread.innerText(), /Pending|Running|Proposed plan|\+ old/);
       await page.getByRole('link', { name: /Reopen experiment/ }).click();
       await authenticate();
-      await see('Final Outcome: completed');
+      await see('Result: Completed');
       await inspect();
       assert.equal(await facts.innerText(), before);
       const beforeFacts = await facts.textContent();
@@ -88,7 +88,7 @@ try {
       }
       options.readExperiment = { id: 'exp1', version: 3, status: 'implemented-unverified', milestones: [...milestones, patch], diff: exp.workflowReport.diff };
       await reload();
-      await see('Final Outcome: implemented-unverified');
+      await see('Result: Implemented, awaiting verification');
       await inspect();
       assert.doesNotMatch(await facts.innerText(), /Verification passed|Review completed/);
       assert.match(await facts.innerText(), /Cleared by newer patch/);
@@ -100,7 +100,7 @@ try {
         workflowReport: { safeNextAction: 'Inspect check' },
       };
       await reload();
-      await see('Final Outcome: incomplete');
+      await see('Result: Incomplete');
       await see('Baseline evidence unavailable');
       await see('Budget reached');
       await see(/Inspect check/);
@@ -113,9 +113,9 @@ try {
         diff: exp.workflowReport.diff,
       };
       await reload();
-      await see('Final Outcome: failed');
+      await see('Result: Failed');
       await see('Baseline passed');
-      await see(/Proposed Patch/);
+      await see(/Proposed patch/);
       await inspect();
       assert.equal(starts.length, 1);
       assert.deepEqual(actions, []);
