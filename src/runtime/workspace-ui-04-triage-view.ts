@@ -66,8 +66,9 @@ export const TRIAGE_VIEW_HELPERS = String.raw`
     function appendTriageText(h,node,value){
       value.split(/(\x60[^\x60\n]+\x60|\b[A-Za-z]\w*_\w+\b|\*\*[^*\n]+\*\*)/gu).forEach(function(part,i){
         if(!part)return;
+        if(i%2===0){node.appendChild(h('span',null,part));return;}
         var bold=part.startsWith('**');
-        node.appendChild(h(i%2?bold?'strong':'code':'span',null,bold?part.slice(2,-2):part.charCodeAt(0)===96?part.slice(1,-1):part));
+        node.appendChild(h(bold?'strong':'code',null,bold?part.slice(2,-2):part.charCodeAt(0)===96?part.slice(1,-1):part));
       });
     }
     function sourceButton(ctx,result,index,text,cls){

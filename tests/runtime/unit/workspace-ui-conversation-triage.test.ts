@@ -308,7 +308,7 @@ test('triage renders English fields, hides fixed repo ID in details, separates o
          classification: { value: 'defect' },
          destination: { value: 'uc03-repair', rationale: ['Matches bug'] },
          severity: { value: 'P2', functionality: { known: true, summary: 'Partial' }, affectedUsers: { known: false, summary: 'Unknown' }, workaround: { known: true, summary: 'Retry' } },
-         assertions: [{ basis: 'observation', text: 'Fails on edge', evidenceIds: [] }],
+         assertions: [{ basis: 'observation', text: '**Fails on edge', evidenceIds: [] },{basis: 'inference',text: String.fromCharCode(96)+'unfinished',evidenceIds: [] }],
          uncertainties: ['Needs trace'],
          questions: [],
          citations: [{ id: 'rep-1', kind: 'reporter' }, { id: 'bad-repo', kind: 'repository', repository: { path: '', startLine: 1, endLine: 2 } }],
@@ -352,6 +352,8 @@ test('triage renders English fields, hides fixed repo ID in details, separates o
   assert.equal(res['draftKept'], 'Keep draft');
   assert.match(String(res['threadText']), /Assessment recommendation/u);
   assert.match(String(res['threadText']), /Severity and impact/u);
+  assert.ok(String(res['threadText']).includes('**Fails on edge'));
+  assert.ok(String(res['threadText']).includes('`unfinished'));
   assert.match(String(res['threadText']), /No evidence attached/u);
   assert.match(String(res['threadText']), /Recommended next step/u);
   assert.match(String(res['threadText']), /Select the next workflow to proceed/u);
