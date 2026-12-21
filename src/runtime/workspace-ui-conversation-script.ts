@@ -205,6 +205,7 @@ ${TASK_CONVERSATION_SCRIPT}
     var prev = state[state.workflow], next = state[wf] || {};
     var prompt = byId("conv-prompt-input");
     if(state.workflow==="triage"){
+      if(prev?.pending)prev.detached=true;
       clearEl(byId("conv-slice-fields"));
       byId("conv-submit-btn").textContent="Send";
     }else if(state.workflow==="questions"||state.workflow==="repair"){

@@ -118,12 +118,13 @@ ${TRIAGE_VIEW_HELPERS}
       } finally {t.fetching=false;if(isActive(ctx,t))ctx.renderAll();}
     }
     function connect(ctx,t,entry) {
+      t.detached=false;
       ctx.connectActivityStream(entry.activityId,{
         onEvent:function(ev){if(!isActive(ctx,t)||t.attempt!==entry||t.pending!==entry.activityId)return;if(ev.workflow!=='triage'){t.blocked=true;ctx.state.streamBroken=true;ctx.state.error='An event for a different workflow was rejected. Reload the task.';return;}if(ev.kind==='completed'||ev.kind==='waiting'||ev.kind==='failed')void finish(ctx,t,entry);},
         onFailure:function(){if(isActive(ctx,t)&&t.attempt===entry&&t.pending===entry.activityId)t.blocked=true;}
       });
     }
-    async function selectIssue(ctx, item) {
+    async function selectIssue(ctx, item, draft) {
       var state=ctx.state;
       state.triage=null;
       var t=model(ctx);
@@ -132,6 +133,7 @@ ${TRIAGE_VIEW_HELPERS}
       ctx.clearEl(ctx.byId('conv-slice-fields'));
       ctx.setStatus('Ready');
       if(!item){
+        if(draft){t.title=draft.title;t.repositoryId=draft.repositoryId;t.draft=draft.body;}
         ctx.renderAll();
         ctx.byId('triage-title').focus();
         return;
@@ -183,14 +185,28 @@ ${TRIAGE_VIEW_HELPERS}
       render:function(thread,ctx){
         var t=model(ctx);fields(ctx,t);
         renderTriageThread(ctx,thread,t,assessment);
+        if(t.blocked && !t.current && !t.pending){
+          var original=t.entries[0];
+          var edit=ctx.h('button','tri-fresh',original?.body?'Edit report':'Start a new report');
+          edit.type='button';
+          edit.onclick=function(){
+            if(!isActive(ctx,t)||t.fetching||t.pending||t.current)return;
+            void selectIssue(ctx,null,original?.body?{body:original.body,title:t.title,repositoryId:t.repositoryId}:null);
+          };
+          thread.appendChild(edit);
+        }
         if(t.current || t.pending){
           var complete=t.current && t.current.status==='assessed' && !t.pending && !t.blocked;
-          var actions=card(ctx,thread,t.current?'Task ID: '+t.current.triageId:'Task status',[]);
+          var actions=card(ctx,thread,t.current?'Task ID: '+t.current.triageId:'Check progress',[]);
+          if(t.pending&&!t.blocked&&!t.detached&&!ctx.state.streamBroken)actions.classList.add('hidden');
+          if(t.blocked&&t.pending==='submitting'&&!t.current){
+            actions.classList.add('hidden');
+            thread.appendChild(ragCopy('Copy report',t.entries[0].text));
+          }
           if(complete){
-            var details=ctx.h('details','tri-technical');
-            details.appendChild(ctx.h('summary',null,'Task details'));
-            thread.appendChild(details);
-            details.appendChild(actions);
+            var disclosures=thread.querySelectorAll('details.tri-impact');
+            var details=disclosures[disclosures.length-1];
+            if(details)details.appendChild(actions);
             var fresh=ctx.h('button','tri-fresh','+ Analyze another issue');
             fresh.type='button';
             fresh.disabled=t.fetching||ctx.state.streamBroken;
@@ -204,7 +220,7 @@ ${TRIAGE_VIEW_HELPERS}
             if(t.pending==='submitting'&&!t.current){t.blocked=true;ctx.state.error='Submission outcome unknown. No task ID is available to look up. The request will not be retried automatically.';ctx.renderAll();return;}
             if(t.pending&&t.pending!=='submitting'){var entry=t.entries.find(function(e){return e.activityId===t.pending;});var rec=ctx.state.activities[t.pending];
               if(!entry){t.blocked=true;ctx.state.error='Activity receipt unavailable. Further actions are paused.';ctx.renderAll();return;}
-              if(rec&&rec.terminal)await finish(ctx,t,entry);else {t.blocked=false;connect(ctx,t,entry);}return;}
+              if(rec&&rec.terminal)await finish(ctx,t,entry);else {t.blocked=false;connect(ctx,t,entry);ctx.renderAll();}return;}
             // A read owns only the attempt, admission phase and task snapshot it inspected.
             var readPending=t.pending;var readCurrent=t.current;var readAttempt=t.attempt;
             function ownsRead(){return isActive(ctx,t)&&t.pending===readPending&&t.current===readCurrent&&t.attempt===readAttempt;}
@@ -212,7 +228,7 @@ ${TRIAGE_VIEW_HELPERS}
             try{var current=await ctx.apiCall('conversationTriageSession',{id:readCurrent.triageId});if(!ownsRead())return;
               // The prior task snapshot can remain readable while an answer is still running.
               if(t.pending==='submitting'&&!(current.version>t.current.version)){t.blocked=true;ctx.state.error='Submission outcome unknown. No newer version is recorded. Check the task, then reload its state.';return;}
-              t.current=current;t.pending=null;t.attempt=null;ctx.state.pendingSubmit=false;var latest=t.entries[t.entries.length-1];if(latest&&!latest.result)latest.result=current;t.blocked=current.status!=='needs-info'&&current.status!=='assessed';ctx.state.streamBroken=false;ctx.byId('conv-slice-fields').removeAttribute('data-triage-mode');}
+              t.current=current;t.pending=null;t.attempt=null;ctx.state.pendingSubmit=false;var latest=t.entries[t.entries.length-1];if(latest)latest.result=current;ctx.setStatus(current.status==='assessed'?'Assessed':current.status==='needs-info'?'Needs information':'Outcome unknown');t.blocked=current.status!=='needs-info'&&current.status!=='assessed';ctx.state.streamBroken=false;ctx.byId('conv-slice-fields').removeAttribute('data-triage-mode');}
             catch(_){if(ownsRead()){t.blocked=true;ctx.state.error='Unable to read the current task. Further actions are paused.';}}
             finally{t.fetching=false;t.inspecting=false;var deferred=t.deferredResult;t.deferredResult=null;if(deferred)void finish(ctx,t,deferred);if(isActive(ctx,t))ctx.renderAll();}
           };actions.appendChild(reload);
@@ -223,7 +239,7 @@ ${TRIAGE_VIEW_HELPERS}
         var answering=!!(t.current&&t.current.status==='needs-info');var prompt=ctx.byId('conv-prompt-input');var value=prompt?prompt.value.trim():'';
         if(!value||(!answering&&(!t.repositoryId.trim()||!t.title.trim()))){ctx.state.error='Repository, title and issue description are required.';ctx.renderAll();return;}
         if(t.current&&!answering)return;
-        var entry={started:Date.now(),text:answering?'Answer: '+value:t.title+'\n'+value,activityId:null,result:null};
+        var entry={body:value,started:Date.now(),text:answering?'Answer: '+value:t.title+'\n'+value,activityId:null,result:null};
         t.focusId=document.activeElement&&document.activeElement.id;t.attempt=entry;t.entries.push(entry);t.pending='submitting';t.blocked=false;ctx.state.pendingSubmit=true;ctx.state.error=null;ctx.renderAll();
         var payload=answering?{idempotencyKey:'triage-answer-'+crypto.randomUUID(),expectedVersion:t.current.version,questionId:t.questionId,answers:[value]}:{idempotencyKey:'triage-start-'+crypto.randomUUID(),repositoryId:t.repositoryId.trim(),issue:{title:t.title.trim(),body:value}};
         try {

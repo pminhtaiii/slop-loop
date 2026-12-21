@@ -36,13 +36,17 @@ export const TRIAGE_VIEW_HELPERS = String.raw`
         thread.appendChild(intro);
       }
       t.entries.forEach(function(entry){
-        var bubble=h('div','conv-bubble',entry.text);
+        var bubble=h('div','conv-bubble');
+        if(entry.body && entry===t.entries[0]){
+          bubble.appendChild(h('strong','tri-title',t.title));
+          bubble.appendChild(h('span',null,entry.body));
+        }else bubble.textContent=entry.text;
         thread.appendChild(bubble);
         if(!entry.result && t.attempt!==entry)return;
         var reply=h('article','tri-reply rag-answer');
         reply.appendChild(h('div','rag-name','Slop Loop'));
         thread.appendChild(reply);
-        if(t.pending && t.attempt===entry && !t.blocked){
+        if(t.pending && t.attempt===entry && !t.blocked && !t.detached && !ctx.state.streamBroken){
           var progress=h('div','tri-progress',entry.activityId?'Analyzing issue…':t.current?'Submitting answer':'Submitting report');
           var time=h('span','mono');
           time.setAttribute('aria-hidden','true');
@@ -61,7 +65,7 @@ export const TRIAGE_VIEW_HELPERS = String.raw`
         }
         if(entry.result)assessment(ctx,reply,entry.result);
       });
-      if(t.pending || t.current && t.current.status!=='needs-info')thread.appendChild(h('div','tri-locked'));
+      if(t.pending || t.blocked || t.fetching || ctx.state.streamBroken || t.current && t.current.status!=='needs-info')thread.appendChild(h('div','tri-locked'));
     }
     function appendTriageText(h,node,value){
       value.split(/(\x60[^\x60\n]+\x60|\b(?:[\w.-]+\/)+[\w-]+\.\w+\b|\b[A-Za-z]\w*_\w+\b|\*\*[^*\n]+\*\*)/gu).forEach(function(part,i){
@@ -141,15 +145,20 @@ export const TRIAGE_VIEW_HELPERS = String.raw`
         }else panel.appendChild(h('p','muted','Excerpt withheld'));
       }
       var related=result.assertions.filter(function(a){return a.evidenceIds.includes(c.id);});
-      if(related.length)panel.appendChild(h('strong',null,'Related findings'));
-      related.forEach(function(a){panel.appendChild(h('p',null,a.text));});
+      if(related.length){
+        var notes=h('details','tri-impact');
+        notes.appendChild(h('summary',null,'Related findings ('+related.length+')'));
+        related.forEach(function(a){notes.appendChild(h('p',null,a.text));});
+        panel.appendChild(notes);
+      }
     }
 
     function renderAssessmentCards(ctx,thread,result,card) {
       var h=ctx.h;
       if(result.controlled)thread.appendChild(h('small','muted','Local controlled data · Live model quality was not evaluated.'));
       if(result.status!=='assessed' && result.status!=='needs-info'){
-        card(ctx,thread,'Assessment unavailable',[result.message || 'Outcome unknown. Reload the current task before continuing. The request will not be retried automatically.']);
+        var recovery=ctx.state.triage.current;
+        thread.appendChild(h('p','tri-failure',recovery?'I couldn’t confirm the assessment. Reload the task to check for updates.':'I couldn’t confirm the assessment. Your report is saved in this tab. Editing it won’t send another request.'));
         return;
       }
       var report=h('div','tri-report');
@@ -157,8 +166,10 @@ export const TRIAGE_VIEW_HELPERS = String.raw`
       var badges=h('div','tri-badges');
       var severity=result.severity;
       var sev=severity.value==='undetermined'?'Unknown':severity.value;
-      badges.appendChild(h('strong',null,result.status==='needs-info'?'Needs information':'Assessment recommendation'));
-      badges.appendChild(h('span',null,mapClass(result.classification.value)));
+      var classification=h('div','tri-class');
+      classification.appendChild(h('span',null,result.status==='needs-info'?'Needs information':'Assessment recommendation'));
+      classification.appendChild(h('strong',null,mapClass(result.classification.value)));
+      badges.appendChild(classification);
       badges.appendChild(h('span',null,'Severity: '+sev));
       main.appendChild(badges);
       if(result.questions.length)main.appendChild(h('p',null,'I need a little more information to investigate this issue.'));
@@ -169,8 +180,15 @@ export const TRIAGE_VIEW_HELPERS = String.raw`
 
       var refs=new Map(result.citations.map(function(c,i){return [c.id,i];}));
       var more=h('details','tri-impact');
-      more.appendChild(h('summary',null,'Additional findings ('+Math.max(0,result.assertions.length-2)+')'));
-      result.assertions.forEach(function(a,index){
+      more.appendChild(h('summary',null,'Severity and impact'));
+      var primary=result.assertions.find(function(a){
+        return a.evidenceIds.some(function(id){return hasRepoLocation(result.citations[refs.get(id)]);});
+      }) || result.assertions[0];
+      var shown=new Set();
+      result.assertions.forEach(function(a){
+        var key=JSON.stringify([a.text,a.basis,a.evidenceIds]);
+        if(shown.has(key))return;
+        shown.add(key);
         var finding=h('section','tri-finding');
         var text=h('p');
         if(a.basis!=='fact')text.appendChild(h('strong','tri-basis',mapBasis(a.basis)+' · '));
@@ -181,53 +199,38 @@ export const TRIAGE_VIEW_HELPERS = String.raw`
         });
         finding.appendChild(text);
         if(!a.evidenceIds.length)finding.appendChild(h('small','muted','No evidence attached'));
-        (index<2?main:more).appendChild(finding);
+        (a===primary?main:more).appendChild(finding);
       });
-      if(result.assertions.length>2)main.appendChild(more);
       if(result.uncertainties.length)card(ctx,main,'Uncertainties',result.uncertainties);
       function describe(item){return (item.known||item.summary==='Unknown'?'':'Unknown · ')+item.summary;}
-      function paragraph(label,body){
-        var section=h('section');
-        section.appendChild(h('strong',null,label));
-        var text=h('p');
+      function paragraph(parent,label,body){
+        var text=h('p','tri-line');
+        text.appendChild(h('strong',null,label));
         appendTriageText(h,text,body);
-        section.appendChild(text);
-        main.appendChild(section);
+        parent.appendChild(text);
       }
-      if(result.status==='assessed'){
-        paragraph('Impact',describe(severity.functionality));
-        paragraph('Workaround',describe(severity.workaround));
-      }
-      var impact=h('details','tri-impact');
-      impact.appendChild(h('summary',null,'Severity and impact'));
-      impact.appendChild(h('p',null,'Severity: '+sev));
-      impact.appendChild(h('p',null,'Affected users: '+describe(severity.affectedUsers)));
-      main.appendChild(impact);
-      var next=h('section','tri-next');
-      next.appendChild(h('strong',null,'Recommended next step'));
-      next.appendChild(h('p',null,mapDest(result.destination.value)));
-      (result.destination.rationale||[]).forEach(function(line){
-        if(result.assertions.slice(0,2).some(function(a){return a.text===line;}))return;
-        var rationale=h('p');
-        appendTriageText(h,rationale,line);
-        next.appendChild(rationale);
+      if(!primary || primary.text!==severity.functionality.summary)
+        paragraph(more,'Impact',describe(severity.functionality));
+      paragraph(more,'Affected users',describe(severity.affectedUsers));
+      var destination=mapDest(result.destination.value);
+      var reasons=Array.from(new Set(result.destination.rationale||[]));
+      reasons.forEach(function(line){
+        if(!result.assertions.some(function(a){return a.text===line;}))paragraph(more,'Reason',line);
       });
-      if(result.status==='assessed')next.appendChild(h('p','muted','Select the next workflow to proceed.'));
-      if(result.status==='assessed')main.appendChild(next);
+      if(result.status==='assessed'){
+        var workaround=severity.workaround;
+        if(!primary || primary.text!==workaround.summary)
+          paragraph(workaround.known?main:more,'Workaround',describe(workaround));
+        paragraph(main,'Recommended next step',destination==='Recommend repair'?'Recommend repair via Fix bug.':destination);
+      }
       var tools=h('div','rag-tools');
       var count=result.citations.length;
       if(count)tools.appendChild(sourceButton(ctx,result,0,count+(count===1?' source ›':' sources ›'),'rag-sources'));
       if(result.status==='assessed'){
-        var copy=h('button','tri-copy','Copy recommendation');
-        copy.type='button';
-        copy.onclick=async function(){
-          try{
-            await navigator.clipboard.writeText([mapDest(result.destination.value)].concat(result.destination.rationale||[]).join('\n'));
-            copy.textContent='Copied';
-          }catch{copy.textContent='Copy failed · select the text manually';}
-        };
-        tools.appendChild(copy);
+        tools.appendChild(ragCopy('Copy recommendation',[destination].concat(reasons).join('\n')));
       }
+      main.appendChild(more);
+
       main.appendChild(tools);
       report.appendChild(main);
       thread.appendChild(report);

@@ -287,6 +287,8 @@ test('triage renders English fields, hides fixed repo ID in details, separates o
   };
   const res = runInNewContext(
     `var sliceHandlers = {};
+     var h=ctx.h;
+     ${RAG_CHAT}
      ${CONVERSATION_TRIAGE_SCRIPT}
      sliceHandlers.triage.configureRepository('booking-internal');
      sliceHandlers.triage.render(thread, ctx);
@@ -356,7 +358,8 @@ test('triage renders English fields, hides fixed repo ID in details, separates o
   assert.ok(String(res['threadText']).includes('`unfinished'));
   assert.match(String(res['threadText']), /No evidence attached/u);
   assert.match(String(res['threadText']), /Recommended next step/u);
-  assert.match(String(res['threadText']), /Select the next workflow to proceed/u);
+  assert.doesNotMatch(String(res['threadText']), /Select the next workflow to proceed|Copy recommendation/u);
+  assert.match(String(res['threadText']), /⧉/u);
   assert.equal(res['artifactDetails'], 0, 'Invalid/non-repository citations must not expose openable code excerpts');
   assert.equal(res['workflowAfter'], 'triage', 'Triage must never auto-switch to repair');
 });

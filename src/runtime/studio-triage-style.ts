@@ -41,21 +41,29 @@ export const TRIAGE_STYLE = `
 .tri-actions strong {font-weight:400}
 .tri-reply {display:flex;flex-direction:column;gap:12px;min-width:0}
 .tri-reply .rag-name:before {color:var(--accent);background:var(--active)}
-.tri-findings {display:flex;flex-direction:column;gap:16px;line-height:1.65}
+.tri-findings {display:flex;flex-direction:column;gap:12px;line-height:1.6}
 .tri-reply .tri-basis {font-weight:600}
 .tri-report p,.tri-report h3 {margin:0;white-space:pre-wrap}
 .tri-report section > strong {display:block;margin-bottom:3px}
 .tri-badges > * {border-radius:7px;font-size:13px;background:var(--soft);padding:3px 9px}
-.tri-badges span:last-child {background:var(--active);color:var(--accent);font-weight:650}
+.tri-badges > span:last-child {background:var(--active);color:var(--accent);font-weight:650}
 .tri-basis {color:var(--muted);font-size:14px}
-.tri-impact,.tri-technical,.tri-report .muted {font-size:13px;color:var(--muted)}
+.tri-impact,.tri-report .muted {font-size:13px;color:var(--muted)}
 .tri-impact > :not(summary) {margin-top:10px}
-.tri-impact summary,.tri-technical summary {cursor:pointer;width:fit-content}
-.tri-next {border-top:1px solid var(--line);padding-top:14px}
-.tri-next > strong {color:var(--accent)}
-.tri-technical {margin-left:42px;border-top:1px solid var(--line);padding-top:12px}
-@media(max-width:760px){.tri-technical {margin-left:0}}
-.tri-technical .tri-actions {border:0}
+.tri-impact summary {cursor:pointer;width:fit-content}
+.tri-class {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.tri-class strong {border-left:1px solid var(--line);padding-left:8px}
+.tri-line > strong {margin-right:4px}
+.tri-line > strong::after {content:'·';margin-left:6px;color:var(--muted)}
+.tri-title {display:block;margin-bottom:6px}
+.studio-chat .conv-thread:has(.tri-reply) .conv-bubble {font-weight:400}
+.tri-actions.hidden {display:none}
+.tri-failure {margin:0;max-width:60ch}
+.tri-impact .tri-finding {color:var(--fg);font-size:14px}
+.tri-reply .rag-tools {order:1}
+.tri-reply .tri-impact {order:2}
+.tri-reply .rag-ref {margin-left:5px}
+.tri-reply .rag-tools button[aria-label="Copy recommendation"] {font-size:16px;min-width:32px}
 .tri-fresh {align-self:center;padding:10px 18px;border-radius:20px}
 @media(prefers-reduced-motion:no-preference){
   .tri-progress:before {animation:tri-pulse 1.4s ease-in-out infinite alternate}
