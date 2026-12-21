@@ -23,6 +23,8 @@ export interface RepairConfig extends Target {
   admit: (report: ImportedIssue, taskId: string, signal: AbortSignal) => Promise<(Target & { taskId: string; request: Obj }) | undefined>;
   /** Owner stages a fresh isolated checkout only on admitted start. Decisions and resumes must compare the bound action and versions atomically. */
   execute: (command: Command, signal: AbortSignal) => Promise<{ experiment: Obj; approval?: Obj; decision?: Obj }>;
+  /** Look up the authoritative start receipt by the idempotency key, independently of the returned experiment. */
+  lookupStart: (key: string, signal: AbortSignal) => Promise<{ reportDigest: string; taskId: string; runId: string; experimentId: string; idempotencyKey: string } | undefined>;
   receipt: Parameters<typeof enablePilotRepairEvidence>[1];
 }
 interface Action {
@@ -32,6 +34,7 @@ interface Action {
   choice: string;
 }
 interface Result {
+  outcome?: 'repair-offer' | 'delivered';
   message: string;
   details?: string;
   actions?: { label: string; action: Action }[];
@@ -61,6 +64,7 @@ export function createRepairLane(config: RepairConfig): NonNullable<IssuePilotCo
       if (choice === 'start') {
         if (!(await assessed(config.assess, report, taskId, config.provenance, signal))) return refused;
         return {
+          outcome: 'repair-offer',
           message: 'Opt in to local repair',
           details: report.project + ' · ' + report.commit + ' · ' + config.checkSetId,
           actions: buttons({ consent: 'Start isolated repair', cancel: 'Cancel' }),
@@ -98,7 +102,12 @@ export function createRepairLane(config: RepairConfig): NonNullable<IssuePilotCo
         next = intOf(exp['version'], 1),
         source = exp['submission'];
       if (!id || !task || !run || !next || next < version || !isObj(source) || source['repositoryId'] !== config.repositoryId || source['checkSetId'] !== config.checkSetId) return uncertain;
-      if (!bound) bound = { id, task, run };
+      if (!bound) {
+        const mapped = await config.lookupStart(taskId, signal);
+        if (signal.aborted || !mapped || mapped.idempotencyKey !== taskId || mapped.reportDigest !== report.digest || mapped.taskId !== task || mapped.runId !== run || mapped.experimentId !== id)
+          return uncertain;
+        bound = { id, task, run };
+      }
       if (bound.id !== id || bound.task !== task || bound.run !== run) return uncertain;
       version = next;
       const view = { ...exp };
@@ -118,7 +127,7 @@ export function createRepairLane(config: RepairConfig): NonNullable<IssuePilotCo
       const diff = exp['diff'];
       const patch = isObj(diff) ? txt(diff['patch'], 8192) : undefined;
       if (view['status'] === 'completed' && reason === 'Delivery confirmed')
-        return { message: 'Completed', details: ['Targeted and required regression checks passed. Review accepted.', patch].filter(Boolean).join('\n') };
+        return { outcome: 'delivered', message: 'Completed', details: ['Targeted and required regression checks passed. Review accepted.', patch].filter(Boolean).join('\n') };
       if (view['status'] !== 'waiting-approval' || !approval) return { message: reason };
       const text = txt(approval['text'], 8192);
       presentation = { presentationDigest: approval['presentationDigest'], expectedVersion: approval['expectedVersion'] };

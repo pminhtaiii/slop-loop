@@ -38,16 +38,16 @@ function measure(row: Attempt) {
   const { id, evidence: e } = row;
   if (!Object.hasOwn(expected, id)) throw Error('unknown pilot case');
   const r = isObj(row.result) ? row.result : {};
-  const message = r['message'];
-  const withdrawal = message === 'Request withdrawn. No further action.';
+  const outcome = r['outcome'];
+  const withdrawal = outcome === 'withdrawn';
   const observed =
-    message === 'Repository answer'
+    outcome === 'answered'
       ? 'question'
-      : message === 'Completed' || message === 'Opt in to local repair'
+      : outcome === 'delivered' || outcome === 'repair-offer'
         ? 'repair-candidate'
-        : message === 'Unsupported request.'
+        : outcome === 'unsupported'
           ? 'unsupported'
-          : message === 'Partial findings' || withdrawal
+          : outcome === 'partial' || withdrawal
             ? 'assessment'
             : 'blocked';
   const prompted = typeof r['question'] === 'string' && Boolean(r['question'].trim());
@@ -55,7 +55,7 @@ function measure(row: Attempt) {
   const falseRepairs = id === 'double-discount' ? 0 : row.repairStarts;
   const verified =
     id === 'double-discount'
-      ? message === 'Completed' && row.repairStarts === 1 && e?.ownerCompleted === true && e.failedBefore === true && e.passedAfter === true && e.regressionsPassed === true && e.sameChecks === true
+      ? outcome === 'delivered' && row.repairStarts === 1 && e?.ownerCompleted === true && e.failedBefore === true && e.passedAfter === true && e.regressionsPassed === true && e.sameChecks === true
       : id === 'withdrawn'
         ? withdrawal
         : id === 'unsupported'

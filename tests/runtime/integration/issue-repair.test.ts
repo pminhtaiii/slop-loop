@@ -30,6 +30,7 @@ test('opt-in starts one isolated repair and approvals precede explicit resumes',
     const action = result.actions?.find(x => x.label === label)?.action;
     assert.ok(action, JSON.stringify(result));
     result = await f.send(action);
+    assert.deepEqual(await f.send(), result);
     assert.ok([result.message, result.details].join(' ').includes(detail), JSON.stringify(result));
   }
   assert.deepEqual(f.calls, ['start', 'decision', 'resume', 'decision', 'resume']);
@@ -77,5 +78,14 @@ test('a replaced owner task cannot resume', async t => {
   f.options.wrongTask = true;
   const result = await f.send(actionAt(plan));
   assert.match(result.message, /unknown/);
+  assert.equal(result.actions, undefined);
+});
+
+test('reject the first experiment belonging to another owner task', async t => {
+  const f = await repairFixture();
+  t.after(f.close);
+  f.options.wrongTask = true;
+  const result = await f.send(actionAt(await f.send()));
+  assert.match(result.message, /unknown/i);
   assert.equal(result.actions, undefined);
 });

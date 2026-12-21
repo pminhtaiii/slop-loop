@@ -43,7 +43,8 @@ export function createPilot(options: Options): { issues: IssuePilotConfig; budge
     const journey = createIssueJourney({
       source: bound,
       provider: models.provider,
-      ...owners,
+      ...(owners?.repair ? { repair: owners.repair } : {}),
+      ...(owners?.investigation ? { investigation: owners.investigation } : {}),
       questions: async () => {
         const active = await (upstream ??= createLiveUc02Upstream({
           repoRoot: bound.source,

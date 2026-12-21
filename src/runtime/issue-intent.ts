@@ -9,7 +9,7 @@ export function recommend(text: string, comments: readonly string[], s: Decision
   if (
     s.confidence < 0.9 ||
     s.scope.probability < 0.9 ||
-    withdrawn.test(report) ||
+    withdrawn.test(s.answer === 'question' ? report.replace(/\b(cancel|withdraw) (?:an?|the|my|our) (?:order|payment|subscription|item)\b/giu, '') : report) ||
     comments.some(comment => {
       const c = comment.normalize('NFKC');
       return withdrawn.test(c) || uncertain(c) || changeRequest.test(c) || (s.answer === 'repair' && asksForExplanation.test(c));

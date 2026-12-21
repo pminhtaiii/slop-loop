@@ -30,6 +30,7 @@ test('stop after first empty, repeated or unavailable search without downstream 
     const r = await f.send('case');
     assert.equal(r.message, 'Assessment stopped');
     assert.match(r.details, /manual intake/);
+    if (mode === 'duplicate') assert.match(r.details, /orders.py:9/);
     assert.match(r.details, /Unknown/);
     assert.equal(f.stats.searches, 1);
     assert.equal(f.stats.tasks.length, mode === 'duplicate' ? 2 : 1);

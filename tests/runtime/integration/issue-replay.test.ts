@@ -90,15 +90,16 @@ test('Studio enforces approved numbers, validates Decision 2 and counts a single
   t.after(f.close);
   f.issue.body = 'Build a new loyalty points system.';
   f.comments.length = 0;
-  const pilot = createPilot(
-    setup(f, async (url, init) => {
+  const pilot = createPilot({
+    owners: () => ({ repair: async () => undefined, provider: { allowed: false } }),
+    ...setup(f, async (url, init) => {
       assert.equal(url, 'https://generativelanguage.googleapis.com/v1beta/decisions');
       const body = JSON.parse(String(init?.body));
       assert.equal(body.questions.choice.type, 'choice');
       assert.equal(body.questions.inScope.type, 'noul');
       return reply('other', false);
     }),
-  );
+  });
   const ui = await startWorkspaceUiServer({ port: 0, standalone: true, token: issueToken, studio: { issues: pilot.issues } });
   t.after(async () => {
     await ui.close();
@@ -136,7 +137,8 @@ test('the lazy UC02 owner shares the decision allowance and cannot generate afte
       if (String(url).endsWith('/decisions')) return reply('question');
       return Response.json({ totalTokens: 100 });
     }),
-    authorization: { ...free, maxCalls: 2 },
+    source: { ...f.config, operationTimeoutMs: 120000 },
+    authorization: { ...free, maxMs: 120000, maxCalls: 2 },
   });
   const ui = await startWorkspaceUiServer({ port: 0, standalone: true, token: issueToken, studio: { issues: pilot.issues } });
   t.after(async () => {
@@ -152,7 +154,9 @@ test('the lazy UC02 owner shares the decision allowance and cannot generate afte
       })
     ).json() as Promise<{ report: { digest: string }; result: { message: string } }>;
   const { report } = await post();
-  const { result } = await post({ digest: report.digest, action: { kind: 'start', key: 'question' } });
+  const body = await post({ digest: report.digest, action: { kind: 'start', key: 'question' } });
+  assert.ok(body.result, JSON.stringify(body));
+  const { result } = body;
   assert.notEqual(result.message, 'Repository answer');
   assert.equal(urls.length, 2, result.message);
   assert.match(urls[1] ?? '', /:countTokens$/);
@@ -162,4 +166,22 @@ test('the lazy UC02 owner shares the decision allowance and cannot generate afte
   const next = await second.continueIssue?.({ ...f.issue, ...f.config, digest: report2.digest, comments: [] }, { kind: 'start', key: 'second' }, new AbortController().signal);
   assert.deepEqual(urls.length, 2);
   assert.match(JSON.stringify(next), /Decision unavailable/);
+});
+
+test('an owner that ignores the bounded host deadline receives no success receipt', async t => {
+  const f = issueFixture();
+  t.after(f.close);
+  const ui = await startWorkspaceUiServer({
+    port: 0,
+    standalone: true,
+    token: issueToken,
+    studio: { issues: { ...f.config, operationTimeoutMs: 100, continueIssue: async () => new Promise(() => undefined) } },
+  });
+  t.after(() => ui.close());
+  const post = (extra = {}) =>
+    fetch(ui.url + '/api/conversations/issues', { method: 'POST', headers: { 'x-operator-token': issueToken, 'content-type': 'application/json' }, body: JSON.stringify({ url: f.url, ...extra }) });
+  const { report } = (await (await post()).json()) as { report: { digest: string } };
+  const response = await post({ digest: report.digest, action: { kind: 'start', key: 'deadline' } });
+  assert.equal(response.status, 504);
+  assert.match(await response.text(), /timed out/);
 });

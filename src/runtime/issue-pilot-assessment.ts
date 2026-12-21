@@ -13,7 +13,7 @@ export interface Investigation {
   readonly provenance: 'mock' | 'real';
   open(input: Intake, signal: AbortSignal): AssessmentDependencies;
 }
-function bounded(deps: AssessmentDependencies, signal: AbortSignal, seen: Set<string>) {
+function bounded(deps: AssessmentDependencies, signal: AbortSignal, seen: Set<string>, locations: Set<string>) {
   const p = deps.ports;
   function check(key: string) {
     signal.throwIfAborted();
@@ -45,6 +45,10 @@ function bounded(deps: AssessmentDependencies, signal: AbortSignal, seen: Set<st
       settle: (...a) => p.settle(...a),
       proposeAssessment(...a) {
         signal.throwIfAborted();
+        for (const { evidence } of a[2].evidence) {
+          const l = evidence.repository;
+          if (l) locations.add(l.path + ':' + l.startLine + '–' + l.endLine);
+        }
         return p.proposeAssessment(...a);
       },
       bindContinuation: (...a) => p.bindContinuation(...a),
@@ -69,7 +73,9 @@ export interface Pending {
   resume?: (text: string, signal: AbortSignal) => Promise<unknown>;
 }
 function findings(a: Assessment): string[] {
-  return [...a.assertions.map(x => ({ unknown: 'Unknown', fact: 'Reported observation', inference: 'Inference' })[x.basis] + ': ' + x.text), ...a.uncertainties.map(u => 'Unknown: ' + u)];
+  return [
+    ...new Set([...a.assertions.map(x => ({ unknown: 'Unknown', fact: 'Reported observation', inference: 'Inference' })[x.basis] + ': ' + x.text), ...a.uncertainties.map(u => 'Unknown: ' + u)]),
+  ];
 }
 export async function investigate(
   host: Investigation,
@@ -81,19 +87,20 @@ export async function investigate(
   pending: Pending,
 ): Promise<unknown> {
   const input = repairInput(report, id, host.provenance);
-  const seen = new Set<string>();
+  const seen = new Set<string>(),
+    locations = new Set<string>();
   const blocked = (reason: string) => ({
     message: 'Assessment stopped',
-    details: 'Repository ranges returned: ' + Array.from(seen).filter(x => x.startsWith('[')).length + '. ' + reason + ' · Unknown: actual behavior. Use manual intake with reproduction details.',
+    details: (locations.size ? 'Admitted locations: ' + [...locations].join(', ') + '. ' : '') + reason + ' · Unknown: actual behavior. Use manual intake with reproduction details.',
   });
   if (!permitted(input.invocation.issue.originalReport) || !allow(input.invocation.issue.originalReport)) return blocked('Disclosure denied');
 
   let cited: readonly Evidence[] = [];
-  const result = await bounded(host.open(structuredClone(input), signal), signal, seen).assessIssue(input.invocation, input.context, entries => {
+  const result = await bounded(host.open(structuredClone(input), signal), signal, seen, locations).assessIssue(input.invocation, input.context, entries => {
     cited = entries;
   });
   if (result.status !== 'needs-info' && result.status !== 'assessed')
-    return blocked(result.reasonCode === 'no-new-evidence' ? 'No new evidence. Empty results cannot establish absence.' : result.status + ' during investigation.');
+    return blocked(result.reasonCode === 'no-new-evidence' ? 'No new evidence. Empty results cannot establish absence.' : result.status + ' during investigation: ' + result.reasonCode);
   const facts = findings(result.assessment);
   const subquestion = 'How is the checkout total calculated in this store?';
   const partial =
@@ -106,7 +113,7 @@ export async function investigate(
   signal.throwIfAborted();
   const details = [...facts, partial?.sources ? 'Verified source excerpts below. Cited answer: ' + partial.details : (partial?.message ?? 'Unknown: no verified source.')].join('\n');
   const question = result.assessment.questions[0];
-  if (result.status !== 'needs-info' || !question || partial?.uncertain) return { ...partial, message: 'Partial findings', details: details + '\nContinue in manual intake.' };
+  if (result.status !== 'needs-info' || !question || partial?.uncertain) return { ...partial, outcome: 'partial', message: 'Partial findings', details: details + '\nContinue in manual intake.' };
   pending.resume = async (text, nextSignal) => {
     const runId = randomUUID(),
       { invocation, context } = input;
@@ -133,13 +140,14 @@ export async function investigate(
         ],
       },
     };
-    const resumed = await bounded(host.open(structuredClone(next), nextSignal), nextSignal, seen).assessIssue(next.invocation, next.context);
+    const resumed = await bounded(host.open(structuredClone(next), nextSignal), nextSignal, seen, locations).assessIssue(next.invocation, next.context);
     const notes = resumed.status === 'assessed' || resumed.status === 'needs-info' ? findings(resumed.assessment) : ['Assessment stopped: ' + resumed.status];
     return {
       ...partial,
+      outcome: 'clarified',
       message: resumed.status === 'assessed' ? 'Clarification received' : 'Assessment stopped',
       details: [details, ...notes, 'Continue in manual intake for further investigation.'].join('\n'),
     };
   };
-  return { ...partial, message: 'Partial findings', details, question: question.text };
+  return { ...partial, outcome: 'partial', message: 'Partial findings', details, question: question.text };
 }

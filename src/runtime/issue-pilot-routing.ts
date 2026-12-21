@@ -24,6 +24,7 @@ interface Run extends Pending {
   readonly controller: AbortController;
   result: Promise<unknown>;
   repair: boolean;
+  reason?: string;
 }
 /** Keep 128 receipts through the host lifetime. Retries share work. An uncertain owner call is never automatically reissued. */
 export function createIssueJourney({ source, provider, questions, repair, investigation }: Journey): Continue {
@@ -37,11 +38,24 @@ export function createIssueJourney({ source, provider, questions, repair, invest
     const input = JSON.stringify({ title: report.title, text, comments: report.comments });
     const question = [report.title, text, ...report.comments].join('\n');
     if (!permitted(question) || Buffer.byteLength(input) > 4096) return { message: 'Disclosure denied. Use manual intake.' };
-    if (/\b(withdraw(?:n)?|cancel|disregard|retract|never mind|leave the code alone)\b/iu.test(question.normalize('NFKC'))) return { message: 'Request withdrawn. No further action.' };
+    if (
+      [report.title, text, ...report.comments].some(x =>
+        /^(?:please\s+)?(?:(?:i\s+)?(?:withdraw|cancel|disregard|retract)(?:\s+(?:this|the|my)(?:\s+(?:issue|request|fix|report))?)?|never mind|leave the code alone)(?:[.!]|$)/iu.test(
+          x.normalize('NFKC').trim(),
+        ),
+      )
+    )
+      return { outcome: 'withdrawn', message: 'Request withdrawn. No further action.' };
     const scores = await evaluate(input, signal);
     if (typeof scores === 'string') return { message: 'Decision unavailable: ' + scores + '. Use manual intake.' };
     const choice = recommend(text, report.comments, scores);
-    if (choice === 'unsupported') return { message: 'Unsupported request.' };
+    run.reason = {
+      question: 'The report asks about existing behavior. Checking repository evidence.',
+      'repair-candidate': 'The report requests a specific fix. A full assessment is required before local repair.',
+      assessment: 'The request needs further evidence before a decision.',
+      unsupported: 'The request falls outside repository questions and defect repairs.',
+    }[choice];
+    if (choice === 'unsupported') return { outcome: 'unsupported', message: 'Unsupported request.' };
     const fresh = await read(report.url, signal);
     if (fresh.status !== 'ready' || fresh.report.digest !== report.digest) return { message: 'Issue changed. Refresh the issue.' };
     signal.throwIfAborted();
@@ -87,7 +101,10 @@ export function createIssueJourney({ source, provider, questions, repair, invest
         .catch(() => ({ message: 'Assessment interrupted. Use manual intake.', activityId: old.id }));
       return old.result;
     }
-    if (kind === 'repair' && old?.repair && repair) return repair(report, action, parent);
+    if (old?.repair && repair && (kind === 'repair' || (kind === 'start' && only(action, ['kind', 'key'])))) {
+      const receipt = await repair(report, action, parent);
+      return { ...(isObj(receipt) ? receipt : conflict), reason: old.reason, activityId: old.id };
+    }
     if (!only(action, ['kind', 'key'])) return conflict;
     if (kind === 'cancel' && !old && runs.size < 128) {
       const id = randomUUID();
@@ -111,7 +128,7 @@ export function createIssueJourney({ source, provider, questions, repair, invest
     const signal = AbortSignal.any([controller.signal, parent]);
     const cancelled = { message: 'Cancelled.', activityId: id };
     const interrupted = new Promise<typeof cancelled>(resolve => signal.addEventListener('abort', () => resolve(cancelled), { once: true }));
-    run.result = Promise.race([route(report, key, run, signal).then(result => ({ ...(isObj(result) ? result : { message: 'No result.' }), activityId: id })), interrupted])
+    run.result = Promise.race([route(report, key, run, signal).then(result => ({ ...(isObj(result) ? result : { message: 'No result.' }), reason: run.reason, activityId: id })), interrupted])
       .then(outcome => {
         if (!signal.aborted && !run.repair && !run.resume && (!('uncertain' in outcome) || !outcome.uncertain)) active.delete(report.digest);
         return outcome;

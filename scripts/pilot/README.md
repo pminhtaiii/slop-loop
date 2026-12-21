@@ -107,3 +107,12 @@ const studio = await startWorkspaceUiServer({
   only after verification. Check the defect fails before and passes
   after the patch. A controlled result or any missing live observation
   leaves release open.
+
+When wiring a real repair owner, implement `lookupStart` against its
+independent submission records. Look up the admitted idempotency key
+and return that key, report digest, experiment ID, owner task ID and
+run ID. Never derive the mapping from the response being checked.
+The host can set `source.operationTimeoutMs` from 1 through 180000 ms
+(default 30000). The shared pilot deadline still applies.
+A returned `streamId` identifies the sanitized triage summary at
+`GET /api/activity/<streamId>`. Reuse the same operator and caller.

@@ -4,6 +4,7 @@ import { readBody, sendJson, only, isObj } from './workspace-ui-repair-request.t
 
 export type { ImportedIssue };
 export interface IssuePilotConfig extends IssueSource {
+  readonly operationTimeoutMs?: number;
   readonly continueIssue?: (report: ImportedIssue, action: Readonly<Record<string, unknown>>, signal: AbortSignal) => Promise<unknown>;
 }
 
@@ -11,9 +12,10 @@ export interface IssuePilotConfig extends IssueSource {
  * client-supplied report. Every continuation re-reads the registered source.
  * Workflow-specific action validation and replay belong to its owner.
  */
-export function createIssuePilot(config: IssuePilotConfig): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
+export function createIssuePilot(config: IssuePilotConfig, observe?: (req: IncomingMessage, result: unknown) => unknown): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
   const read = createIssueReader(config);
-  const { continueIssue } = config;
+  const { continueIssue, operationTimeoutMs = 30000 } = config;
+  if (!Number.isSafeInteger(operationTimeoutMs) || operationTimeoutMs < 1 || operationTimeoutMs > 180000) throw Error('INVALID_OPERATION_TIMEOUT');
   if (continueIssue !== undefined && typeof continueIssue !== 'function') throw Error('INVALID_ISSUE_HANDLER');
   return async (req, res) => {
     if (req.method !== 'POST') return sendJson(res, 405, { status: 'blocked' });
@@ -28,14 +30,15 @@ export function createIssuePilot(config: IssuePilotConfig): (req: IncomingMessag
       return sendJson(res, 400, { status: 'blocked' });
     const controller = new AbortController();
     res.once('close', () => controller.abort());
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30000)]);
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(operationTimeoutMs)]);
     const result = await read(url, signal);
     if (result.status !== 'ready') return sendJson(res, 200, result);
     if (!continueIssue || !isObj(action)) return sendJson(res, 200, { ...result, automatic: Boolean(continueIssue) });
     if (result.report.digest !== digest) return sendJson(res, 409, { status: 'blocked', reason: 'Issue changed. Refresh before continuing.' });
     signal.throwIfAborted();
-    const interrupted = new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(Error('INTERRUPTED')), { once: true }));
+    const interrupted = new Promise<undefined>(resolve => signal.addEventListener('abort', () => resolve(undefined), { once: true }));
     const outcome = await Promise.race([interrupted, continueIssue(result.report, action, signal)]);
-    sendJson(res, 200, { ...result, result: outcome });
+    if (signal.aborted) return sendJson(res, 504, { status: 'blocked', reason: 'Issue operation timed out. Inspect owner state.' });
+    sendJson(res, 200, { ...result, result: observe?.(req, outcome) ?? outcome });
   };
 }

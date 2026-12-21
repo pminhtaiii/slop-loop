@@ -31,6 +31,7 @@ function snapshot(root: string, revision: string) {
   return { files, generation };
 }
 interface Answer {
+  outcome?: 'answered';
   message: string;
   details?: string;
   sources?: { label: string; excerpt: string }[];
@@ -100,7 +101,7 @@ export function createQuestions(source: IssuePilotConfig, open: OpenQuestions): 
       }
       const details = [...claims.map(c => (c.kind === 'inference' ? 'Inference: ' : '') + c.text), ...limitations].join('\n');
       if (!sources.length || containsProtectedContent(details)) return { message: 'Unsupported answer or insufficient evidence.' };
-      return { message: 'Repository answer', details, sources };
+      return { outcome: 'answered', message: 'Repository answer', details, sources };
     } finally {
       signal.removeEventListener('abort', cancel);
     }

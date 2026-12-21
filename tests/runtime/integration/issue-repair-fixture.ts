@@ -4,8 +4,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { computeCanonicalSha256 } from '../../../src/contracts/foundation/uc03/identity.ts';
 import { startWorkspaceUiServer } from '../../../src/cli/workspace-ui.ts';
-import { createDecisionEvaluation } from '../../../src/runtime/studio-decision.ts';
-import { recommend } from '../../../src/runtime/issue-intent.ts';
+import { createIssueJourney } from '../../../src/runtime/issue-pilot-routing.ts';
 import { createRepairLane } from '../../../src/runtime/issue-pilot-repair.ts';
 import { issueFixture, issueToken } from './issue-pilot-fixture.ts';
 import type { Outcome } from '../../../src/uc01/contracts.ts';
@@ -20,18 +19,18 @@ async function setup() {
   const decisions: string[] = [],
     assessments: string[] = [],
     calls: string[] = [];
-  const decide = createDecisionEvaluation({
+  const provider = {
     allowed: true,
     permitsText: () => true,
     maxCalls: 4,
     maxTokens: 100000,
     maxConcurrent: 1,
     timeoutMs: 3000,
-    complete: async body => {
+    complete: async (body: string) => {
       decisions.push(body);
       return { choice: { answer: 'repair', probabilities: { repair: 1, question: 0, other: 0 } }, inScope: { answer: true, probability: 1 }, complete: { answer: true, probability: 1 } };
     },
-  });
+  };
   let copy = '',
     digest = '';
   const options = { badTarget: false, lost: false, timeout: false, replace: false, wrongTask: false, unsupported: false };
@@ -47,6 +46,7 @@ async function setup() {
   };
   const add = (kind: string, summary: string) => state.milestones.push({ kind, summary, outcome: 'success' });
   const proof = () => ({ experimentDigest: digest, requiredApprovals: 'approved', targeted: 'pass', requiredRegressions: 'pass', review: 'accepted' }) as const;
+  let started: { reportDigest: string; idempotencyKey: string } | undefined;
   const repair = createRepairLane({
     ...f.config,
     get timeoutMs() {
@@ -106,6 +106,7 @@ async function setup() {
         }).trim();
       const approval = (text: string) => ({ text, presentationDigest: 'sha256:' + computeCanonicalSha256(state).replace(/^sha256:/u, ''), expectedVersion: state.version });
       if (command.kind === 'start') {
+        started = { reportDigest: command.report.digest, idempotencyKey: command.taskId };
         copy = mkdtempSync(join(tmpdir(), 'repair-'));
         cpSync(f.source, copy, { recursive: true });
         if (price() !== '810') throw Error('no failure');
@@ -138,6 +139,7 @@ async function setup() {
       if (options.replace) add('patch_applied', 'Replaced');
       return { experiment: state };
     },
+    lookupStart: async key => (started?.idempotencyKey === key ? { ...started, taskId: 'owner-task', runId: 'run', experimentId: 'experiment' } : undefined),
     receipt: proof,
   });
   const ui = await startWorkspaceUiServer({
@@ -147,13 +149,14 @@ async function setup() {
     studio: {
       issues: {
         ...f.config,
-        continueIssue: async (report, action, signal) => {
-          if (action['kind'] === 'start') {
-            const scores = await decide(report.body, signal);
-            if (typeof scores === 'string' || recommend(report.body, report.comments, scores) !== 'repair-candidate') throw Error('Expected repair candidate');
-          }
-          return repair(report, action, signal);
-        },
+        continueIssue: createIssueJourney({
+          source: f.config,
+          provider,
+          repair,
+          questions: async () => {
+            throw Error('unexpected');
+          },
+        }),
       },
     },
   });

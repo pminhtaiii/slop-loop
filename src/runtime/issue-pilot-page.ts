@@ -81,7 +81,7 @@ function show(r){
 }
 function renderJourney(result,send,key){
   if(!result||typeof result.message!=='string')return;
-  child(journey,'h2',result.message);
+  child(journey,'h2',result.message);if(typeof result.reason==='string')child(journey,'p',result.reason);
   if(typeof result.details==='string')child(journey,'pre',result.details);
   if(Array.isArray(result.sources))for(const source of result.sources){
     const d=child(journey,'details','');

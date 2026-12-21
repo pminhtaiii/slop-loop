@@ -7,6 +7,11 @@ test('pricing discussion returns a single cited UC-02 answer on the pinned sourc
   const r = await f.send('one');
   assert.equal(r.message, 'Repository answer');
   assert.match(r.details, /SAVE10/);
+  const stream = await fetch(f.ui.url + '/api/activity/' + r.streamId, { headers: { 'x-operator-token': f.token, accept: 'text/event-stream' } });
+  assert.equal(stream.status, 200);
+  const events = await stream.text();
+  assert.match(events, /completed/);
+  assert.doesNotMatch(events, /SAVE10/);
   assert.equal(r.sources.length, 3);
   assert.match(r.sources[0]?.excerpt ?? '', /apply_discount/);
   assert.equal(f.stats.starts, 1);
@@ -67,4 +72,13 @@ test('unknown dispatch blocks new submissions until the owner reconciles', async
   assert.deepEqual(await f.send('lost'), unknown);
   assert.match((await f.send('different')).message, /Conflicting/);
   assert.equal(f.stats.starts, 1);
+});
+
+test('a cancellation question does not withdraw the request', async t => {
+  const f = await answerFixture();
+  t.after(f.close);
+  f.issue.body = 'How do I cancel an order?';
+  f.comments.length = 0;
+  const { report } = (await (await f.post()).json()) as { report: { digest: string } };
+  assert.equal((await f.send('cancel-order', 'start', report.digest)).message, 'Repository answer');
 });
