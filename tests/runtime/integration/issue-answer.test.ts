@@ -82,3 +82,47 @@ test('a cancellation question does not withdraw the request', async t => {
   const { report } = (await (await f.post()).json()) as { report: { digest: string } };
   assert.equal((await f.send('cancel-order', 'start', report.digest)).message, 'Repository answer');
 });
+
+test('fresh key retries failed owner initialization, identical key keeps failure', async t => {
+  const f = await answerFixture(true);
+  t.after(f.close);
+  const failed = await f.send('init');
+  assert.notEqual(failed.message, 'Repository answer');
+  assert.deepEqual(await f.send('init'), failed);
+  assert.equal(f.stats.init, 1);
+  assert.equal((await f.send('retry')).message, 'Repository answer');
+  assert.equal(f.stats.starts, 1);
+  assert.equal(f.stats.init, 2);
+});
+test('only the original pending request can cancel after a comment changes', async t => {
+  const f = await answerFixture();
+  t.after(f.close);
+  const ready = Promise.withResolvers<undefined>(),
+    release = Promise.withResolvers<undefined>();
+  f.options.wait = async () => {
+    ready.resolve(undefined);
+    await release.promise;
+  };
+  const pending = f.send('waiting');
+  await ready.promise;
+  try {
+    f.comments.push('A later comment.');
+    const action = { kind: 'cancel', key: 'waiting' };
+    const post = (digest: string, key = 'waiting') => f.post({ digest, action: { ...action, key } });
+    assert.equal((await post(f.digest, 'another')).status, 409);
+    assert.equal((await post('b'.repeat(64))).status, 409);
+    assert.equal((await f.post({ digest: f.digest, action }, 'foreign')).ok, false);
+    const id = f.issue.issueId;
+    f.issue.issueId = '484';
+    assert.equal((await post(f.digest)).status, 409);
+    f.issue.issueId = id;
+    assert.equal(f.stats.cancels, 0);
+    assert.equal((await f.send('waiting', 'cancel')).message, 'Cancelled.');
+    assert.equal((await pending).message, 'Cancelled.');
+    assert.equal(f.stats.cancels, 1);
+    assert.equal((await post(f.digest)).status, 409);
+  } finally {
+    release.resolve(undefined);
+    await pending;
+  }
+});

@@ -9,12 +9,12 @@ import { createRepairLane } from '../../../src/runtime/issue-pilot-repair.ts';
 import { issueFixture, issueToken } from './issue-pilot-fixture.ts';
 import type { Outcome } from '../../../src/uc01/contracts.ts';
 
-export function repairFixture(): ReturnType<typeof setup> {
-  return setup();
+export function repairFixture(body?: string): ReturnType<typeof setup> {
+  return setup(body);
 }
-async function setup() {
+async function setup(body?: string) {
   const f = issueFixture();
-  f.issue.body = 'Fix checkout applying SAVE10 twice. Two 500-cent items cost 810 cents instead of 900.';
+  f.issue.body = body ?? 'Fix checkout applying SAVE10 twice. Two 500-cent items cost 810 cents instead of 900.';
   f.comments.length = 0;
   const decisions: string[] = [],
     assessments: string[] = [],
@@ -33,7 +33,7 @@ async function setup() {
   };
   let copy = '',
     digest = '';
-  const options = { badTarget: false, lost: false, timeout: false, replace: false, wrongTask: false, unsupported: false };
+  const options = { missingProof: false, changedProof: false, badTarget: false, lost: false, timeout: false, replace: false, wrongTask: false, unsupported: false };
   const state = {
     id: 'experiment',
     taskId: 'owner-task',
@@ -45,7 +45,16 @@ async function setup() {
     diff: { patch: '' },
   };
   const add = (kind: string, summary: string) => state.milestones.push({ kind, summary, outcome: 'success' });
-  const proof = () => ({ experimentDigest: digest, requiredApprovals: 'approved', targeted: 'pass', requiredRegressions: 'pass', review: 'accepted' }) as const;
+  const proof = () =>
+    options.missingProof
+      ? undefined
+      : ({
+          experimentDigest: options.changedProof ? computeCanonicalSha256('replacement') : digest,
+          requiredApprovals: 'approved',
+          targeted: 'pass',
+          requiredRegressions: 'pass',
+          review: 'accepted',
+        } as const);
   let started: { reportDigest: string; idempotencyKey: string } | undefined;
   const repair = createRepairLane({
     ...f.config,

@@ -56,6 +56,15 @@ test('unknown and late charges remain reserved and prevent further dispatch', as
     /deadline/,
   );
   assert.equal(timed.snapshot().unknown, true);
+  let extra = 0;
+  await assert.rejects(
+    timed.dispatch('owner', { input: 1, output: 1 }, new AbortController().signal, async () => {
+      extra++;
+      return { value: 0, usage: undefined };
+    }),
+    /deadline|limit/,
+  );
+  assert.equal(extra, 0);
   assert.equal(timed.snapshot().reservedMicroUsd, 3);
 });
 

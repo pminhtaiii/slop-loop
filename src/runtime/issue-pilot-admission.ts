@@ -31,9 +31,13 @@ export function repairInput(report: ImportedIssue, taskId: string, provenance: '
   if (!checked.ok) throw Error('Invalid repair intake');
   return checked.value;
 }
+/** Inspect original fields for sensitive content. Escaping the payload changes its byte count only. */
+export function mayDisclose(report: ImportedIssue, invocation: Invocation, context: TrustedContext): boolean {
+  return [report.title, report.body, ...report.comments].every(permitted) && Buffer.byteLength(JSON.stringify(invocation)) <= context.limits.inputBytes;
+}
 export async function assessed(assess: Assess, report: ImportedIssue, taskId: string, provenance: 'real' | 'mock', signal: AbortSignal): Promise<boolean> {
   const { invocation, context } = repairInput(report, taskId, provenance);
-  if (![report.title, report.body, ...report.comments, invocation.issue.originalReport].every(permitted) || Buffer.byteLength(JSON.stringify(invocation)) > context.limits.inputBytes) return false;
+  if (!mayDisclose(report, invocation, context)) return false;
   const outcome = await assess(structuredClone(invocation), structuredClone(context), signal);
   const checked = validateOutcome(outcome, invocation, context);
   if (!checked.ok || checked.value.status !== 'assessed') return false;

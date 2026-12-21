@@ -42,7 +42,13 @@ export function createQuestions(source: IssuePilotConfig, open: OpenQuestions): 
   const readIssue = createIssueReader(source);
   let owner: Promise<QuestionOwner> | undefined;
   return async (report: ImportedIssue, question: string, activityId: string, signal: AbortSignal) => {
-    const { binding, service, configDigest, profileId } = await (owner ??= open(report));
+    const opening = (owner ??= open(report));
+    const ready = await opening.catch(() => {
+      if (owner === opening) owner = undefined;
+      return undefined;
+    });
+    if (!ready) return { message: 'Question owner unavailable. Retry with a fresh submission.' };
+    const { binding, service, configDigest, profileId } = ready;
     signal.throwIfAborted();
     if (snapshot(source.source, report.revision).generation !== binding.revisionDigest) return { message: 'Question index generation mismatch.' };
     const session = await service.command({ kind: 'create-session', idempotencyKey: 'session-' + activityId, input: {} });

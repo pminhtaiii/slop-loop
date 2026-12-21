@@ -70,3 +70,11 @@ test('lost partial answer keeps UC01 findings and stops pending reconciliation',
   assert.equal(f.stats.starts, 1);
   assert.equal(f.stats.repair, 0);
 });
+
+test('quoted multiline checkout uses raw text before investigation', async t => {
+  const f = await ambiguityFixture();
+  t.after(f.close);
+  f.issue.body = 'Checkout looks off.\nThe code is "SAVE10".';
+  const { report } = (await (await f.post()).json()) as { report: { digest: string } };
+  assert.equal((await f.send('quoted', 'start', report.digest)).message, 'Partial findings');
+});

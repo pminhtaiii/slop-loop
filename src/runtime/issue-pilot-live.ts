@@ -46,20 +46,27 @@ export function createPilot(options: Options): { issues: IssuePilotConfig; budge
       ...(owners?.repair ? { repair: owners.repair } : {}),
       ...(owners?.investigation ? { investigation: owners.investigation } : {}),
       questions: async () => {
-        const active = await (upstream ??= createLiveUc02Upstream({
+        const opening = (upstream ??= createLiveUc02Upstream({
           repoRoot: bound.source,
           storeRoot: bound.source,
           operatorToken: randomUUID(),
           env: { GEMINI_API_KEY: apiKey, GEMINI_MODEL_ID: questionModel },
           fetch: models.questions,
         }));
+        const active = await opening.catch(() => {
+          if (upstream === opening) upstream = undefined;
+          return undefined;
+        });
+        if (!active) throw Error('Question owner unavailable');
         return active.openOwner();
       },
     });
     const issues: IssuePilotConfig = {
       ...bound,
-      continueIssue: (report, action, parent) =>
-        budget.bounded(AbortSignal.any([closed.signal, parent]), signal => journey(report, action, signal)).catch(() => ({ message: 'Pilot interrupted. Check budget and owner state.' })),
+      continueIssue: (report, action, parent, registerCancel) =>
+        budget
+          .bounded(AbortSignal.any([closed.signal, parent]), signal => journey(report, action, signal, registerCancel))
+          .catch(() => ({ message: 'Pilot interrupted. Check budget and owner state.' })),
     };
     return issues;
   }

@@ -70,7 +70,7 @@ export function createIssueJourney({ source, provider, questions, repair, invest
     if (choice === 'assessment' && investigation) return investigate(investigation, report, run.id, signal, answer, t => provider.permitsText?.(t) === true, run);
     return { message: 'Assessment unavailable. Unknown behavior. Use manual intake.' };
   }
-  return async (report, action, parent) => {
+  return async (report, action, parent, registerCancel) => {
     const key = idOf(action['key']),
       kind = action['kind'];
     const conflict = { message: 'Conflicting or stale request. Use manual intake.' };
@@ -126,6 +126,11 @@ export function createIssueJourney({ source, provider, questions, repair, invest
     runs.set(key, run);
     active.add(report.digest);
     const signal = AbortSignal.any([controller.signal, parent]);
+    registerCancel?.(() => {
+      if (signal.aborted || run.repair) return false;
+      controller.abort();
+      return true;
+    });
     const cancelled = { message: 'Cancelled.', activityId: id };
     const interrupted = new Promise<typeof cancelled>(resolve => signal.addEventListener('abort', () => resolve(cancelled), { once: true }));
     run.result = Promise.race([route(report, key, run, signal).then(result => ({ ...(isObj(result) ? result : { message: 'No result.' }), reason: run.reason, activityId: id })), interrupted])

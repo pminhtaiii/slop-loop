@@ -3,10 +3,10 @@ import { startWorkspaceUiServer } from '../../../src/cli/workspace-ui.ts';
 import { createIssueJourney } from '../../../src/runtime/issue-pilot-routing.ts';
 import { issueFixture, issueToken } from './issue-pilot-fixture.ts';
 
-export function answerFixture(): ReturnType<typeof open> {
-  return open();
+export function answerFixture(failFirst = false): ReturnType<typeof open> {
+  return open(failFirst);
 }
-async function open() {
+async function open(failFirst: boolean) {
   const f = issueFixture();
   f.issue.body = 'How does the store calculate an order total with the SAVE10 code?';
   const stats = { starts: 0, repair: 0, init: 0, decisions: 0, reads: 0, cancels: 0 };
@@ -28,6 +28,7 @@ async function open() {
     },
     questions: async () => {
       stats.init++;
+      if (failFirst && stats.init === 1) throw Error('init failed');
       return { binding: options.stale ? { ...binding, revisionDigest: configDigest } : binding, service, profileId: 'default', configDigest };
     },
     repair: async () => {

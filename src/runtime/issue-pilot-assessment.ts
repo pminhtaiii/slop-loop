@@ -4,10 +4,9 @@ import { stop } from '../uc01/assessment-protocol.ts';
 import { isObj } from './workspace-ui-repair-request.ts';
 import { randomUUID } from 'node:crypto';
 import { sha256Text, type Evidence, type Intake, type Assessment } from '../uc01/contracts.ts';
-import { repairInput } from './issue-pilot-admission.ts';
+import { repairInput, mayDisclose } from './issue-pilot-admission.ts';
 import type { ImportedIssue } from './issue-pilot.ts';
 import type { createQuestions } from './issue-pilot-answer.ts';
-import { permitted } from './studio-extraction.ts';
 
 export interface Investigation {
   readonly provenance: 'mock' | 'real';
@@ -93,7 +92,7 @@ export async function investigate(
     message: 'Assessment stopped',
     details: (locations.size ? 'Admitted locations: ' + [...locations].join(', ') + '. ' : '') + reason + ' · Unknown: actual behavior. Use manual intake with reproduction details.',
   });
-  if (!permitted(input.invocation.issue.originalReport) || !allow(input.invocation.issue.originalReport)) return blocked('Disclosure denied');
+  if (!mayDisclose(report, input.invocation, input.context) || !allow(input.invocation.issue.originalReport)) return blocked('Disclosure denied');
 
   let cited: readonly Evidence[] = [];
   const result = await bounded(host.open(structuredClone(input), signal), signal, seen, locations).assessIssue(input.invocation, input.context, entries => {

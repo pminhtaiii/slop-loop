@@ -5,7 +5,7 @@ import { readBody, sendJson, only, isObj } from './workspace-ui-repair-request.t
 export type { ImportedIssue };
 export interface IssuePilotConfig extends IssueSource {
   readonly operationTimeoutMs?: number;
-  readonly continueIssue?: (report: ImportedIssue, action: Readonly<Record<string, unknown>>, signal: AbortSignal) => Promise<unknown>;
+  readonly continueIssue?: (report: ImportedIssue, action: Readonly<Record<string, unknown>>, signal: AbortSignal, registerCancel?: (cancel: () => boolean) => void) => Promise<unknown>;
 }
 
 /** The caller enforces Studio operator authentication. Never forward a
@@ -14,6 +14,8 @@ export interface IssuePilotConfig extends IssueSource {
  */
 export function createIssuePilot(config: IssuePilotConfig, observe?: (req: IncomingMessage, result: unknown) => unknown): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
   const read = createIssueReader(config);
+  // This authenticated server handles one operator. Only a pending start can register a cancellation.
+  const pending = new Map<string, () => boolean>();
   const { continueIssue, operationTimeoutMs = 30000 } = config;
   if (!Number.isSafeInteger(operationTimeoutMs) || operationTimeoutMs < 1 || operationTimeoutMs > 180000) throw Error('INVALID_OPERATION_TIMEOUT');
   if (continueIssue !== undefined && typeof continueIssue !== 'function') throw Error('INVALID_ISSUE_HANDLER');
@@ -34,10 +36,23 @@ export function createIssuePilot(config: IssuePilotConfig, observe?: (req: Incom
     const result = await read(url, signal);
     if (result.status !== 'ready') return sendJson(res, 200, result);
     if (!continueIssue || !isObj(action)) return sendJson(res, 200, { ...result, automatic: Boolean(continueIssue) });
-    if (result.report.digest !== digest) return sendJson(res, 409, { status: 'blocked', reason: 'Issue changed. Refresh before continuing.' });
+    const binding = JSON.stringify([url, result.report.issueId, digest, action['key']]);
+    if (result.report.digest !== digest) {
+      if (action['kind'] === 'cancel' && only(action, ['kind', 'key']) && pending.get(binding)?.()) return sendJson(res, 200, { ...result, result: { message: 'Cancelled.' } });
+      return sendJson(res, 409, { status: 'blocked', reason: 'Issue changed. Refresh before continuing.' });
+    }
     signal.throwIfAborted();
     const interrupted = new Promise<undefined>(resolve => signal.addEventListener('abort', () => resolve(undefined), { once: true }));
-    const outcome = await Promise.race([interrupted, continueIssue(result.report, action, signal)]);
+    let cancel: (() => boolean) | undefined;
+    const register = (stop: () => boolean) => {
+      if (!signal.aborted && action['kind'] === 'start' && !pending.has(binding)) {
+        cancel = stop;
+        pending.set(binding, stop);
+      }
+    };
+    const outcome = await Promise.race([interrupted, continueIssue(result.report, action, signal, register)]).finally(() => {
+      if (cancel && pending.get(binding) === cancel) pending.delete(binding);
+    });
     if (signal.aborted) return sendJson(res, 504, { status: 'blocked', reason: 'Issue operation timed out. Inspect owner state.' });
     sendJson(res, 200, { ...result, result: observe?.(req, outcome) ?? outcome });
   };

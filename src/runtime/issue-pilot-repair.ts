@@ -53,6 +53,7 @@ export function createRepairLane(config: RepairConfig): NonNullable<IssuePilotCo
   function session(report: ImportedIssue, key: string) {
     const taskId = randomUUID();
     let current: Result = refused;
+    let delivered: Obj | undefined;
     let bound: { id: string; task: string; run: string } | undefined,
       version = 0;
     let presentation: Obj | undefined, direction: Obj | undefined;
@@ -126,8 +127,10 @@ export function createRepairLane(config: RepairConfig): NonNullable<IssuePilotCo
       }
       const diff = exp['diff'];
       const patch = isObj(diff) ? txt(diff['patch'], 8192) : undefined;
-      if (view['status'] === 'completed' && reason === 'Delivery confirmed')
+      if (view['status'] === 'completed' && reason === 'Delivery confirmed') {
+        delivered = structuredClone(exp);
         return { outcome: 'delivered', message: 'Completed', details: ['Targeted and required regression checks passed. Review accepted.', patch].filter(Boolean).join('\n') };
+      }
       if (view['status'] !== 'waiting-approval' || !approval) return { message: reason };
       const text = txt(approval['text'], 8192);
       presentation = { presentationDigest: approval['presentationDigest'], expectedVersion: approval['expectedVersion'] };
@@ -137,7 +140,14 @@ export function createRepairLane(config: RepairConfig): NonNullable<IssuePilotCo
     let pending: Promise<Result> | undefined;
     return async (action: Readonly<Obj>, parent: AbortSignal) => {
       const start = action['kind'] === 'start' && only(action, ['kind', 'key']);
-      if (start && pending) return pending;
+      if (start && pending) {
+        const result = await pending;
+        if (result.outcome !== 'delivered') return result;
+        const view = { ...delivered };
+        if (!delivered || !admitView(activity, view) || view['status'] !== 'completed' || view['pilotEvidence'] !== 'Delivery confirmed')
+          return { message: txt(view['pilotEvidence']) ?? uncertain.message };
+        return result;
+      }
       const selected = current.actions?.find(x => x.action.token === action['token'] && x.action.choice === action['choice']);
       if (!start && (!selected || action['kind'] !== 'repair' || !only(action, ['kind', 'key', 'choice', 'token']))) return stale;
       current = uncertain;
