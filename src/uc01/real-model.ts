@@ -17,6 +17,7 @@ export interface UC01RealModelOptions {
   readonly gemini?: boolean;
   readonly groq?: boolean;
   readonly pilot?: boolean;
+  readonly pilotFiles?: readonly string[];
   readonly repair?: boolean;
   readonly onDiagnostic?: (reason: string, field: string) => void;
   readonly diagnosticContext?: TrustedContext;
@@ -151,7 +152,7 @@ export function createUC01RealModelAdapter(options: UC01RealModelOptions): Pick<
       const timer = setTimeout(() => controller.abort(), timeoutMs);
       try {
         const toolOnly = firstRepair && context.limits.modelCalls > 1 && !request.invocation.continuationRef && !request.evidence.some(e => e.evidence.kind === 'repository');
-        const prompt = buildTriagePrompt(request, options.responseLanguage, options.pilot, groq);
+        const prompt = buildTriagePrompt(request, options.responseLanguage, options.pilot, groq, options.pilotFiles);
         // Conservative UTF-8 byte bound plus headroom for the provider's message framing.
         if (options.maxInputTokens !== undefined && Buffer.byteLength(prompt) + 256 > options.maxInputTokens) {
           const usage: Usage = { inputTokens: 0, outputTokens: 0, totalTokens: 0, costUnits: 0, state: 'settled', reservationRef: request.reservationRef };

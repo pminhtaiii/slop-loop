@@ -62,6 +62,7 @@ export function createLiveInvestigation({ budget, source, storeRoot, apiKey, mod
       groq,
       gemini: !groq,
       pilot: true,
+      pilotFiles: [...snapshotManifest.keys()].sort(),
       repair: repair && !context.continuation,
       apiKey,
       model,
