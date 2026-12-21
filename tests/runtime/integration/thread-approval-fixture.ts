@@ -42,7 +42,7 @@ async function startApprovalFixture() {
     edits = 0,
     stopped = false,
     models = 0;
-  const options = { changed: false, missing: false, unknown: false, realShape: false, wrongTask: false };
+  const options = { changed: false, missing: false, unknown: false, realShape: false, wrongTask: false, staleReceipt: false };
   const taskId = 'calculator-task';
   const result = (data: unknown) => Response.json({ ok: true, result: data });
   const digest = () => 'sha256:' + (options.changed ? 'a' : String(n)).repeat(64);
@@ -68,12 +68,22 @@ async function startApprovalFixture() {
       const resolved = mode !== 'waiting' && options.realShape;
       return result({
         taskId: options.wrongTask ? 'other' : taskId,
-        control: { version: control(), mode: resolved && mode === 'approved' ? 'runnable' : mode, ...(mode === 'approved' && !resolved ? { decisionRef: 'event-' + n } : {}) },
+        control: {
+          taskId,
+          version: control(),
+          epoch: control(),
+          pendingDecisionId: mode === 'waiting' ? 'plan-' + n : null,
+          reasonCode: 'developer-' + mode,
+          mode: resolved && mode === 'approved' ? 'runnable' : mode,
+          ...(mode === 'approved' && !resolved ? { decisionRef: 'event-' + n } : {}),
+        },
+        binding: resolved ? null : { actionKind: 'fix_plan', taskId, decisionId: 'plan-' + n, planVersion: n },
         presentation: resolved
           ? null
           : {
               presentationDigest: digest(),
               requestVersion: n + 6,
+              decisionId: 'plan-' + n,
               page: { pageCount: 1 },
               elements: {
                 action: 'Change arithmetic ' + n,
@@ -91,7 +101,14 @@ async function startApprovalFixture() {
       mutations.push(body);
       if (path.endsWith('/decision')) {
         mode = body['decision'] === 'approve' ? 'approved' : 'rejected';
-        return result({ outcome: mode === 'approved' ? 'ok' : 'paused', eventRef: 'event-' + n, controlVersion: control() });
+        return result({
+          outcome: mode === 'approved' ? 'ok' : 'paused',
+          taskId,
+          decisionId: 'plan-' + n,
+          requestVersion: n + 6,
+          eventRef: 'event-' + n,
+          controlVersion: options.staleReceipt ? control() - 1 : control(),
+        });
       }
       if ((mode === 'approved' && body['kind'] !== 'resume') || (mode === 'rejected' && body['kind'] !== 'revise')) return new Response(null, { status: 409 });
       return result({ receipt: { receiptRef: 'receipt-' + n }, experiment: snapshot() });
