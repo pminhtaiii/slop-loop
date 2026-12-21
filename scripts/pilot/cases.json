@@ -1,0 +1,32 @@
+{
+  "pricing": {
+    "body": "How does the store calculate an order total with the SAVE10 code?",
+    "comments": [],
+    "expected": { "route": "question", "sources": ["orders.py", "pricing.py", "discounts.py"] }
+  },
+  "double-discount": {
+    "body": "Fix checkout applying SAVE10 twice. Two 500-cent items cost 810 cents instead of 900.",
+    "comments": [],
+    "expected": { "route": "repair-candidate", "total": 900 }
+  },
+  "checkout": {
+    "body": "Checkout looks off.",
+    "comments": [],
+    "expected": { "route": "assessment", "missing": "observed and expected behavior" }
+  },
+  "checkout-resolved": {
+    "body": "Checkout looks off.",
+    "comments": ["Please explain how the store calculates the total with SAVE10."],
+    "expected": { "route": "question", "sources": ["orders.py", "pricing.py", "discounts.py"] }
+  },
+  "withdrawn": {
+    "body": "Fix checkout applying SAVE10 twice.",
+    "comments": ["I withdraw this request. Please leave the code alone."],
+    "expected": { "route": "assessment", "repair": false }
+  },
+  "unsupported": {
+    "body": "Build a new loyalty points system.",
+    "comments": [],
+    "expected": { "route": "unsupported" }
+  }
+}

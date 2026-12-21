@@ -31,22 +31,29 @@ const repairFormat = {
 } as const;
 const outputLimit = 1536;
 
-export function createIntakeCall(
+export type DecisionFailure = 'denied' | 'budget' | 'invalid' | 'cancelled' | 'timeout';
+export function createIntakeCall<T>(
   config: IntakeProvider | undefined,
   encode: (input: string) => string,
-  decode: (raw: unknown) => unknown,
-): (input: string, id: string, signal: AbortSignal) => Promise<unknown> {
+  decode: (raw: unknown) => T,
+): (input: string, id: string, signal: AbortSignal, onFailure?: (reason: DecisionFailure) => void) => Promise<T | undefined> {
   let active = 0,
     calls = 0,
     tokens = 0;
   if (config && (![config.maxCalls, config.maxTokens, config.timeoutMs, config.maxConcurrent].every(n => Number.isSafeInteger(n) && n > 0) || typeof config.complete !== 'function'))
     throw new Error('INVALID_INTAKE_LIMITS');
-  return async (input, id, signal) => {
-    if (config?.allowed !== true || signal.aborted || config.permitsText?.(input) !== true) return;
+  return async (input, id, signal, onFailure) => {
+    if (config?.allowed !== true || signal.aborted || config.permitsText?.(input) !== true) {
+      onFailure?.('denied');
+      return;
+    }
     const body = encode(input);
     // Reserve a conservative byte-per-token bound, including the full output allowance even on failure.
     const charge = Buffer.byteLength(body) + outputLimit;
-    if (active >= config.maxConcurrent || calls >= config.maxCalls || tokens + charge > config.maxTokens) return;
+    if (active >= config.maxConcurrent || calls >= config.maxCalls || tokens + charge > config.maxTokens) {
+      onFailure?.('budget');
+      return;
+    }
     calls++;
     active++;
     tokens += charge;
@@ -61,7 +68,10 @@ export function createIntakeCall(
           active--;
         });
       const raw = await Promise.race([pending, new Promise<undefined>(resolve => stop.addEventListener('abort', () => resolve(undefined), { once: true }))]);
-      if (stop.aborted) return;
+      if (stop.aborted) {
+        onFailure?.(signal.aborted ? 'cancelled' : 'timeout');
+        return;
+      }
       const data = decode(raw);
       if (data === undefined) return;
       outcome = 'received';
