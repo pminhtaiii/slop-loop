@@ -11,3 +11,7 @@ Use one pinned, prepared store before larger repositories. Reuse the Decision 2 
 On 2026-12-21 (Asia/Bangkok), after both planning PRs merged, the user authorized implementation of the first three tickets and delegated implementation decisions. This supersedes the planning-only restriction for those tickets at source and controlled-test tiers. Use the offline runner and pytest for 01, Studio HTTP and browser with injected owners for 02 and 03. Keep existing owner contracts unchanged. Tickets 04 through 08, target provisioning, live calls, spending and merge remain outside this release.
 
 The earlier report of missing final verification has no identified sanitized owner history attached. Cause unknown. Controlled histories exercise possible stopping points without attributing a cause to that run.
+
+## Tickets 04 to 08
+
+On 2026-12-21 (Asia/Bangkok) the user requested implementation of the remaining tickets as one batch with real browser validation and one code review after the batch. This supersedes the earlier implementation limit for these tickets. Exercise controlled services through local Studio in Chrome. Preserve UC-05 approvals, UC-06 review and the frozen UC-02 evaluation. Real browser checks alone do not release or prove live pilot acceptance. Keep ticket 08 open pending separately authorized, bounded live evidence.
