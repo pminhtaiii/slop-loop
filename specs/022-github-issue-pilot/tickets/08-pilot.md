@@ -132,3 +132,48 @@ cannot accept a clarification. Showing a safe question and directing
 the model to inspect named files are controlled corrections only.
 No owner-confirmed delivery or independent patched replay was obtained.
 Keep ticket 08 open.
+
+### Follow-up through call 262
+
+The operator extended the free-only run to 243 calls through 23:00,
+then 267 through 23:45 Bangkok on 2026-12-21. Dispatch ended at 262.
+Five calls remained. The complete observed repair required eight.
+
+At candidate `aec11df0`, live Chrome run `edit3` on the same pinned store
+revision reached Deliver in 1,776,724 ms. Decision 2 chose repair,
+Groq GPT-OSS 20B assessed the report and GPT-OSS 120B planned, edited
+and reviewed the change. The agent approved the plan and verification
+in Studio under explicit delegation. Only orders.py changed.
+Checkout prices the items without a code, then applies the discount once.
+
+Independent offline Docker replay with the same checks reproduced one
+failure and two passes, then three passes on the patched copy. The exact
+export required the Windows checkout's CRLF source. It failed Git's
+apply check on LF blobs. A separate LF-normalized copy passed the same
+before/after checks on those blobs. Both replays cover one generated repair.
+
+- Raw scorecard SHA-256 `09ef161614d2b1e621bf24779f5317d2d4a8ac9ea518b56d3879a359ade5e831`
+- Export SHA-256 `23b4820f9bb048cc982cb9b1b952123e86edfd75c86666228c08d6628daa2055`
+- Oracle SHA-256 `6179ae2f97ee3b187be5ac6769cb409d3f67a523d057c3ed990dbba5037bdca0`
+
+Across revisions the original scorecards show six passes in 74 attempts.
+Separate adjudication adds one verified repair for seven passes in 74.
+The double-discount case accounts for 53 attempts, 190 calls and
+13,072,192 ms. Other case totals are unchanged from call 207.
+There were no upstream writes or false repair starts and one unnecessary
+prompt. Attempts after delivery included missing report links, invalid
+assessments and HTTP 400 and 429 responses during repair. No second
+fresh repair completed. Keep live acceptance open.
+
+| Model and operation | Calls | Known input | Known output | Unknown usage |
+| --- | ---: | ---: | ---: | ---: |
+| Gemini Decision 2 | 73 | 20650 | 0 | 0 |
+| Gemini 3.5 Flash Lite countTokens | 20 | 60318 | 0 | 0 |
+| Gemini 3.5 Flash Lite generation | 20 | 60318 | 5260 | 0 |
+| Gemini 3.5 Flash Lite assessment | 30 | 38473 | 5751 | 4 |
+| Groq GPT-OSS 120B | 57 | 88805 | 26932 | 10 |
+| Groq GPT-OSS 20B | 62 | 117212 | 43819 | 8 |
+
+The 22 unknown calls retain full input/output reservations. Fourteen
+assessments reserve 32,768/4,096 each and eight repair calls reserve
+1,050,624/65,536 each. The free-only charge remains $0.
