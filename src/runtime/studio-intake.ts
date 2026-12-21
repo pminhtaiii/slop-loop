@@ -29,6 +29,8 @@ interface Draft {
   state: 'extracting' | 'clarify' | 'manual' | 'cancelled' | 'started' | 'unknown';
   target?: string;
   experimentId?: string;
+  stopping?: Promise<string>;
+  active?: boolean;
   reconcile?: (() => Promise<void>) | undefined;
   sessionId?: string;
   suggestion?: 'repair';
@@ -85,11 +87,24 @@ export function createIntake(
           facts: d.facts,
           confirmText: d.state === 'clarify' && d.spans ? d.text : undefined,
           experimentId: d.experimentId,
+          canStop: targets.stopExperiment && !d.sessionId ? true : undefined,
           sessionId: d.sessionId,
           suggestion: d.suggestion,
           reselect: d.reselect,
         },
       });
+    if (only(b, ['idempotencyKey', 'action']) && b['action'] === 'stop') {
+      const id = draft?.experimentId;
+      if (!draft || !id || !targets.stopExperiment) return refuse(409);
+      const owner = targets.owner(scope, id);
+      if (!owner || pendingRepairs.get(scope)?.id !== id || (!draft.active && !draft.stopping)) return refuse(409);
+      const stopOwner = targets.stopExperiment;
+      draft.stopping ??= Promise.resolve()
+        .then(() => stopOwner(owner, id))
+        .catch(() => 'unknown');
+      const outcome = await draft.stopping;
+      return sendJson(res, 200, { ok: true, result: { activityId: draft.activityId, outcome } });
+    }
     if (only(b, ['idempotencyKey', 'action']) && (b['action'] === 'status' || b['action'] === 'cancel')) {
       if (!draft) {
         if (b['action'] === 'cancel' && !cancelled.has(identity)) {
@@ -269,14 +284,25 @@ export function createIntake(
         const id = idOf(await lookup(owner, body.idempotencyKey).catch(() => undefined));
         if (id && d.state === 'unknown') remember(id);
       };
+    d.active = true;
     void startIntakeRepair(
-      { activity, acceptVersion: targets.acceptVersion.bind(targets, scope), executionTimeoutMs, operatorToken: token, getTargetUrl: () => url, isMissingRepairHost: () => false, fetch: owner },
+      {
+        activity,
+        thread: req.headers['x-studio-thread'] === '1',
+        acceptVersion: targets.acceptVersion.bind(targets, scope),
+        executionTimeoutMs,
+        operatorToken: token,
+        getTargetUrl: () => url,
+        isMissingRepairHost: () => false,
+        fetch: owner,
+      },
       d.activityId,
       body,
       remember,
       selected.discard,
     ).then(
       refused => {
+        d.active = false;
         if (refused) {
           pendingRepairs.delete(scope);
           d.state = 'manual';
@@ -284,6 +310,7 @@ export function createIntake(
         } else if (!d.experimentId) d.state = 'unknown';
       },
       () => {
+        d.active = false;
         d.state = 'unknown';
         activity.emit(d.activityId, { kind: 'waiting', stage: 'status_unknown', summary: 'Reconcile with the operator.' });
       },

@@ -48,8 +48,8 @@ export function withRepairProgress<T>(req: IncomingMessage, res: ServerResponse,
     if (!id || res.destroyed || res.writableEnded || (res.headersSent && !streaming)) return;
     if (update && 'preview' in update && (req.headers['x-studio-previews'] !== '1' || (update.text && res.writableNeedDrain))) return;
     try {
-      // Keep ordinary 103 hints until the first complete message. No prose in headers.
-      if (streaming || update) {
+      // Fetch transports cannot receive 103. Send their admission in the bounded body instead.
+      if (streaming || update || (framed && req.headers['x-studio-framed-admission'] === '1')) {
         const preview = update && 'preview' in update ? update : undefined;
         const closing = preview && !preview.text && displayed === preview.eventId;
         if (blocked && !closing && !operation && !tool) return;

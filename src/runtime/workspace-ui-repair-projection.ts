@@ -128,8 +128,10 @@ function projectHostCommentary(activity: WorkspaceActivityRegistry, aid: string,
       const eventId = item['eventId'];
       const text = item['text'];
       if (typeof eventId !== 'string' || typeof text !== 'string' || item['confirmedOutcome'] !== true || !eventId.startsWith(runId + ':')) continue;
-      if (transition !== 'handoff' && transition !== 'verification_failed' && transition !== 'revision_requested') continue;
-      if (transition === 'handoff' ? !objectives.has(text) : text !== transitionFallback(transition, role)) continue;
+      if (transition !== 'assignment_start' && transition !== 'handoff' && transition !== 'verification_failed' && transition !== 'revision_requested') continue;
+      if (transition === 'assignment_start') {
+        if (eventId !== runId + ':assign:1:investigator' || text !== assignmentObjective('investigator', false)) continue;
+      } else if (transition === 'handoff' ? !objectives.has(text) : text !== transitionFallback(transition, role)) continue;
       const bound = bindCommentaryUpdate({
         role,
         runId,

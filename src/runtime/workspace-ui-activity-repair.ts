@@ -11,7 +11,6 @@ import {
   refusedStart,
   expOf,
   unwrap,
-  executeRepair,
   isObj,
   readBody,
   parseStart,
@@ -24,10 +23,12 @@ import {
 } from './workspace-ui-repair-request.ts';
 import { type WorkspaceActivityRegistry } from './workspace-ui-activity.ts';
 import { matchWorkspaceRoute } from './workspace-ui-routes.ts';
+import { observeExecution } from './thread-operations.ts';
 
 const TIMEOUT_MS = 120_000;
 
 export interface ConversationRepairContext {
+  readonly thread?: boolean;
   readonly activity: WorkspaceActivityRegistry;
   readonly acceptVersion?: ((id: string, version: number | undefined, experiment: Obj) => boolean) | undefined;
   readonly getTargetUrl: () => string | undefined;
@@ -60,22 +61,21 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
       const signal = AbortSignal.timeout((execution ? ctx.executionTimeoutMs : undefined) ?? ctx.timeoutMs ?? TIMEOUT_MS);
       const headers = { 'x-operator-token': ctx.operatorToken, origin: o, ...(m === 'POST' ? { 'content-type': 'application/json' } : {}) };
       const body = JSON.stringify(b ?? {});
-      const r =
-        execution && (!ctx.fetch || ctx.fetch === globalThis.fetch)
-          ? await executeRepair(new URL(o + p), headers, body, signal, (hint, operation, tool, update, admittedRefs) => {
-              const id = idOf(hint);
-              if (!id || !aid) return;
-              if (update !== undefined || tool !== undefined || operation !== undefined) {
-                if (id === executionId) progress(aid, id, operation, tool, update, p !== '/api/experiments', admittedRefs);
-                return;
-              }
-              if (p === '/api/experiments' && !executionId) {
-                executionId = id;
-                remember?.(id, true);
-                emit(aid, 'progress', 'experiment_started', 'Experiment started.', id);
-              }
-            })
-          : await (ctx.fetch ?? globalThis.fetch)(o + p, { method: m, redirect: 'error', headers, signal, ...(m === 'POST' ? { body } : {}) });
+      const r = execution
+        ? await observeExecution(ctx.fetch, new URL(o + p), headers, body, signal, (hint, operation, tool, update, admittedRefs) => {
+            const id = idOf(hint);
+            if (!id || !aid) return;
+            if (update !== undefined || tool !== undefined || operation !== undefined) {
+              if (id === executionId) progress(aid, id, operation, tool, update, p !== '/api/experiments', admittedRefs);
+              return;
+            }
+            if (p === '/api/experiments' && !executionId) {
+              executionId = id;
+              remember?.(id, true);
+              emit(aid, 'progress', 'experiment_started', 'Experiment started.', id);
+            }
+          })
+        : await (ctx.fetch ?? globalThis.fetch)(o + p, { method: m, redirect: 'error', headers, signal, ...(m === 'POST' ? { body } : {}) });
       status = r.status;
       const t = await r.text();
       const result: unknown = t ? JSON.parse(t) : null;
@@ -223,7 +223,7 @@ export async function startIntakeRepair(
 ): Promise<true | undefined> {
   const origin = originOf(ctx);
   if (!origin) return;
-  emitRepairStartNotices(ctx.activity, aid);
+  if (!ctx.thread) emitRepairStartNotices(ctx.activity, aid);
   return makeOps(ctx, origin).start(aid, body, remember, discard);
 }
 

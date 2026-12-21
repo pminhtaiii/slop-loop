@@ -1,3 +1,4 @@
+import { threadStream } from './thread-stream.ts';
 import { threadTriage } from './thread-triage.ts';
 import { threadIntake } from './thread-intake.ts';
 import { threadRepair } from './thread-repair.ts';
@@ -6,31 +7,7 @@ export const threadQuestions = String.raw`
 ${threadRepair}
 ${threadTriage}
 ${threadIntake}
-async function questionActivity(t, id, status) {
-  const response = await fetch('/api/activity/' + encodeURIComponent(id), {
-    headers: { 'x-operator-token': token },
-    signal: t.controller.signal,
-    redirect: 'error',
-  });
-  if (!response.ok || !response.body) throw Error();
-  let buffer = '',
-    seq = 0;
-  for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
-    buffer += chunk;
-    const frames = buffer.split('\n\n');
-    buffer = frames.pop();
-    for (const frame of frames) {
-      const data = frame.split('\n').find(line => line.startsWith('data:'));
-      if (!data) continue;
-      const ev = JSON.parse(data.slice(5));
-      if (ev.activityId !== id || ev.sequence !== ++seq) throw Error();
-      if (ev.stage === 'retrieval-started')
-        status.textContent = tr('Retrieving repository evidence…', 'Đang tìm bằng chứng trong kho mã…');
-      if (['completed', 'waiting', 'failed'].includes(ev.kind)) return;
-    }
-  }
-  throw Error();
-}
+${threadStream}
 function answer(t, snap, revision) {
   const card = append(t, el('section'));
   card.append(el('strong', tr('Assistant', 'Trợ lý')));
@@ -139,7 +116,10 @@ async function submit(t, text) {
       return;
     }
     if (!receipt.activityId) throw Error();
-    if (!receipt.sessionId) return await followRepair(t, receipt, key, status);
+    if (!receipt.sessionId) {
+      t.intake = { key, id: receipt.activityId, canStop: receipt.canStop };
+      return await followRepair(t, receipt, key, status);
+    }
     await questionActivity(t, receipt.activityId, status);
     const snap = await request('conversations/questions/' + encodeURIComponent(receipt.sessionId), null, signal);
     if (

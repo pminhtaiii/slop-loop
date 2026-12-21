@@ -21,6 +21,7 @@ export interface StudioTargets {
   readonly current: () => readonly Target[];
   readonly fetchForRoot: (root: string) => typeof fetch;
   /** Optional read-only lookup on the exact transport that received the start. */
+  readonly stopExperiment?: (owner: typeof fetch, id: string) => Promise<'stopped' | 'completed' | 'unknown'>;
   readonly findExperiment?: (owner: typeof fetch, idempotencyKey: string) => Promise<string | undefined>;
   readonly now?: () => number;
 }
@@ -44,6 +45,7 @@ function structuredHistory() {
 }
 
 interface TargetRegistry {
+  stopExperiment: StudioTargets['stopExperiment'];
   findExperiment: StudioTargets['findExperiment'];
   pendingRepairs: Map<string, { id?: string }>;
   structuredStart: ReturnType<typeof structuredHistory>;
@@ -136,6 +138,7 @@ export function createTargetRegistry(config: StudioTargets, token: string, quest
     );
   }
   const registry = {
+    stopExperiment: config.stopExperiment,
     findExperiment: config.findExperiment,
     pendingRepairs: new Map<string, { id?: string }>(),
     structuredStart: structuredHistory(),

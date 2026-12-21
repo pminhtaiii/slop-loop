@@ -35,7 +35,9 @@ function recent() {
 $('find').oninput = recent;
 function openThread(t) {
   if (current) current.draft = $('prompt').value;
+  if (current !== t) current?.reader?.detach();
   current = t;
+  t?.reader?.open();
   $('notice').textContent = '';
   $('prompt').value = t?.draft || '';
   $('thread').replaceChildren(...(t ? [t.view] : []));

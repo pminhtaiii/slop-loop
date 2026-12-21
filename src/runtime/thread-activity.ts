@@ -1,0 +1,105 @@
+import { toolLabels } from './repair-tools.ts';
+export const threadActivity = String.raw`
+function observeThread(t, id, status) {
+  const operations = ${JSON.stringify(toolLabels)};
+  const calls = new Map();
+  const fold = el('details'),
+    summary = el('summary'),
+    list = el('ol');
+  fold.append(summary, list);
+  const working = el('small'),
+    stop = el('p');
+  let stopping = false;
+  function control() {
+    const intake = t.intake;
+    if (!intake?.canStop || intake.id !== id) {
+      stop.textContent = tr(
+        'This host cannot stop this run. Leaving keeps it running.',
+        'Máy chủ chưa hỗ trợ dừng. Tác vụ vẫn chạy khi rời đi.',
+      );
+    } else {
+      const button = el('button', tr('Stop repair', 'Dừng sửa lỗi'));
+      button.onclick = async () => {
+        stopping = true;
+        stop.textContent = tr('Stop requested. Waiting for confirmation…', 'Đã yêu cầu dừng. Đang chờ xác nhận…');
+        const signal = AbortSignal.any([t.controller.signal, AbortSignal.timeout(15000)]);
+        const result = await request('conversations/intake', { idempotencyKey: intake.key, action: 'stop' }, signal).catch(
+          () => null,
+        );
+        const outcome = result?.activityId === id ? result.outcome : null;
+        stop.textContent =
+          outcome === 'stopped'
+            ? tr('Host confirmed stop. Earlier changes may remain.', 'Đã dừng. Thay đổi trước đó có thể vẫn còn.')
+            : outcome === 'completed'
+              ? tr('Work completed before the stop took effect.', 'Công việc đã hoàn thành trước khi dừng.')
+              : tr('Stop unconfirmed. Work may continue.', 'Chưa xác nhận dừng. Công việc có thể tiếp tục.');
+      };
+      stop.append(button);
+    }
+    append(t, stop);
+  }
+  function record(d) {
+    if (!Object.hasOwn(operations, d.operation)) return;
+    const label = operations[d.operation];
+    if (d.phase === 'start') {
+      if (!fold.parentNode) {
+        append(t, fold);
+        append(t, working);
+      }
+      const row = el('li', label + ' · ' + new Date(d.at).toLocaleTimeString());
+      calls.set(d.invocation, { row, label, at: d.at, active: true });
+      list.append(row);
+      summary.textContent =
+        list.childElementCount + tr(list.childElementCount === 1 ? ' tool call' : ' tool calls', ' lần gọi công cụ');
+    } else {
+      const call = calls.get(d.invocation);
+      if (call && call.label === label) {
+        call.active = false;
+        if (d.at >= call.at) call.row.append(' · ' + (d.at - call.at) + ' ms');
+        if (d.phase === 'error') call.row.append(tr(' · Failed', ' · Thất bại'));
+      }
+      if (d.phase === 'error') append(t, el('p', tr('Tool failed: ', 'Công cụ thất bại: ') + label));
+    }
+    working.textContent = Array.from(calls.values())
+      .filter((c) => c.active)
+      .map((c) => c.label + '…')
+      .join(' · ');
+  }
+  return {
+    event(ev) {
+      const d = ev.details || {};
+      if (ev.stage === 'retrieval-started')
+        status.textContent = tr('Retrieving repository evidence…', 'Đang tìm bằng chứng trong kho mã…');
+      if ((ev.stage === 'experiment_started' || ev.stage === 'resumed') && !stop.parentNode) control();
+      if (ev.stage === 'tool') record(d);
+      if (ev.stage === 'confirmed_transition' && d.experimentId && d.role === 'runtime') {
+        const line = append(t, el('p'));
+        line.append(el('strong', tr('System', 'Hệ thống')), ' · ' + ev.summary);
+      }
+      if (ev.stage === 'commentary' && d.experimentId) {
+        const line = append(t, el('p'));
+        line.append(el('strong', d.speaker), ' · ' + ev.summary);
+      }
+      const check = /^(baseline|verification)_(\d+)_(preparing|validating|pass|fail|error|timeout|not-run)$/.exec(ev.stage);
+      if (check) {
+        const name =
+          check[1] === 'baseline' ? tr('Baseline check', 'Kiểm tra ban đầu') : tr('Verification check', 'Kiểm tra xác minh');
+        const note = name + ' ' + check[2] + ' · ' + check[3];
+        status.textContent = note;
+        if (['fail', 'error', 'timeout', 'not-run'].includes(check[3])) append(t, el('p', note));
+      } else if (ev.stage === 'workspace_failed') {
+        append(
+          t,
+          el('p', tr('Workspace setup failed. Check the repair host.', 'Không thể tạo môi trường. Kiểm tra máy chủ.')),
+        );
+      } else if (['failed', 'waiting'].includes(ev.kind) || d.outcome === 'failure') {
+        append(t, el('p', ev.summary));
+      }
+    },
+    close() {
+      working.remove();
+      if (!stopping) stop.remove();
+    },
+  };
+}
+`;
