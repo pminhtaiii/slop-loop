@@ -5,7 +5,10 @@ export function strictGroqCoder(model: string, role: string): boolean {
 }
 
 /** Strict structured outputs need a closed root object. Keep the proposal union inside that envelope. */
-export function groqCoderFormat(purpose: string): { type: 'json_schema'; json_schema: { name: string; strict: true; schema: Record<string, unknown> } } {
+export function groqCoderFormat(
+  purpose: string,
+  plan?: { paths: readonly string[]; refs: readonly string[] },
+): { type: 'json_schema'; json_schema: { name: string; strict: true; schema: Record<string, unknown> } } {
   const string = { type: 'string' };
   const strings = { type: 'array', items: string };
   const object = (properties: Record<string, unknown>) => ({ type: 'object', properties, required: Object.keys(properties), additionalProperties: false });
@@ -19,10 +22,12 @@ export function groqCoderFormat(purpose: string): { type: 'json_schema'; json_sc
   if (purpose === 'propose-patch' || purpose === 'propose-repair') {
     anyOf.push(variant('propose-patch', { diff: string, targetPaths: strings, approvedPlanRef: string }));
   } else {
+    const allowed = plan && [...new Set([...plan.paths, ...plan.refs])];
+    const evidenceRefs = allowed?.length ? { type: 'array', items: { type: 'string', enum: allowed } } : strings;
+    if (!plan || plan.paths.length) anyOf.push(variant('propose-plan', { diagnosis: string, strategy: string, suspectedLocations: strings, scopedPaths: strings, evidenceRefs }));
     anyOf.push(
-      variant('propose-plan', { diagnosis: string, strategy: string, suspectedLocations: strings, scopedPaths: strings, evidenceRefs: strings }),
-      variant('request-info', { questions: { type: 'array', items: object({ questionId: string, text: string }) }, evidenceRefs: strings }),
-      variant('stop', { reasonCode: string, summary: string, evidenceRefs: strings }),
+      variant('request-info', { questions: { type: 'array', items: object({ questionId: string, text: string }) }, evidenceRefs }),
+      variant('stop', { reasonCode: string, summary: string, evidenceRefs }),
     );
   }
   return { type: 'json_schema', json_schema: { name: 'coder_proposal', strict: true, schema: object({ proposal: { anyOf } }) } };

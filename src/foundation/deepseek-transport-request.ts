@@ -170,7 +170,9 @@ export function admit(payload: HostModelTransportPayload, pricing: DeepSeekPrici
   }
   let system = request.role === 'reviewer' ? REVIEW_SYSTEM_TEXT : SYSTEM_PROMPT;
   if (request.role === 'coder' && (request.purpose === 'propose-patch' || request.purpose === 'propose-repair')) system += PATCH_FORMAT_GUIDANCE;
-  const format = target === GROQ_ENDPOINT && strictGroqCoder(request.modelId, request.role) ? groqCoderFormat(request.purpose) : undefined;
+  const plan =
+    request.configId === FREE_GROQ && request.purpose === 'propose-plan' ? { paths: payload.untrustedContext.evidenceItems.map(item => item.path), refs: payload.state.evidenceRefs } : undefined;
+  const format = target === GROQ_ENDPOINT && strictGroqCoder(request.modelId, request.role) ? groqCoderFormat(request.purpose, plan) : undefined;
   const reviewer = reviewPrompt?.version === STREAM_REVIEW_PROMPT.version;
   const turn = eligibleTurn(request, enabled && previewRoute(target, request.modelId), reviewer);
   if (format && turn) {
@@ -184,6 +186,7 @@ export function admit(payload: HostModelTransportPayload, pricing: DeepSeekPrici
     system = instructions + guidance(turn.role, true, Boolean(format));
   } else if (turn) system += guidance(turn.role);
   if (request.role === 'coder' && request.configId === FREE_GROQ && target === GROQ_ENDPOINT) {
+    if (plan && !plan.paths.length) system += ' Inspect the reported entry point before proposing a plan. A filename in the report is not an evidence reference.';
     system = system.replace(
       'list src or tests.',
       'Prefer read_file for known paths. Use search_code for unknown paths. Do not guess directories. For a named entry point, read the named source file first. Use the exact repository-relative filename without a leading slash, ./ prefix, symbol or line number.',
