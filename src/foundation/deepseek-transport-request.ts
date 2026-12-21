@@ -183,6 +183,9 @@ export function admit(payload: HostModelTransportPayload, pricing: DeepSeekPrici
     const instructions = system.replace('No other fields.', '').replace('propose-patch has exactly these fields', 'the patch proposal requires these fields');
     system = instructions + guidance(turn.role, true, Boolean(format));
   } else if (turn) system += guidance(turn.role);
+  if (request.role === 'coder' && request.configId === FREE_GROQ && target === GROQ_ENDPOINT) {
+    system = system.replace('list src or tests.', 'Prefer read_file for known paths. Use search_code for unknown paths. Do not guess directories.');
+  }
   const { caps } = payload;
   for (const value of [caps.timeoutMs, caps.maxInputTokens, caps.maxOutputTokens, caps.maxBillableTokens]) {
     if (!isNonNegativeInteger(value) || value <= 0) return { ok: false, reason: 'UNSUPPORTED_BOUND: timeout and token bounds must be finite positive integers' };
