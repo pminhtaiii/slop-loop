@@ -254,7 +254,7 @@ ${TRIAGE_VIEW_HELPERS}
           if(ctx.state.triage!==t||t.attempt!==entry)return;
           // This route returns admission 4xx before dispatch; an unreadable receipt remains uncertain.
           var refused=error&&error.status>=400&&error.status<500;
-          if(refused){t.pending=null;t.attempt=null;}
+          if(refused){t.pending=null;t.attempt=null;if(!answering)t.entries.pop();}
           t.blocked=refused?!!t.current:true;
           if(isActive(ctx,t)){ctx.state.pendingSubmit=false;ctx.state.error=refused?'Request refused. Your draft is saved. Check the current task before submitting again.':'Submission outcome unknown. Check the current state before sending another request.';}
         }

@@ -53,6 +53,7 @@ export const TRIAGE_STYLE = `
 .tri-impact summary {cursor:pointer;width:fit-content}
 .tri-class {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .tri-class strong {border-left:1px solid var(--line);padding-left:8px}
+.tri-finding p {text-wrap:pretty}
 .tri-line > strong {margin-right:4px}
 .tri-line > strong::after {content:'·';margin-left:6px;color:var(--muted)}
 .tri-title {display:block;margin-bottom:6px}
