@@ -234,6 +234,8 @@ try {
         await page.fill('#triage-title', 'Booking failed');
         await page.fill('#conv-prompt-input', 'Overlap');
         await page.click('#conv-submit-btn');
+        await page.locator('.tri-progress').filter({ hasText: 'Analyzing issue' }).waitFor();
+        await page.locator('.conv-activity summary').click();
         await page.getByText(/Assessment submission observed/).waitFor();
         assessmentGate.resolve();
         await page.locator('#triage-question').waitFor();

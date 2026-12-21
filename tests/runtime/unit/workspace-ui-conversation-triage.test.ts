@@ -1,3 +1,4 @@
+import { RAG_CHAT } from '../../../src/runtime/studio-rag-chat.ts';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createServer } from 'node:http';
@@ -14,8 +15,9 @@ import { createWorkspaceActivityRegistry } from '../../../src/runtime/workspace-
 function page(loss: string): string {
   return `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>${CONVERSATION_UI_STYLE}</style></head><body>
   <aside class="conv-sidebar"><strong>slop-loop</strong><nav class="conv-nav"><button id="test-triage">Triage issue</button><button id="test-other">Controlled sibling</button><button id="test-fresh">Fresh triage</button></nav><p>Controlled owner data</p></aside>
-  <main class="conv-main"><header class="conv-topbar">Conversational Studio <span id="status" role="status"></span></header><section id="conv-thread" class="conv-thread" aria-live="polite"></section><div class="conv-composer-wrap"><form id="conv-composer-form" class="conv-composer"><div id="conv-slice-fields" class="conv-fields"></div><div class="conv-composer-row"><textarea id="conv-prompt-input"></textarea><button id="conv-submit-btn">Send</button></div></form></div></main>
+  <aside hidden id="rag-panel"></aside><main class="conv-main"><header class="conv-topbar">Conversational Studio <span id="status" role="status"></span></header><section id="conv-thread" class="conv-thread" aria-live="polite"></section><div class="conv-composer-wrap"><form id="conv-composer-form" class="conv-composer"><div id="conv-slice-fields" class="conv-fields"></div><div class="conv-composer-row"><textarea id="conv-prompt-input"></textarea><button id="conv-submit-btn">Send</button></div></form></div></main>
   <script>(function(){
+  ${RAG_CHAT}
   var sliceHandlers={};var state={workflow:'triage',activities:{},pendingSubmit:false,streamBroken:false,error:null};var routes=${JSON.stringify(CONVERSATION_TRIAGE_ROUTES)};
   window.testEffects=0;window.testReads=0;window.testTerminals=0;
   function h(tag,cls,text){var e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=String(text);return e;}
@@ -285,13 +287,15 @@ test('triage renders English fields, hides fixed repo ID in details, separates o
   };
   const res = runInNewContext(
     `var sliceHandlers = {};
+     var h=ctx.h;
+     ${RAG_CHAT}
      ${CONVERSATION_TRIAGE_SCRIPT}
      sliceHandlers.triage.configureRepository('booking-internal');
      sliceHandlers.triage.render(thread, ctx);
      var initialTitle = byId('triage-title').placeholder;
      var fixedText = fields.allText();
      var repoDet = fields.querySelectorAll('details')[0];
-     var hasIntro = thread.children.length > 0;
+     var hasIntro = thread.allText().includes('What issue are you facing?');
      // Draft preserved on missing fields
      state.triage.draft = 'Keep draft';
      prompt.value = '';
@@ -306,7 +310,7 @@ test('triage renders English fields, hides fixed repo ID in details, separates o
          classification: { value: 'defect' },
          destination: { value: 'uc03-repair', rationale: ['Matches bug'] },
          severity: { value: 'P2', functionality: { known: true, summary: 'Partial' }, affectedUsers: { known: false, summary: 'Unknown' }, workaround: { known: true, summary: 'Retry' } },
-         assertions: [{ basis: 'observation', text: 'Fails on edge', evidenceIds: [] }],
+         assertions: [{ basis: 'observation', text: '**Fails on edge', evidenceIds: [] },{basis: 'inference',text: String.fromCharCode(96)+'unfinished',evidenceIds: [] }],
          uncertainties: ['Needs trace'],
          questions: [],
          citations: [{ id: 'rep-1', kind: 'reporter' }, { id: 'bad-repo', kind: 'repository', repository: { path: '', startLine: 1, endLine: 2 } }],
@@ -324,7 +328,7 @@ test('triage renders English fields, hides fixed repo ID in details, separates o
        missingErr,
        draftKept: state.triage.draft,
        threadText: thread.allText(),
-       artifactDetails: thread.querySelectorAll('details').length,
+       artifactDetails: thread.querySelectorAll('details').filter(node=>node.className==='conv-artifact').length,
        workflowAfter: state.workflow,
      })`,
     {
@@ -340,19 +344,22 @@ test('triage renders English fields, hides fixed repo ID in details, separates o
     },
   ) as Record<string, unknown>;
 
-  assert.equal(res['hasIntro'], false, 'Redundant guide card must be removed');
-  assert.match(String(res['fixedText']), /Admitted project: Booking Service/u);
+  assert.equal(res['hasIntro'], true, 'Start with the guided issue form');
+  assert.match(String(res['fixedText']), /Project: Booking Service/u);
   assert.equal(res['hasRepoDet'], true, 'Fixed repository ID must live inside details');
   assert.equal(res['repoReadOnly'], true);
-  assert.equal(res['submitLabel'], 'Triage issue');
+  assert.equal(res['submitLabel'], 'Analyze issue');
   assert.match(String(res['initialTitle']), /Example:/u);
   assert.match(String(res['missingErr']), /Repository, title and issue description/u);
   assert.equal(res['draftKept'], 'Keep draft');
   assert.match(String(res['threadText']), /Assessment recommendation/u);
   assert.match(String(res['threadText']), /Severity and impact/u);
+  assert.ok(String(res['threadText']).includes('**Fails on edge'));
+  assert.ok(String(res['threadText']).includes('`unfinished'));
   assert.match(String(res['threadText']), /No evidence attached/u);
-  assert.match(String(res['threadText']), /Next step/u);
-  assert.match(String(res['threadText']), /Select the next workflow to proceed/u);
+  assert.match(String(res['threadText']), /Recommended next step/u);
+  assert.doesNotMatch(String(res['threadText']), /Select the next workflow to proceed|Copy recommendation/u);
+  assert.match(String(res['threadText']), /⧉/u);
   assert.equal(res['artifactDetails'], 0, 'Invalid/non-repository citations must not expose openable code excerpts');
   assert.equal(res['workflowAfter'], 'triage', 'Triage must never auto-switch to repair');
 });

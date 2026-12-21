@@ -37,6 +37,13 @@ function object(value: unknown): ObjectValue {
 function text(value: unknown, max = 16384): string {
   return typeof value === 'string' ? sanitizeActivityText(value, max) : '';
 }
+// Only restore line breaks if full-text filtering made no other change.
+// Per-line filtering could expose a value split from its credential label.
+function codePreview(value: string): string {
+  const safe = sanitizeActivityText(value, 16384, false);
+  if (safe.length !== value.length || safe !== value.replace(/[\r\n]/gu, ' ')) return safe.trim();
+  return value.replace(/\r\n?/gu, '\n');
+}
 function strings(value: unknown): string[] {
   return Array.isArray(value)
     ? value
@@ -114,7 +121,7 @@ function project(value: unknown): ObjectValue {
       loc['snapshotDigest'] !== assessment['repositorySnapshotDigest']
     )
       throw new Error('INVALID_EVIDENCE');
-    return { id, kind, repository: { path, startLine: start, endLine: end }, ...(typeof citation['preview'] === 'string' ? { preview: text(citation['preview']) } : {}) };
+    return { id, kind, repository: { path, startLine: start, endLine: end }, ...(typeof citation['preview'] === 'string' ? { preview: codePreview(citation['preview']) } : {}) };
   });
   const admitted = new Set(citations.map(c => c.id));
   if (admitted.size !== citations.length) throw new Error('INVALID_EVIDENCE');

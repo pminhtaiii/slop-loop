@@ -3,6 +3,7 @@
  * The previous workspace remains available at /workspace.
  */
 
+import { TRIAGE_STYLE } from './studio-triage-style.ts';
 import { TASK_STYLE } from './studio-task-style.ts';
 import { CONVERSATION_UI_SCRIPT } from './workspace-ui-conversation-script.ts';
 import { CONVERSATION_UI_STYLE } from './workspace-ui-conversation-style.ts';
@@ -38,7 +39,8 @@ export function renderConversationUiHtml(
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>slop-loop — Conversational Agent Studio</title>
   <style>${CONVERSATION_UI_STYLE}
-${TASK_STYLE}</style>
+${TASK_STYLE}
+${TRIAGE_STYLE}</style>
 </head>
 <body class="studio-chat" data-repository="${/^[a-zA-Z0-9._:-]+$/u.test(repositoryId) ? repositoryId : ''}" data-initial-wf="${initialWorkflow}">
   <aside class="conv-sidebar">

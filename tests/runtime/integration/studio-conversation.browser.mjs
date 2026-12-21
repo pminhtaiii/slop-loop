@@ -292,17 +292,32 @@ try {
         triageId: 'booking',
         version: answering ? 2 : 1,
         status,
-        citations: [{ id: 'report', kind: 'reporter' }],
+        citations: [
+          { id: 'report', kind: 'reporter' },
+          {
+            id: 'code',
+            kind: 'repository',
+            repository: { repositoryId: 'workspace', snapshotDigest: 'a'.repeat(64), fileDigest: 'b'.repeat(64), path: 'src/booking.py', startLine: 8, endLine: 9 },
+            preview: 'first\r\n  second',
+          },
+          {
+            id: 'line',
+            kind: 'repository',
+            repository: { repositoryId: 'workspace', snapshotDigest: 'a'.repeat(64), fileDigest: 'b'.repeat(64), path: 'src/booking.py', startLine: 11, endLine: 11 },
+            preview: 'token:\nSECRET_SENTINEL_PROVIDER',
+          },
+        ],
         outcome: {
           status,
           assessment: {
             provenance: 'mock',
             uncertainties: [],
             repositoryId: 'workspace',
+            repositorySnapshotDigest: 'a'.repeat(64),
             classification: { value: 'defect', assertionIds: ['a1'] },
             severity: { value: 'P2', functionality: impact, affectedUsers: impact, workaround: impact },
             destination: { value: 'uc03-repair', assertionIds: ['a1'] },
-            evidenceIds: ['report'],
+            evidenceIds: ['report', 'code', 'line'],
             assertions: [{ id: 'a1', text: 'Checkout failed', basis: 'fact', evidenceIds: ['report'] }],
             questions: answering ? [] : [{ id: 'when', reason: 'Impact', text: 'When does this happen?' }],
           },
@@ -812,11 +827,15 @@ try {
       await button('Triage issue').press('Enter');
       assert.deepEqual(await shellLayout(), questionLayout);
       await page.getByLabel('Admitted repository ID').fill('workspace');
+      await visible('What issue are you facing?');
+      await button('Use example').click();
+      assert.match(await page.getByLabel('Issue description').inputValue(), /SGN to DAD/u);
+      assert.equal(reports.length, 0);
       await page.getByLabel('Issue title').fill('   ');
       await page.getByLabel('Issue description').fill('Booking unavailable');
       await page
         .locator('#conv-submit-btn')
-        .and(page.getByRole('button', { name: 'Triage issue', exact: true }))
+        .and(page.getByRole('button', { name: 'Analyze issue', exact: true }))
         .click();
       await visible('Repository, title and issue description are required.');
       assert.equal(await page.getByLabel('Issue description').inputValue(), 'Booking unavailable');
@@ -824,12 +843,29 @@ try {
       await page.getByLabel('Issue title').fill('Booking failed');
       await page
         .locator('#conv-submit-btn')
-        .and(page.getByRole('button', { name: 'Triage issue', exact: true }))
+        .and(page.getByRole('button', { name: 'Analyze issue', exact: true }))
         .click();
       await page.getByLabel('Clarification answer').fill('On checkout');
       await button('Submit answer').click();
       await visible('Assessment recommendation');
-      await visible('Evidence: report');
+      const reply = page.locator('.tri-reply').last();
+      await reply.getByText('Slop Loop', { exact: true }).waitFor();
+      const citation = reply.getByRole('button', { name: 'Citation 1' });
+      await citation.click();
+      await page.locator('#rag-panel').getByText('Reporter evidence · report', { exact: true }).waitFor();
+      await page.getByRole('button', { name: 'src/booking.py:8-9' }).click();
+      assert.deepEqual(await page.locator('#rag-panel .rag-line i').allTextContents(), ['8', '9']);
+      assert.equal(await page.locator('#rag-panel .rag-line span').last().textContent(), '  second');
+      await page.getByLabel('Line number', { exact: true }).fill('9');
+      await button('Go to line').click();
+      assert.equal(await page.locator('#rag-panel .tri-current i').innerText(), '9');
+      await page.getByRole('button', { name: 'src/booking.py:11-11' }).click();
+      assert.match(await page.locator('#rag-panel pre').innerText(), /redacted/u);
+      assert.doesNotMatch(await page.locator('#rag-panel').innerText(), /SECRET_SENTINEL_PROVIDER/u);
+      await assertFits();
+      await page.keyboard.press('Escape');
+      assert.equal(await page.locator('#rag-panel').isVisible(), false);
+      assert.ok(await citation.evaluate(el => el === document.activeElement));
       assert.equal(reports.length, 2);
       assert.equal(reports[1].expectedVersion, 1);
       assert.equal(reports[1].questionId, 'when');
