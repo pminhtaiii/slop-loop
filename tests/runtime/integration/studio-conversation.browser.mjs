@@ -298,13 +298,13 @@ try {
             id: 'code',
             kind: 'repository',
             repository: { repositoryId: 'workspace', snapshotDigest: 'a'.repeat(64), fileDigest: 'b'.repeat(64), path: 'src/booking.py', startLine: 8, endLine: 9 },
-            preview: 'first\nsecond',
+            preview: 'first\r\n  second',
           },
           {
             id: 'line',
             kind: 'repository',
             repository: { repositoryId: 'workspace', snapshotDigest: 'a'.repeat(64), fileDigest: 'b'.repeat(64), path: 'src/booking.py', startLine: 11, endLine: 11 },
-            preview: 'return available',
+            preview: 'token:\nSECRET_SENTINEL_PROVIDER',
           },
         ],
         outcome: {
@@ -854,10 +854,14 @@ try {
       await citation.click();
       await page.locator('#rag-panel').getByText('Reporter evidence · report', { exact: true }).waitFor();
       await page.getByRole('button', { name: 'src/booking.py:8-9' }).click();
-      assert.equal(await page.locator('#rag-panel pre').innerText(), 'first second');
-      assert.equal(await page.locator('#rag-panel .rag-line i').count(), 0);
+      assert.deepEqual(await page.locator('#rag-panel .rag-line i').allTextContents(), ['8', '9']);
+      assert.equal(await page.locator('#rag-panel .rag-line span').last().textContent(), '  second');
+      await page.getByLabel('Line number', { exact: true }).fill('9');
+      await button('Go to line').click();
+      assert.equal(await page.locator('#rag-panel .tri-current i').innerText(), '9');
       await page.getByRole('button', { name: 'src/booking.py:11-11' }).click();
-      assert.deepEqual(await page.locator('#rag-panel .rag-line i').allTextContents(), ['11']);
+      assert.match(await page.locator('#rag-panel pre').innerText(), /redacted/u);
+      assert.doesNotMatch(await page.locator('#rag-panel').innerText(), /SECRET_SENTINEL_PROVIDER/u);
       await assertFits();
       await page.keyboard.press('Escape');
       assert.equal(await page.locator('#rag-panel').isVisible(), false);

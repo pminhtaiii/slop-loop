@@ -27,6 +27,13 @@ export const TRIAGE_STYLE = `
 .tri-intro h1 {font-size:clamp(23px,3vw,32px);margin:0 0 10px}
 .tri-intro h1:before {content:"◎" / "";display:block;width:50px;margin:0 auto 18px;font:30px/50px system-ui;background:var(--active);color:var(--accent);border-radius:16px}
 .tri-intro p {font-size:15px;margin:0 auto;max-width:68ch;text-wrap:balance;line-height:1.6}
+.tri-reply.rag-answer code {background:var(--active);color:var(--accent)}
+.tri-jump {display:flex;align-items:center;gap:8px}
+.tri-jump .conv-input {width:8em;flex:0 1 auto}
+.tri-jump button {font-size:13px}
+#rag-panel .tri-code {position:relative;max-height:48dvh;overscroll-behavior:contain}
+#rag-panel .tri-code.tri-wrap {white-space:pre-wrap;overflow-wrap:anywhere;padding:14px}
+#rag-panel .tri-current {background:#54341f;border-color:#ffa56b;color:white}
 .tri-progress,.tri-actions.conv-card,.tri-badges {display:flex;flex-flow:row wrap;align-items:center;gap:10px}
 .tri-progress:before {flex-shrink:0;content:"";height:10px;width:10px;background:var(--accent);border-radius:50%}
 .tri-progress span {font-size:14px;color:var(--muted)}

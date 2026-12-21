@@ -64,7 +64,7 @@ export const TRIAGE_VIEW_HELPERS = String.raw`
       if(t.pending || t.current && t.current.status!=='needs-info')thread.appendChild(h('div','tri-locked'));
     }
     function appendTriageText(h,node,value){
-      value.split(/(\x60[^\x60\n]+\x60|\b[A-Za-z]\w*_\w+\b|\*\*[^*\n]+\*\*)/gu).forEach(function(part,i){
+      value.split(/(\x60[^\x60\n]+\x60|\b(?:[\w.-]+\/)+[\w-]+\.\w+\b|\b[A-Za-z]\w*_\w+\b|\*\*[^*\n]+\*\*)/gu).forEach(function(part,i){
         if(!part)return;
         if(i%2===0){node.appendChild(h('span',null,part));return;}
         var bold=part.startsWith('**');
@@ -77,6 +77,31 @@ export const TRIAGE_VIEW_HELPERS = String.raw`
       button.setAttribute('aria-label',cls==='rag-ref'?'Citation '+(index+1):'Open sources');
       button.onclick=function(){showTriageSource(ctx,result,index,button);};
       return button;
+    }
+    function lineSearch(h,panel,pre,loc){
+      var form=h('form','tri-jump');
+      var number=h('input','conv-input');
+      number.type='number';
+      number.required=true;
+      number.min=String(loc.startLine);
+      number.max=String(loc.endLine);
+      number.placeholder=number.min+'–'+number.max;
+      number.setAttribute('aria-label','Line number');
+      form.appendChild(number);
+      var jump=h('button',null,'Go to line');
+      jump.type='submit';
+      form.appendChild(jump);
+      form.onsubmit=function(event){
+        event.preventDefault();
+        var target=pre.children[number.valueAsNumber-loc.startLine];
+        if(!target)return;
+        pre.querySelector('.tri-current')?.classList.remove('tri-current');
+        target.classList.add('tri-current');
+        pre.scrollTop=target.offsetTop-(pre.clientHeight-target.offsetHeight)/2;
+        pre.scrollLeft=0;
+        pre.focus({preventScroll:true});
+      };
+      panel.appendChild(form);
     }
     function showTriageSource(ctx,result,index,trigger){
       var h=ctx.h,c=result.citations[index];
@@ -95,10 +120,12 @@ export const TRIAGE_VIEW_HELPERS = String.raw`
       if(hasRepoLocation(c)){
         if(c.preview){
           title.appendChild(ragCopy('Copy code',c.preview));
-          var pre=h('pre');pre.tabIndex=0;
+          var pre=h('pre','tri-code');pre.tabIndex=0;
           var loc=c.repository;
-          var lines=c.preview.replace(/\r?\n$/,'').split(/\r?\n/);
+          var lines=c.preview.split(/\r?\n/);
+          if(lines.length===loc.endLine-loc.startLine+2 && lines.at(-1)==='')lines.pop();
           if(lines.length===loc.endLine-loc.startLine+1){
+            if(lines.length>1)lineSearch(h,panel,pre,loc);
             lines.forEach(function(line,i){
               var row=h('span','rag-line');
               row.appendChild(h('i',null,loc.startLine+i));
@@ -107,6 +134,7 @@ export const TRIAGE_VIEW_HELPERS = String.raw`
             });
           }else{
             panel.appendChild(h('p','muted','Preview formatting differs from the original. See the file range above.'));
+            pre.classList.add('tri-wrap');
             pre.textContent=c.preview;
           }
           panel.appendChild(pre);
