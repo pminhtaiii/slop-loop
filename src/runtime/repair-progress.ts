@@ -4,7 +4,10 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
 export const REPAIR_PROGRESS_TYPE = 'application/vnd.studio.repair-progress';
-type RepairUpdate = BoundCommentaryUpdate | { preview: true; role: string; runId: string; eventId: string; assignment: number; turn: number; revision: number; text: string };
+type RepairUpdate =
+  | { specialistTurn: 'start' | 'interrupted'; role: string; runId: string; eventId: string; assignment: number; turn: number }
+  | BoundCommentaryUpdate
+  | { preview: true; role: string; runId: string; eventId: string; assignment: number; turn: number; revision: number; text: string };
 const updates = new AsyncLocalStorage<(update: RepairUpdate) => void>();
 const deferred = new WeakMap<ServerResponse, string[]>();
 

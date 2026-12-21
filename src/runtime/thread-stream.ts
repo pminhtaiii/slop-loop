@@ -10,6 +10,7 @@ async function questionActivity(t, id, status) {
     wake;
   const reader = {
     detach() {
+      activity.disconnect();
       connection?.abort();
     },
     open() {
@@ -29,10 +30,16 @@ async function questionActivity(t, id, status) {
         continue;
       }
       connection = new AbortController();
+      const nonce = crypto.randomUUID();
+      activity.connect(nonce);
       const streamSignal = AbortSignal.any([signal, connection.signal]);
       try {
         const response = await fetch('/api/activity/' + encodeURIComponent(id), {
-          headers: { 'x-operator-token': token, ...(cursor ? { 'Last-Event-ID': String(cursor) } : {}) },
+          headers: {
+            'x-operator-token': token,
+            'x-studio-preview': nonce,
+            ...(cursor ? { 'Last-Event-ID': String(cursor) } : {}),
+          },
           signal: streamSignal,
           redirect: 'error',
           cache: 'no-store',
@@ -48,7 +55,10 @@ async function questionActivity(t, id, status) {
           const frames = buffer.split('\n\n');
           buffer = frames.pop();
           for (const frame of frames) {
-            if (frame.startsWith('event:')) continue;
+            if (frame.startsWith('event:')) {
+              activity.frame(frame, cursor);
+              continue;
+            }
             const data = frame.split('\n').find((line) => line.startsWith('data:'));
             if (!data) continue;
             const ev = JSON.parse(data.slice(5));
@@ -64,6 +74,8 @@ async function questionActivity(t, id, status) {
         }
       } catch {
         if (streamSignal.aborted) continue;
+      } finally {
+        activity.disconnect();
       }
       if (++retries > 4) break;
       recovery.textContent = partial;

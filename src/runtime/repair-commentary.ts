@@ -63,6 +63,8 @@ export async function observeSpecialist<T>(request: ProviderRequest, run: () => 
   if (!role || role === 'assistant' || role === 'runtime' || role !== (request.role === 'reviewer' ? 'reviewer' : request.purpose === 'propose-plan' ? 'investigator' : 'coder')) return run();
   const { runId, assignment, nextTurn: turn } = tracker;
   const eventId = runId + ':preview:' + assignment + ':' + turn + ':' + role;
+  const identity = { role, runId, eventId, assignment, turn };
+  reportRepairUpdate({ ...identity, specialistTurn: 'start' });
   let revision = 0,
     closed = false;
   const publish = (text: string) => {
@@ -73,6 +75,7 @@ export async function observeSpecialist<T>(request: ProviderRequest, run: () => 
   try {
     return await withSpecialistTurn(request, publish, async scope => {
       const result = await run();
+      if (typeof result === 'object' && result && 'ok' in result && result.ok === false) reportRepairUpdate({ ...identity, specialistTurn: 'interrupted' });
       if (role === 'reviewer' && scope.review !== undefined && typeof result === 'object' && result && 'status' in result && (result.status === 'accepted' || result.status === 'findings')) {
         const parsed = validateCommentaryField(scope.review);
         if (parsed.ok) tracker.onProposal({ role, proposalKind: 'final-review', commentary: parsed.value });

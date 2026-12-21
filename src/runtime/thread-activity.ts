@@ -1,6 +1,9 @@
+import { threadPreview } from './thread-preview.ts';
 import { toolLabels } from './repair-tools.ts';
 export const threadActivity = String.raw`
+${threadPreview}
 function observeThread(t, id, status) {
+  const draft = specialistDraft(t, id);
   const operations = ${JSON.stringify(toolLabels)};
   const calls = new Map();
   const fold = el('details'),
@@ -21,11 +24,14 @@ function observeThread(t, id, status) {
       const button = el('button', tr('Stop repair', 'Dừng sửa lỗi'));
       button.onclick = async () => {
         stopping = true;
+        draft.disconnect();
         stop.textContent = tr('Stop requested. Waiting for confirmation…', 'Đã yêu cầu dừng. Đang chờ xác nhận…');
         const signal = AbortSignal.any([t.controller.signal, AbortSignal.timeout(15000)]);
-        const result = await request('conversations/intake', { idempotencyKey: intake.key, action: 'stop' }, signal).catch(
-          () => null,
-        );
+        const result = await request(
+          'conversations/intake',
+          { idempotencyKey: intake.key, action: 'stop' },
+          signal,
+        ).catch(() => null);
         const outcome = result?.activityId === id ? result.outcome : null;
         stop.textContent =
           outcome === 'stopped'
@@ -66,8 +72,21 @@ function observeThread(t, id, status) {
       .join(' · ');
   }
   return {
+    ...draft,
     event(ev) {
       const d = ev.details || {};
+      if (!stopping) draft.observe(ev, d);
+      if (ev.stage === 'specialist_interrupted')
+        append(
+          t,
+          el(
+            'p',
+            tr(
+              'Specialist turn interrupted. Check the repair host before retrying.',
+              'Lượt xử lý bị gián đoạn. Kiểm tra máy chủ trước khi thử lại.',
+            ),
+          ),
+        );
       if (ev.stage === 'retrieval-started')
         status.textContent = tr('Retrieving repository evidence…', 'Đang tìm bằng chứng trong kho mã…');
       if ((ev.stage === 'experiment_started' || ev.stage === 'resumed') && !stop.parentNode) control();
@@ -80,10 +99,14 @@ function observeThread(t, id, status) {
         const line = append(t, el('p'));
         line.append(el('strong', d.speaker), ' · ' + ev.summary);
       }
-      const check = /^(baseline|verification)_(\d+)_(preparing|validating|pass|fail|error|timeout|not-run)$/.exec(ev.stage);
+      const check = /^(baseline|verification)_(\d+)_(preparing|validating|pass|fail|error|timeout|not-run)$/.exec(
+        ev.stage,
+      );
       if (check) {
         const name =
-          check[1] === 'baseline' ? tr('Baseline check', 'Kiểm tra ban đầu') : tr('Verification check', 'Kiểm tra xác minh');
+          check[1] === 'baseline'
+            ? tr('Baseline check', 'Kiểm tra ban đầu')
+            : tr('Verification check', 'Kiểm tra xác minh');
         const note = name + ' ' + check[2] + ' · ' + check[3];
         status.textContent = note;
         if (['fail', 'error', 'timeout', 'not-run'].includes(check[3])) append(t, el('p', note));
@@ -97,6 +120,7 @@ function observeThread(t, id, status) {
       }
     },
     close() {
+      draft.disconnect();
       working.remove();
       if (!stopping) stop.remove();
     },

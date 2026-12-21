@@ -53,7 +53,7 @@ function makeOps(ctx: ConversationRepairContext, o: string) {
 
   const operations = new Set<string>();
   let executionId: string | undefined;
-  const progress = progressProjector(ctx.activity, o, operations);
+  const progress = progressProjector(ctx.activity, o, operations, ctx.thread);
   async function callUp(m: 'GET' | 'POST', p: string, b?: unknown, aid?: string, remember?: OnAdmission) {
     let status = 502;
     try {
