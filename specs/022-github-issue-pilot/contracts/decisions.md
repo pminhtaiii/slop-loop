@@ -15,3 +15,5 @@ The earlier report of missing final verification has no identified sanitized own
 ## Tickets 04 to 08
 
 On 2026-12-21 (Asia/Bangkok) the user requested implementation of the remaining tickets as one batch with real browser validation and one code review after the batch. This supersedes the earlier implementation limit for these tickets. Exercise controlled services through local Studio in Chrome. Preserve UC-05 approvals, UC-06 review and the frozen UC-02 evaluation. Real browser checks alone do not release or prove live pilot acceptance. Keep ticket 08 open pending separately authorized, bounded live evidence.
+
+The user subsequently authorized full live acceptance, one private four-file store and six synthetic issues, read-only GitHub MCP, configured free models and isolated Docker. No paid usage or bypass of individual approvals. Apply the ticket 08 limits before model dispatch. All six initial imports were observed in Chrome through read-only MCP with independent GitHub identity checks at store revision 4388cc04. This proves intake only.

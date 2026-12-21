@@ -4,9 +4,9 @@
 
 **Blocked by:** 01
 
-**Status:** in-progress
+**Status:** done
 
 See story 4 and the implementation and testing decisions in ../spec.md. Apply ../contracts/decisions.md.
 
-- [ ] Use the resettable target and controlled read-only GitHub MCP. Accept only canonical HTTPS github.com owner/repo/issues/positive-number for the registered project. Read title, body and ordered paginated comments, record stable identity and digest. Verify commit and checkout before showing ready.
-- [ ] Reject lookalikes, PRs, redirects, foreign targets and changed revisions. A missing page, truncation, denial or rate limit shows incomplete or blocked and permits explicit refresh. Browser and HTTP checks show no partial dispatch, token leakage, writes or execution of report text.
+- [x] Use the resettable target and controlled read-only GitHub MCP. Accept only canonical HTTPS github.com owner/repo/issues/positive-number for the registered project. Read title, body and ordered paginated comments, record stable identity and digest. Verify commit and checkout before showing ready.
+- [x] Reject lookalikes, PRs, redirects, foreign targets and changed revisions. A missing page, truncation, denial or rate limit shows incomplete or blocked and permits explicit refresh. Browser and HTTP checks show no partial dispatch, token leakage, writes or execution of report text.

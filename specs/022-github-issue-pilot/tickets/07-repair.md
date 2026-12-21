@@ -4,7 +4,7 @@
 
 **Blocked by:** 03, 04, 02
 
-**Status:** pending-dependencies
+**Status:** in-progress
 
 See story 7 and the implementation and testing decisions in ../spec.md. Apply ../contracts/decisions.md.
 
