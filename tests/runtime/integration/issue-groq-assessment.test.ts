@@ -1,4 +1,4 @@
-import { unwrapGroqTriage } from '../../../src/uc01/triage-groq.ts';
+import { unwrapGroqTriage } from '../../../src/triage/triage-groq.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { GROQ_ENDPOINT } from '../../../src/foundation/groq.ts';

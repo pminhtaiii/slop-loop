@@ -6,7 +6,7 @@ import { requirePilotTariff } from '../../../src/runtime/issue-pilot-live-experi
 import { loadRealTierProfile } from '../../../src/runtime/real-tier-profile.ts';
 import { repairInput } from '../../../src/runtime/issue-pilot-admission.ts';
 import { createUC01RealModelAdapter } from '../../../src/uc01/real-model.ts';
-import { buildTriagePrompt } from '../../../src/uc01/triage-prompt.ts';
+import { buildTriagePrompt } from '../../../src/triage/triage-prompt.ts';
 import { createScanFixture } from './real-tier-scan-fixtures.ts';
 
 const model = 'openai/gpt-oss-120b';

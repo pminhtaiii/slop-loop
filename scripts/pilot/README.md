@@ -206,7 +206,13 @@ Register `test_quote` and `test_regular_orders` in that same module for
 the focused and regression checks. The owner requires a pinned path under
 `tests/`. An inline Python assertion fails command admission.
 
-The owner currently requires positive cost reservations for generation and
-review. A zero-dollar task can reproduce the defect and still stop before
-generating a plan. The operator must reconcile this with the separate
-free-only pilot budget before claiming a live repair.
+For free-only repair, first confirm that the Groq account cannot incur a
+charge. Set `UC03_GROQ_FREE_ONLY_CONFIRMED=yes` in the operator environment.
+Use `groq-free-only-v1` for the pricing ID and task configuration ID. Set
+input, output, cache and overhead rates to zero, with zero cost limits on
+both task and run. The shared pilot budget must use free-only mode, zero
+model prices and a zero monetary limit. Keep the call, token and elapsed
+time limits in force. A paid repair profile cannot serve a free pilot.
+
+Count a repair only after owner-confirmed delivery and independent replay
+of the same checks on clean baseline and patched copies.
