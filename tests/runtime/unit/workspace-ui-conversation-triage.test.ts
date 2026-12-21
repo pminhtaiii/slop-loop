@@ -291,7 +291,7 @@ test('triage renders English fields, hides fixed repo ID in details, separates o
      var initialTitle = byId('triage-title').placeholder;
      var fixedText = fields.allText();
      var repoDet = fields.querySelectorAll('details')[0];
-     var hasIntro = thread.children.length > 0;
+     var hasIntro = thread.allText().includes('What went wrong?');
      // Draft preserved on missing fields
      state.triage.draft = 'Keep draft';
      prompt.value = '';
@@ -324,7 +324,7 @@ test('triage renders English fields, hides fixed repo ID in details, separates o
        missingErr,
        draftKept: state.triage.draft,
        threadText: thread.allText(),
-       artifactDetails: thread.querySelectorAll('details').length,
+       artifactDetails: thread.querySelectorAll('details').filter(node=>node.className==='conv-artifact').length,
        workflowAfter: state.workflow,
      })`,
     {
@@ -340,11 +340,11 @@ test('triage renders English fields, hides fixed repo ID in details, separates o
     },
   ) as Record<string, unknown>;
 
-  assert.equal(res['hasIntro'], false, 'Redundant guide card must be removed');
+  assert.equal(res['hasIntro'], true, 'Start with the guided issue form');
   assert.match(String(res['fixedText']), /Admitted project: Booking Service/u);
   assert.equal(res['hasRepoDet'], true, 'Fixed repository ID must live inside details');
   assert.equal(res['repoReadOnly'], true);
-  assert.equal(res['submitLabel'], 'Triage issue');
+  assert.equal(res['submitLabel'], 'Analyze issue');
   assert.match(String(res['initialTitle']), /Example:/u);
   assert.match(String(res['missingErr']), /Repository, title and issue description/u);
   assert.equal(res['draftKept'], 'Keep draft');

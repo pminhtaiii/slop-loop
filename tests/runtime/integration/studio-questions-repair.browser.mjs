@@ -234,13 +234,15 @@ try {
         await page.fill('#triage-title', 'Booking failed');
         await page.fill('#conv-prompt-input', 'Overlap');
         await page.click('#conv-submit-btn');
+        await page.locator('.tri-progress').filter({ hasText: 'Analyzing issue' }).waitFor();
+        await page.locator('.conv-activity summary').click();
         await page.getByText(/Assessment submission observed/).waitFor();
         assessmentGate.resolve();
         await page.locator('#triage-question').waitFor();
         await page.fill('#conv-prompt-input', 'On checkout');
         await page.click('#conv-submit-btn');
         await page.getByText('Assessment recommendation').waitFor();
-        await page.getByText('Impact assessment').last().waitFor();
+        await page.getByText('Severity and impact').last().waitFor();
         assert.equal(reports, 2);
         await page.click('[data-conv-wf=questions]');
         assert.equal(await page.inputValue('#conv-prompt-input'), '');

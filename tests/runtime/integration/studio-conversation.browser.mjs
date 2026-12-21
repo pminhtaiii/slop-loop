@@ -812,11 +812,15 @@ try {
       await button('Triage issue').press('Enter');
       assert.deepEqual(await shellLayout(), questionLayout);
       await page.getByLabel('Admitted repository ID').fill('workspace');
+      await visible('What went wrong?');
+      await button('Use example').click();
+      assert.match(await page.getByLabel('Issue description').inputValue(), /SGN to DAD/u);
+      assert.equal(reports.length, 0);
       await page.getByLabel('Issue title').fill('   ');
       await page.getByLabel('Issue description').fill('Booking unavailable');
       await page
         .locator('#conv-submit-btn')
-        .and(page.getByRole('button', { name: 'Triage issue', exact: true }))
+        .and(page.getByRole('button', { name: 'Analyze issue', exact: true }))
         .click();
       await visible('Repository, title and issue description are required.');
       assert.equal(await page.getByLabel('Issue description').inputValue(), 'Booking unavailable');
@@ -824,7 +828,7 @@ try {
       await page.getByLabel('Issue title').fill('Booking failed');
       await page
         .locator('#conv-submit-btn')
-        .and(page.getByRole('button', { name: 'Triage issue', exact: true }))
+        .and(page.getByRole('button', { name: 'Analyze issue', exact: true }))
         .click();
       await page.getByLabel('Clarification answer').fill('On checkout');
       await button('Submit answer').click();
