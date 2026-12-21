@@ -1,3 +1,6 @@
+import { issueActivity } from '../runtime/issue-pilot-activity.ts';
+import { issuePage } from '../runtime/issue-pilot-page.ts';
+import { createIssuePilot, type IssuePilotConfig } from '../runtime/issue-pilot.ts';
 import { previewPage } from '../runtime/studio-pilot-page.ts';
 import { createPreview, type PreviewConfig } from '../runtime/studio-pilot-preview.ts';
 import { parseWorkspaceUiArgs } from './workspace-ui-args.ts';
@@ -25,7 +28,7 @@ import { createLiveUc02Upstream, type LiveUc02ArtifactOverrides } from '../runti
 import { tryHandleWorkspaceUc04Uc06Api } from '../runtime/workspace-ui-uc06.ts';
 import { questionHeaderRefusal, questionProxyRefusal } from '../runtime/question-proxy-policy.ts';
 import { requireWorkspaceOperatorToken, workspaceApiRefusal, workspaceOriginRefusal } from '../runtime/workspace-ui-policy.ts';
-import { proxyRequest, requireProxyTimeout, sendQuestionError, sendWorkspaceJsonError, tryDispatchConversationApi } from '../runtime/workspace-ui-proxy.ts';
+import { studioScope, proxyRequest, requireProxyTimeout, sendQuestionError, sendWorkspaceJsonError, tryDispatchConversationApi } from '../runtime/workspace-ui-proxy.ts';
 
 export { proxyRequest };
 
@@ -35,7 +38,15 @@ import { inspectReview, type ReviewHost } from '../runtime/studio-review.ts';
 import { createReviewHost } from '../runtime/studio-review-host.ts';
 
 export interface WorkspaceUiCliArgs {
-  readonly studio?: { pilot?: PreviewConfig; targets?: StudioTargets; intake?: IntakeProvider; auto?: IntakeProvider; recovery?: StudioOwners['recovery']; reviewHost?: ReviewHost };
+  readonly studio?: {
+    pilot?: PreviewConfig;
+    issues?: IssuePilotConfig;
+    targets?: StudioTargets;
+    intake?: IntakeProvider;
+    auto?: IntakeProvider;
+    recovery?: StudioOwners['recovery'];
+    reviewHost?: ReviewHost;
+  };
   readonly targetUrl?: string | undefined;
   readonly hostPath?: string | undefined;
   readonly standalone?: boolean | undefined;
@@ -168,6 +179,8 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
   const excerpts = options.live ? createStudioExcerpts() : undefined;
   const getUc02TargetUrl = () => (options.live ? uc02TargetUrl : (uc02TargetUrl ?? targetUrl));
   const targets = options.studio?.targets ? createTargetRegistry(options.studio.targets, proxyToken, getUc02TargetUrl, targetUrl) : undefined;
+  const issueHistory = issueActivity(activityRegistry);
+  const issues = options.studio?.issues && createIssuePilot(options.studio.issues, (req, result) => issueHistory.record(studioScope(req, proxyToken), result));
   const preview = options.studio?.pilot && createPreview(options.studio.pilot);
   const intake = createIntake(options.studio?.intake, activityRegistry, proxyToken, missingHost ? undefined : targetUrl, options.studio?.auto, getUc02TargetUrl, repairTimeoutMs);
   const server = createServer((req, res) => {
@@ -198,6 +211,11 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
       }
     }
 
+    if (issues && urlPath === '/conversation/issues' && (method === 'GET' || method === 'HEAD')) return sendWorkspacePage(req, res, issuePage);
+    if (urlPath === '/api/conversations/issues' && issues) {
+      void issues(req, res).catch(() => sendWorkspaceJsonError(res, 500, 'UNAVAILABLE', 'Check issue status.'));
+      return;
+    }
     if (urlPath === '/conversation/preview' && preview && (method === 'GET' || method === 'HEAD')) return sendWorkspacePage(req, res, previewPage);
     if (urlPath === '/api/conversations/preview' && preview) {
       void preview(req, res).catch(() => sendWorkspaceJsonError(res, 500, 'UNAVAILABLE', 'Use manual intake.'));
@@ -218,6 +236,10 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
         })
         .catch(() => sendWorkspaceJsonError(res, 503, 'UNAVAILABLE', 'Targets unavailable.'));
       return;
+    }
+    if (issues && urlPath.startsWith('/api/activity/')) {
+      const streamId = urlPath.slice('/api/activity/'.length);
+      if (issueHistory.owns(streamId)) return activityRegistry.stream(req, res, streamId, studioScope(req, proxyToken));
     }
     if (urlPath === '/api/studio' || /^\/api\/activity\/[a-f0-9-]{36}(?:\/result)?$/.test(urlPath)) {
       void studio.handle(req, res, urlPath).catch(() => sendWorkspaceJsonError(res, 500, 'UNAVAILABLE', 'Inspect current state.'));
