@@ -20,6 +20,7 @@ export function confirmTurn(t: Tracked, snap: ReturnType<typeof buildSnap>, ques
     actId &&
     followup &&
     accepted > t.ver &&
+    typeof ver === 'number' &&
     ver >= accepted &&
     turnId &&
     turnId !== t.turnId &&
