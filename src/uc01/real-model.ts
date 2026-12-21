@@ -1,3 +1,7 @@
+import { validateModelResponse, type TrustedContext } from './contracts.ts';
+import { projectRecommendation } from './recommend.ts';
+import { GROQ_ENDPOINT, groqAnswer } from '../foundation/groq.ts';
+import { groqTriageBody, supportsGroqTriage, unwrapGroqTriage, validGroqUsage } from './triage-groq.ts';
 import { buildTriagePrompt } from './triage-prompt.ts';
 import type { AssessmentPorts } from './assessment-ports.ts';
 import type { Usage } from './contracts.ts';
@@ -11,6 +15,11 @@ const DEFAULT_DEEPSEEK_MODEL = 'deepseek-flash';
 
 export interface UC01RealModelOptions {
   readonly gemini?: boolean;
+  readonly groq?: boolean;
+  readonly pilot?: boolean;
+  readonly repair?: boolean;
+  readonly onDiagnostic?: (reason: string, field: string) => void;
+  readonly diagnosticContext?: TrustedContext;
   /** Host may reject exact payloads and meter one native request, never supply a response. */
   readonly permitsText?: (body: string) => boolean;
   readonly meter?: (signal: AbortSignal, send: (signal: AbortSignal) => Promise<{ input: number; output: number } | undefined>) => Promise<void>;
@@ -107,7 +116,22 @@ export function getTrustedUC01ModelDelivery(adapter: Pick<AssessmentPorts, 'prop
 }
 
 export function createUC01RealModelAdapter(options: UC01RealModelOptions): Pick<AssessmentPorts, 'proposeAssessment'> {
-  const endpoint = options.gemini ? `${options.endpoint?.replace(/\/+$/u, '')}/${encodeURIComponent(options.model ?? '')}:generateContent` : (options.endpoint ?? DEFAULT_OPENROUTER_ENDPOINT);
+  const groq = options.groq === true;
+  let firstRepair = groq && options.repair === true;
+  function report(reason: string, field: string) {
+    try {
+      options.onDiagnostic?.(reason, field);
+    } catch {
+      // Diagnostic sinks cannot alter the result or the usage accounting.
+    }
+  }
+  if (groq && (options.gemini || !supportsGroqTriage(options.model ?? '') || !options.meter || !options.permitsText || !options.maxInputTokens || !options.maxOutputTokens))
+    throw Error('invalid Groq triage configuration');
+  const endpoint = groq
+    ? GROQ_ENDPOINT
+    : options.gemini
+      ? `${options.endpoint?.replace(/\/+$/u, '')}/${encodeURIComponent(options.model ?? '')}:generateContent`
+      : (options.endpoint ?? DEFAULT_OPENROUTER_ENDPOINT);
   const model = options.model ?? DEFAULT_OPENROUTER_MODEL;
   const customFetch = options.fetch;
   const fetcher = customFetch ?? globalThis.fetch;
@@ -126,7 +150,8 @@ export function createUC01RealModelAdapter(options: UC01RealModelOptions): Pick<
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeoutMs);
       try {
-        const prompt = buildTriagePrompt(request, options.responseLanguage);
+        const toolOnly = firstRepair && context.limits.modelCalls > 1 && !request.invocation.continuationRef && !request.evidence.some(e => e.evidence.kind === 'repository');
+        const prompt = buildTriagePrompt(request, options.responseLanguage, options.pilot, groq);
         // Conservative UTF-8 byte bound plus headroom for the provider's message framing.
         if (options.maxInputTokens !== undefined && Buffer.byteLength(prompt) + 256 > options.maxInputTokens) {
           const usage: Usage = { inputTokens: 0, outputTokens: 0, totalTokens: 0, costUnits: 0, state: 'settled', reservationRef: request.reservationRef };
@@ -137,38 +162,43 @@ export function createUC01RealModelAdapter(options: UC01RealModelOptions): Pick<
           method: 'POST',
           signal: controller.signal,
           redirect: 'error',
-          headers: options.gemini
-            ? { 'Content-Type': 'application/json', 'x-goog-api-key': options.apiKey }
-            : {
-                'Content-Type': 'application/json',
-                'x-api-key': options.apiKey,
-                Authorization: `Bearer ${options.apiKey}`,
-                'anthropic-version': '2023-06-01',
-              },
-          body: JSON.stringify(
-            options.gemini
-              ? {
-                  contents: [{ role: 'user', parts: [{ text: prompt }] }],
-                  generationConfig: {
-                    responseMimeType: 'application/json',
-                    temperature: 0,
-                    maxOutputTokens: maxTokens,
-                    ...(model === 'gemini-3.8-flash' ? { thinkingConfig: { thinkingLevel: 'LOW' } } : {}),
-                  },
-                }
+          headers: groq
+            ? { 'Content-Type': 'application/json', Authorization: 'Bearer ' + options.apiKey }
+            : options.gemini
+              ? { 'Content-Type': 'application/json', 'x-goog-api-key': options.apiKey }
               : {
-                  model,
-                  max_tokens: maxTokens,
-                  temperature: 0,
-                  messages: [{ role: 'user', content: prompt }],
+                  'Content-Type': 'application/json',
+                  'x-api-key': options.apiKey,
+                  Authorization: `Bearer ${options.apiKey}`,
+                  'anthropic-version': '2023-06-01',
                 },
-          ),
+          body: groq
+            ? groqTriageBody(model, maxTokens, prompt, request.catalog, toolOnly)
+            : JSON.stringify(
+                options.gemini
+                  ? {
+                      contents: [{ role: 'user', parts: [{ text: prompt }] }],
+                      generationConfig: {
+                        responseMimeType: 'application/json',
+                        temperature: 0,
+                        maxOutputTokens: maxTokens,
+                        ...(model === 'gemini-3.8-flash' ? { thinkingConfig: { thinkingLevel: 'LOW' } } : {}),
+                      },
+                    }
+                  : {
+                      model,
+                      max_tokens: maxTokens,
+                      temperature: 0,
+                      messages: [{ role: 'user', content: prompt }],
+                    },
+              ),
         } satisfies RequestInit;
         if (options.permitsText && options.permitsText(init.body) !== true) {
           const usage: Usage = { inputTokens: 0, outputTokens: 0, totalTokens: 0, costUnits: 0, state: 'settled', reservationRef: request.reservationRef };
           return { kind: 'failure', status: 'denied', reasonCode: 'disclosure-denied', eventRef: 'uc01-model', usage };
         }
         const perform = async (signal: AbortSignal) => {
+          firstRepair = false;
           const res = await fetcher(endpoint, { ...init, signal });
           if (!res.ok) {
             try {
@@ -195,7 +225,7 @@ export function createUC01RealModelAdapter(options: UC01RealModelOptions): Pick<
             candidates?: { finishReason?: string; content?: { parts?: { text?: string; thought?: boolean }[] } }[];
             usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; thoughtsTokenCount?: number; totalTokenCount?: number };
             content?: { type?: string; text?: string }[];
-            choices?: { message?: { content?: string } }[];
+            choices?: { finish_reason?: string; message?: { content?: string } }[];
             usage?: {
               input_tokens?: number;
               output_tokens?: number;
@@ -203,6 +233,7 @@ export function createUC01RealModelAdapter(options: UC01RealModelOptions): Pick<
               cache_creation_input_tokens?: number;
               prompt_tokens?: number;
               completion_tokens?: number;
+              total_tokens?: number;
             };
           };
           const candidate = Array.isArray(payload.candidates) && payload.candidates.length === 1 ? payload.candidates[0] : undefined;
@@ -220,15 +251,22 @@ export function createUC01RealModelAdapter(options: UC01RealModelOptions): Pick<
           ) {
             return { kind: 'failure', status: 'uncertain', reasonCode: 'usage-uncertain', eventRef: 'uc01-model' };
           }
-          const rawText = options.gemini
-            ? candidate?.finishReason === 'STOP' && Array.isArray(parts) && parts.length === 1 && !parts[0]?.thought && typeof parts[0]?.text === 'string'
-              ? parts[0].text
-              : ''
-            : (payload.content?.find(c => c.type === 'text')?.text ?? payload.choices?.[0]?.message?.content ?? '');
-          const uncachedInputTokens = options.gemini ? meta?.promptTokenCount : (payload.usage?.input_tokens ?? payload.usage?.prompt_tokens);
-          const cacheReadTokens = options.gemini ? 0 : (payload.usage?.cache_read_input_tokens ?? 0);
-          const cacheCreationTokens = options.gemini ? 0 : (payload.usage?.cache_creation_input_tokens ?? 0);
-          const outputTokens = options.gemini ? Number(meta?.candidatesTokenCount) + thoughts : (payload.usage?.output_tokens ?? payload.usage?.completion_tokens);
+          if (groq && !validGroqUsage(payload.usage)) return { kind: 'failure', status: 'uncertain', reasonCode: 'usage-uncertain', eventRef: 'uc01-model' };
+          const rawText = groq
+            ? (groqAnswer(payload.choices) ?? '')
+            : options.gemini
+              ? candidate?.finishReason === 'STOP' && Array.isArray(parts) && parts.length === 1 && !parts[0]?.thought && typeof parts[0]?.text === 'string'
+                ? parts[0].text
+                : ''
+              : (payload.content?.find(c => c.type === 'text')?.text ?? payload.choices?.[0]?.message?.content ?? '');
+          const uncachedInputTokens = groq ? payload.usage?.prompt_tokens : options.gemini ? meta?.promptTokenCount : (payload.usage?.input_tokens ?? payload.usage?.prompt_tokens);
+          const cacheReadTokens = groq || options.gemini ? 0 : (payload.usage?.cache_read_input_tokens ?? 0);
+          const cacheCreationTokens = groq || options.gemini ? 0 : (payload.usage?.cache_creation_input_tokens ?? 0);
+          const outputTokens = groq
+            ? payload.usage?.completion_tokens
+            : options.gemini
+              ? Number(meta?.candidatesTokenCount) + thoughts
+              : (payload.usage?.output_tokens ?? payload.usage?.completion_tokens);
           if (
             typeof uncachedInputTokens !== 'number' ||
             !Number.isSafeInteger(uncachedInputTokens) ||
@@ -258,26 +296,60 @@ export function createUC01RealModelAdapter(options: UC01RealModelOptions): Pick<
             state: 'settled',
             reservationRef: request.reservationRef,
           };
+          const inspect = <T extends object>(response: T) => {
+            if (options.onDiagnostic && options.diagnosticContext) {
+              const diagnosticContext = { ...options.diagnosticContext, evidenceRegistry: request.evidence.map(e => e.evidence) };
+              const result = validateModelResponse(response, diagnosticContext);
+              if (!result.ok) {
+                const key = [
+                  'request.path',
+                  'request.query',
+                  'proposal.assertions',
+                  'proposal.questions',
+                  'proposal.severity',
+                  'proposal.destination',
+                  'proposal.classification',
+                  'proposal.uncertainties',
+                  'usage',
+                ].find(field => result.path.startsWith('$.' + field));
+                report('invalid-schema', key ?? ('kind' in response && response.kind === 'tool-request' ? 'request' : 'proposal'));
+              } else if (result.value.kind === 'tool-request') report('valid', 'tool');
+              else if (result.value.kind === 'assessment') {
+                const projected = projectRecommendation(result.value.proposal, diagnosticContext);
+                if (!projected.ok) report('invalid-recommendation', projected.path === '$.destination' ? 'proposal.destination' : 'proposal');
+                else report('valid', 'assessment');
+              }
+            }
+            return response;
+          };
           let parsed: unknown;
           try {
-            parsed = extractJsonObject(rawText);
+            parsed = groq ? unwrapGroqTriage(rawText, toolOnly) : extractJsonObject(rawText);
           } catch {
+            if (groq && !rawText) {
+              const reason = Array.isArray(payload.choices) ? payload.choices[0]?.finish_reason : undefined;
+              report(reason === 'length' ? 'truncated' : 'incomplete', 'choices');
+            } else report('invalid-json', 'content');
             return { kind: 'failure', status: 'error', reasonCode: 'invalid-model-output', eventRef: 'uc01-model', usage };
           }
           if (
             !parsed ||
             typeof parsed !== 'object' ||
             Array.isArray(parsed) ||
-            (options.gemini && (!('kind' in parsed) || !['assessment', 'tool-request'].includes(String(parsed.kind)) || 'usage' in parsed))
+            ((groq || options.gemini) && (!('kind' in parsed) || !['assessment', 'tool-request'].includes(String(parsed.kind)) || 'usage' in parsed))
           ) {
+            report('invalid-envelope', 'result');
             return { kind: 'failure', status: 'error', reasonCode: 'invalid-model-output', eventRef: 'uc01-model', usage };
           }
           if ('kind' in parsed && parsed.kind === 'assessment') {
             const result = deriveModelEvidence('proposal' in parsed ? parsed.proposal : undefined, new Set(request.evidence.map(entry => entry.evidence.id)));
-            if (!result.ok) return { kind: 'failure', status: 'error', reasonCode: result.reasonCode, eventRef: 'uc01-model', usage };
-            return { ...parsed, proposal: result.proposal, usage };
+            if (!result.ok) {
+              report(result.reasonCode, 'proposal.evidenceIds');
+              return { kind: 'failure', status: 'error', reasonCode: result.reasonCode, eventRef: 'uc01-model', usage };
+            }
+            return inspect({ ...parsed, proposal: result.proposal, usage });
           }
-          return { ...parsed, usage };
+          return inspect({ ...parsed, usage });
         };
         if (!options.meter) return await perform(controller.signal);
         let sent = false;
@@ -319,7 +391,7 @@ export function createUC01RealModelAdapter(options: UC01RealModelOptions): Pick<
         id: 'uc01-model-real',
         revision: 'a'.repeat(40),
         provenance: 'real',
-        evidenceRef: options.gemini ? 'uc01-gemini' : 'uc01-deepseek-openrouter',
+        evidenceRef: groq ? 'uc01-groq' : options.gemini ? 'uc01-gemini' : 'uc01-deepseek-openrouter',
       },
     });
   }

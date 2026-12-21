@@ -1,6 +1,6 @@
 # Coding Agent Studio
 
-The [store pilot](../scripts/pilot/README.md) shares a budget across UC-01 and UC-03. Repairs require opt-in and approvals.
+The [store launcher](../scripts/pilot/README.md) meters UC-01–03 together. A pinned start grant preserves plan and resume gates.
 
 At /conversation/questions, [UC-02 chat](../src/runtime/studio-rag-chat.ts) keeps 20 conversations and feedback in memory until reload or operator change. Enter sends, Shift+Enter inserts a newline and Auto requires submission. Links match claim IDs and ranges. The [live preview](../src/runtime/studio-question-excerpts.ts) retains 128 admitted spans per server and shows matching lines to authenticated users. Missing previews retain file and range. Previews never read browser-supplied paths or call providers.
 

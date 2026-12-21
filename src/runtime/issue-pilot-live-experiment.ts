@@ -8,7 +8,7 @@ import { entryOf, loadFixture } from './real-tier-fixture.ts';
 import { createEvaluationService, type EvaluationService } from './evaluation-service.ts';
 import { createUC03EvaluationGraph } from './evaluation-graph.ts';
 import type { EvaluationConsoleAssembly } from './evaluation-console-host.ts';
-import { matchesStore } from './issue-pilot-checkout.ts';
+import { matchesRepairStore } from './issue-pilot-checkout.ts';
 import { isObj } from './workspace-ui-repair-request.ts';
 import type { PilotBudget } from './issue-pilot-budget.ts';
 import type { RepairConfig } from './issue-pilot-repair.ts';
@@ -91,7 +91,7 @@ export function meteredGroq(
 export function verifiedPilotDiff(diff: string, digest: string): string | undefined {
   if (!diff.trim() || Buffer.byteLength(diff) > 8192 || computeCanonicalSha256(diff) !== digest || containsProtectedContent(diff)) return;
   const flat = diff.replace(/[\r\n]/gu, ' ');
-  if (sanitizeActivityText(flat, 8192, false) === flat) return diff;
+  return sanitizeActivityText(flat, 8192, false) === flat ? diff : undefined;
 }
 
 /** Build only from a real host configuration and a single registered template. No graph is started here. */
@@ -122,7 +122,7 @@ export function openLiveExperiment(options: ExperimentOptions): Owner {
   const entry = entryOf(read(path), template.caseId);
   if ('status' in entry || entry.fixtureDigest !== template.fixtureDigest) throw Error('Pilot fixture mismatch');
   const fixture = loadFixture(read, entry, path);
-  if ('status' in fixture || fixture.task.repositoryId !== options.repositoryId || !matchesStore(fixture.repositoryRoot, options.revision)) throw Error('Pilot checkout mismatch');
+  if ('status' in fixture || fixture.task.repositoryId !== options.repositoryId || !matchesRepairStore(fixture.repositoryRoot, options.revision)) throw Error('Pilot checkout mismatch');
   // The real owner resolves completion twice. Only a post-transition recheck on durable Deliver
   // state can back a receipt. A successful Review proposal or a milestone is insufficient.
   const bind = customRoute.bindCase;

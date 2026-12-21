@@ -27,3 +27,36 @@ The operator confirmed free-only keys and approved a cumulative 100 requests at 
 The 25 requests included 12 Decision 2 calls, four token counts, four question generations and five assessment requests. Both generation paths used `gemini-3.5-flash-lite`. Two assessment requests had unknown usage. The operator reserved the full bounds for each, 32,768 input and 4,096 output tokens. The second returned HTTP 503. The first status is unknown.
 
 Two pricing attempts stopped at the operator disclosure check. After correcting the operator's token-count payload check, both answers cited orders and discounts but omitted pricing. The comment-resolved report routed to assessment. The ambiguous report never reached a clarification. Two repair attempts had no connected owner. After real host admission, UC-01 returned an assessment but the repair handoff stopped before consent. No approval, review, patch or independent patched replay occurred. These observations precede the follow-up evidence validation changes. Keep acceptance open.
+
+### 2026-12-21 follow-up through call 99
+
+Cumulative live Chrome results at private store revision
+`4388cc049eeddb8bac0bb6d589fd05b4adb31a5b` include the earlier attempts.
+The scorecard counts five passes out of 33 attempts, zero upstream writes,
+zero false repair starts and one unnecessary prompt. These are debugging
+runs across several local revisions, so the pass rate cannot establish
+quality for a single candidate.
+
+| Case | Expected | Latest observed | Attempts | Calls | Total ms |
+| --- | --- | --- | ---: | ---: | ---: |
+| pricing | question | Two fresh answers cited orders, pricing and discounts | 8 | 28 | 279140 |
+| double-discount | verified repair | Isolated start admitted, incomplete before baseline | 14 | 37 | 768191 |
+| checkout | assessment | Cited partial findings with a question | 5 | 14 | 158016 |
+| checkout-resolved | question | Assessment with cited partial findings | 4 | 19 | 240216 |
+| withdrawn | assessment | Assessment without repair | 1 | 0 | 12557 |
+| unsupported | unsupported | Unsupported | 1 | 1 | 15334 |
+
+The model ledger covers 32 gemini-decision-2 requests, 16 countTokens,
+16 answer and 22 assessment requests for gemini-3.5-flash-lite, and 13
+openai/gpt-oss-120b requests. Recorded input and output counts total
+160,502 and 20,011 respectively, including countTokens measurements.
+Three assessment requests have unknown actual usage. Each retains a
+32,768 input and 4,096 output reservation. Free-only billing was confirmed
+and recorded charges are $0.
+
+A separate provider-disabled Docker run reproduced double-discount with
+the pinned pytest fixture. It stopped before plan generation. The local
+zero-dollar task conflicts with the owner's positive reservation checks.
+No live approval, accepted review, verified delivery or independent patched
+replay occurred. The revised discussion scope prompt still needs a fresh
+live check. Acceptance remains open.

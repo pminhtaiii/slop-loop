@@ -2,6 +2,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { supportsGroqTriage } from '../uc01/triage-groq.ts';
 import { productionDependencies } from '../uc01/compose.ts';
 import { sha256Text, type Intake } from '../uc01/contracts.ts';
 import { createUC01ProductionAssessor } from '../uc01/real-production.ts';
@@ -17,6 +18,7 @@ interface Options extends Pick<IssueSource, 'source' | 'revision' | 'repositoryI
   readonly storeRoot: string;
   readonly apiKey: string;
   readonly model: string;
+  readonly onDiagnostic?: (reason: string, field: string) => void;
   readonly permitsText: (text: string) => boolean;
 }
 
@@ -24,12 +26,16 @@ interface Options extends Pick<IssueSource, 'source' | 'revision' | 'repositoryI
 const pricing = { pricingId: 'pilot-tokens-v1', inputRate: 1, outputRate: 1, denominator: 1 };
 const ceiling = { pricingId: pricing.pricingId, inputTokens: 32768, outputTokens: 4096, totalTokens: 36864, costUnits: 36864 };
 
-export function createLiveInvestigation({ budget, source, storeRoot, apiKey, model, permitsText, revision, repositoryId, commit }: Options): { investigation: Investigation; assess: Assess } {
-  if (!/^gemini-[a-z0-9.-]+$/u.test(model) || !apiKey.trim() || typeof permitsText !== 'function') throw Error('UC01 provider unavailable');
+export function createLiveInvestigation({ budget, source, storeRoot, apiKey, model, permitsText, onDiagnostic, revision, repositoryId, commit }: Options): {
+  investigation: Investigation;
+  assess: Assess;
+} {
+  const groq = supportsGroqTriage(model);
+  if ((!groq && !/^gemini-[a-z0-9.-]+$/u.test(model)) || !apiKey.trim() || typeof permitsText !== 'function') throw Error('UC01 provider unavailable');
   budget.check(model);
   // Only bounded investigations can resume, once, within this pilot window.
   const pending = new Map<string, Map<string, string>>();
-  function compose({ invocation, context }: Intake, signal: AbortSignal) {
+  function compose({ invocation, context }: Intake, signal: AbortSignal, repair = false) {
     signal.throwIfAborted();
     if (context.repositoryId !== repositoryId || context.workspaceId !== commit || context.repositorySnapshotDigest !== revision || !matchesStore(source, revision))
       throw Error('UC01 stale registration');
@@ -53,15 +59,19 @@ export function createLiveInvestigation({ budget, source, storeRoot, apiKey, mod
       }
     }
     const modelAdapter = createUC01RealModelAdapter({
-      gemini: true,
+      groq,
+      gemini: !groq,
+      pilot: true,
+      repair: repair && !context.continuation,
       apiKey,
       model,
       pricing,
-      endpoint: 'https://generativelanguage.googleapis.com/v1beta/models',
+      endpoint: groq ? undefined : 'https://generativelanguage.googleapis.com/v1beta/models',
       responseLanguage: 'en',
       maxInputTokens: ceiling.inputTokens,
       maxOutputTokens: ceiling.outputTokens,
       permitsText,
+      ...(onDiagnostic ? { onDiagnostic, diagnosticContext: context } : {}),
       async meter(timeout, send) {
         const parent = AbortSignal.any([signal, timeout]);
         await budget.dispatch(model, { input: ceiling.inputTokens, output: ceiling.outputTokens }, parent, async stop => ({ value: undefined, usage: await send(stop) }));
@@ -99,6 +109,6 @@ export function createLiveInvestigation({ budget, source, storeRoot, apiKey, mod
         return productionDependencies(assessor);
       },
     },
-    assess: (invocation, context, signal, onCitations) => compose({ invocation, context }, signal).assessor.assessIssue(invocation, context, onCitations),
+    assess: (invocation, context, signal, onCitations) => compose({ invocation, context }, signal, true).assessor.assessIssue(invocation, context, onCitations),
   };
 }

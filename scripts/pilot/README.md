@@ -158,3 +158,55 @@ The host can set `source.operationTimeoutMs` from 1 through 1200000 ms
 `timeoutMs` within that bound. The shared pilot deadline still applies.
 A returned `streamId` identifies the sanitized triage summary at
 `GET /api/activity/<streamId>`. Reuse the same operator and caller.
+
+## Launch the registered Studio server
+
+Use Node with native TypeScript support and the project dependencies installed.
+From this checkout run the following with an absolute path to a trusted local
+ES module. The module runs as the operator. Never load one from the target repository.
+
+```powershell
+node scripts/pilot/studio.mjs "$HOME/pilot/registration.mjs"
+```
+
+Open the printed loopback URL, enter the operator token and paste one approved
+issue link. Stop the server with Ctrl+C. For an embedded server use
+`startPilotStudio(config)` and await its `close()` when finished.
+
+The registration's default export supplies the following fields.
+
+- Provide a private random `token`, the pinned `source`, the issue number to ID
+  map `approved`, and the shared `authorization` described above. Use
+  `createGithubReader` from `github.mjs` with project-bound MCP and metadata
+  callbacks for `source.mcp`. Keep both callbacks read-only.
+- Supply the Gemini `apiKey`, `questionModel`, disclosure predicate `permitsText`,
+  and absolute UC-01 `storeRoot` outside the target. Set `investigationModel` to
+  `openai/gpt-oss-120b` or `openai/gpt-oss-20b` for Groq. It defaults to the
+  question model. Include every selected model in the shared price table.
+- Pass the trusted repair options above as `repairRegistration`, including
+  the host environment with the Groq key. Studio supplies the assessor,
+  source binding and budget. An optional `close` releases the MCP transport.
+- Only for an explicitly authorized start, supply `authorizedStart` with
+  `issueId` and `reportDigest`. Studio rereads the issue before starting the
+  matching isolated repair. This grant cannot approve a plan or resume a run.
+  Reconcile the previous budget and experiment state before starting a new server.
+
+### Docker test registration
+
+Keep the four-file GitHub checkout unchanged. Prepare a separate execution copy
+with the same bytes and one additional file, `tests/test_checkout.py`. Write
+the exported `checkoutChecks` from `src/runtime/issue-pilot-checkout.ts` as UTF-8
+with LF endings. Pin the execution copy as the fixture repository, recompute
+its revision and the fixture digest, then refresh the operator profile and
+host pins for the current commit. The issue reader still requires the
+original four-file digest. Never mount the independent grader.
+
+Run `pytest -q tests/test_checkout.py::test_discount` for reproduction.
+Register `test_quote` and `test_regular_orders` in that same module for
+the focused and regression checks. The owner requires a pinned path under
+`tests/`. An inline Python assertion fails command admission.
+
+The owner currently requires positive cost reservations for generation and
+review. A zero-dollar task can reproduce the defect and still stop before
+generating a plan. The operator must reconcile this with the separate
+free-only pilot budget before claiming a live repair.
