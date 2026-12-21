@@ -62,18 +62,18 @@ try {
     if (!(await page.locator('#conv-token-input').isVisible())) await page.locator('#conv-operator summary').click();
     await page.fill('#conv-token-input', token);
     await page.click('#conv-btn-token');
-    const picker = page.getByRole('combobox', { name: 'Python target' });
+    const picker = page.getByRole('combobox', { name: 'Python project' });
     await picker.waitFor();
     await page.getByText('Controlled data').waitFor();
     await picker.locator('option', { hasText: 'Calculator' }).waitFor({ state: 'attached' });
-    assert.deepEqual(await picker.locator('optgroup').evaluateAll(groups => groups.map(g => g.label)), ['Local', 'Demo']);
+    assert.deepEqual(await picker.locator('optgroup').evaluateAll(groups => groups.map(g => g.label)), ['Local projects', 'Demo projects']);
     await picker.focus();
     await picker.press('End');
     await picker.press('Enter');
     assert.equal(await picker.evaluate(el => el.selectedOptions[0].textContent), 'Calculator');
     assert.ok(await picker.evaluate(el => el === document.activeElement));
     assert.ok(await page.isDisabled('#conv-submit-btn'));
-    await page.getByText('Available: Fix bug', { exact: true }).waitFor();
+    await page.getByText('Supports: Fix bug', { exact: true }).waitFor();
     for (const wf of ['triage', 'approval', 'recovery', 'review', 'questions', 'repair']) {
       const button = page.locator('[data-conv-wf="' + wf + '"]');
       await button.press('Enter');
@@ -100,7 +100,7 @@ try {
     await page.fill('#conv-token-input', token);
     await page.click('#conv-btn-token');
     await picker.selectOption({ label: 'Billing' });
-    await page.getByText('Available: Ask codebase', { exact: true }).waitFor();
+    await page.getByText('Supports: Ask codebase', { exact: true }).waitFor();
     await page.fill('#conv-prompt-input', 'Why?');
     await page.click('#conv-submit-btn');
     await page.getByText('Answer ready.', { exact: false }).first().waitFor({ state: 'attached' });

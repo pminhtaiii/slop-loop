@@ -8,6 +8,13 @@ Use `agent-context.mjs snapshot` and `verify` from the [coordination workflow](c
 
 For factory-managed assignments, prepare and pin the manifest defined in [factory state checks](docs/agents/orchestration-tools.md#factory-state-checks). Require a passing dispatch check before dispatch and a passing final-candidate handoff check before consuming worker evidence. Keep trusted manifest/evidence digests with the coordinator. These checks establish binding and declared coverage; independent review and contributor completion gates still apply.
 
+## End-to-end tests for all agents
+
+Run `pnpm test:e2e` for the complete seeded Studio suite. Use `pnpm test:e2e:smoke` or `pnpm test:e2e --focus E09` for a quick local reproduction. Leave broad execution to the **End-to-end run** workflow on GitHub. See [setup and coverage](docs/studio-e2e.md).
+
+- Before editing, deleting, moving, skipping or weakening an existing E2E test, its assertions, shared fixtures or runner, stop and ask the user for explicit permission. Describe the affected files and intended behavior change. Permission to fix an application bug does not grant permission to change its tests. Add new tests independently and preserve existing expectations. Leave staged approval to a human using `node scripts/ci/e2e-policy.mjs approve` after inspecting the diff. Never invoke the approval command on the user's behalf.
+- For relevant changes, check the core and integration results for the exact published commit. Report failed journeys, pending or missing checks and coverage limitations. Never claim completion from a local smoke pass, an older run or a skipped check. Follow the [shared safeguards](docs/agents/e2e.md) for approval and verification.
+
 ## Agent skills
 
 ### Issue tracker

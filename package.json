@@ -28,7 +28,11 @@
     "format:check": "prettier --check .",
     "test:runtime": "node scripts/ci/run-runtime-tests.mjs",
     "ui": "node --experimental-strip-types src/cli/workspace-ui.ts --live --port 4173",
-    "ui:standalone": "node --experimental-strip-types src/cli/workspace-ui.ts --standalone --port 4173"
+    "ui:standalone": "node --experimental-strip-types src/cli/workspace-ui.ts --standalone --port 4173",
+    "test:e2e:smoke": "node scripts/e2e/run.mjs --tier smoke",
+    "test:e2e": "node scripts/e2e/run.mjs",
+    "test:e2e:core": "node scripts/e2e/run.mjs --tier core",
+    "test:e2e:integration": "node scripts/e2e/run.mjs --tier integration"
   },
   "dependencies": {
     "@huggingface/transformers": "3.8.1",
@@ -44,6 +48,7 @@
     "@types/node": "24.19.2",
     "eslint": "10.12.0",
     "globals": "17.13.0",
+    "playwright": "1.66.0",
     "prettier": "3.9.10",
     "typescript": "6.0.3",
     "typescript-eslint": "8.71.2"

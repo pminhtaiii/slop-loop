@@ -1,3 +1,4 @@
+import { requireEndToEnd } from './e2e-completion.mjs';
 import { createHash } from 'node:crypto';
 import { lstat, readFile } from 'node:fs/promises';
 import { isAbsolute, join, relative } from 'node:path';
@@ -156,6 +157,7 @@ export async function verifyVerificationReceipt({ root, git, verification }) {
   const result = await validateEvidence({ root, git, manifestPath, manifestSha256, receiptPath, receiptSha256 });
   const summary = verificationSummary(result);
   requireValue(summary.status === 'passed', 'Merger verification incomplete; required criteria lack passing evidence.');
+  requireEndToEnd(root, git, verification.head);
   return summary;
 }
 
