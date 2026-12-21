@@ -75,12 +75,14 @@ ${TASK_STYLE}</style>
       <span class="conv-badge" id="conv-status-badge">Ready</span>
       <div class="task-only task-heading" lang="en"><strong id="task-title"></strong><span id="task-scope"></span></div>
       <span class="grow"></span>
-      <a class="conv-badge" href="/workspace">Previous workspace (/workspace)</a>
-      <select id="conv-theme" aria-label="Theme" lang="en">
-        <option value="paper">Theme · Light</option>
-        <option value="slate">Theme · Slate</option>
-        <option value="obsidian">Theme · Dark</option>
-      </select>
+      <a class="conv-badge" href="/workspace">Previous workspace</a>
+      <span class="conv-theme-picker">
+        <select id="conv-theme" aria-label="Theme" lang="en">
+          <option value="paper">Theme · Light</option>
+          <option value="slate">Theme · Slate</option>
+          <option value="obsidian">Theme · Dark</option>
+        </select>
+      </span>
     </header>
     <section class="conv-thread" id="conv-thread" aria-live="polite"></section>
     <div class="conv-inspector">
