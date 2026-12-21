@@ -5,7 +5,7 @@
  * Admission is conservative and precedes dispatch; every post-dispatch failure is uncertain.
  */
 
-import type { ModelProposal, ProviderRequest, ProviderUsage, ValidationError } from '../contracts/foundation/uc03.ts';
+import type { ModelProposal, ProviderUsage, ValidationError } from '../contracts/foundation/uc03.ts';
 import { validateProviderUsage } from '../contracts/foundation/uc03.ts';
 import type { ExecuteTransportOptions, HostModelTransport, HostModelTransportPayload } from './model.ts';
 import { admitReviewProfile, type DeepSeekReviewPrompt } from './deepseek-review-profile.ts';
@@ -142,7 +142,8 @@ function invalidContent(path: string, code: string, message: string, observedUsa
 }
 
 /** One text block carrying one JSON object; tool calls, extra blocks and reasoning blocks refuse. */
-function parseMessage(raw: unknown, pricing: DeepSeekPricing, request: ProviderRequest, groq: boolean, gemini: boolean, maxOutputBytes?: number, streaming = false): ParsedMessage {
+function parseMessage(raw: unknown, pricing: DeepSeekPricing, admission: Extract<Admission, { ok: true }>, groq: boolean, gemini: boolean, maxOutputBytes?: number, streaming = false): ParsedMessage {
+  const { request } = admission;
   if (!isRecord(raw)) return invalidContent('message', 'INVALID_TYPE', 'Provider response must be a JSON object');
   const usage = parseUsage(raw['usage'], pricing, groq || gemini, gemini);
   const observedUsage = usage.ok ? usage.usage : undefined;
@@ -175,7 +176,7 @@ function parseMessage(raw: unknown, pricing: DeepSeekPricing, request: ProviderR
   }
   if (!isRecord(contentValue)) return invalidContent('content', 'CONTENT_NOT_OBJECT', 'Provider content must be one JSON object', observedUsage);
   if (groq && strictGroqCoder(request.modelId, request.role)) {
-    const unwrapped = unwrapGroq(text, contentValue, streaming);
+    const unwrapped = unwrapGroq(text, contentValue, streaming, admission.edit);
     if (!unwrapped) return invalidContent('content', 'UNEXPECTED_CONTENT', 'Expected a single coder proposal', observedUsage);
     text = unwrapped;
   }
@@ -313,7 +314,7 @@ export function createDeepSeekTransport(options: DeepSeekTransportOptions): Deep
       const parsed = parseMessage(
         body,
         pricing,
-        admission.request,
+        admission,
         groq,
         gemini,
         admission.request.role === 'reviewer' ? reviewPrompt?.maxOutputBytes : admission.turn ? 65536 : undefined,

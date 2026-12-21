@@ -1,4 +1,5 @@
 import { ambiguous } from './gemini-stream.ts';
+import { materializeEdit, type observedEdit } from './groq-line-edit.ts';
 import { GROQ_ENDPOINT, strictGroqCoder, type groqCoderFormat } from './groq.ts';
 import { GEMINI_ENDPOINT } from './gemini.ts';
 import { phrases, type PreviewRole } from './specialist-preview.ts';
@@ -28,9 +29,14 @@ function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
-export function unwrapGroq(text: string, fields: Record<string, unknown>, streaming: boolean): string | undefined {
+export function unwrapGroq(text: string, fields: Record<string, unknown>, streaming: boolean, edit?: ReturnType<typeof observedEdit>): string | undefined {
   const proposal = fields['proposal'];
   if (!record(proposal)) return;
+  if (edit) {
+    if (streaming || Object.keys(fields).length !== 1 || ambiguous(text)) return;
+    if (edit.source !== undefined) return materializeEdit(edit, proposal);
+    if (proposal['kind'] !== 'inspect' || proposal['operation'] !== 'read_file' || !record(proposal['args']) || proposal['args']['path'] !== edit.path) return;
+  }
   if (!streaming) return Object.keys(fields).length === 1 ? JSON.stringify(proposal) : undefined;
   if (ambiguous(text) || Object.hasOwn(proposal, 'commentary')) return;
   if (Object.keys(fields).length === 1) return JSON.stringify(proposal);

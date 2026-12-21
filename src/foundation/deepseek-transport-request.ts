@@ -8,6 +8,7 @@ import { validateProviderRequest, type ClarificationRecord, type ProviderRequest
 import { validateClarification } from '../contracts/foundation/uc03/v01/validation/state/clarification.ts';
 import { previewRoute, withGroqCommentary } from './groq-stream.ts';
 import { GROQ_ENDPOINT, groqCoderFormat, groqRequestBody, strictGroqCoder } from './groq.ts';
+import { observedEdit, editFormat, editInstructions } from './groq-line-edit.ts';
 import { GEMINI_ENDPOINT, geminiRequestBody } from './gemini.ts';
 import { reviewFindingsAreSafe } from './review-findings.ts';
 import type { HostModelTransportPayload } from './model.ts';
@@ -85,7 +86,14 @@ export function microUsd(pricing: DeepSeekPricing, inputTokens: number, outputTo
 }
 
 export type Admission =
-  | { readonly ok: true; readonly request: ProviderRequest; readonly turn: ReturnType<typeof eligibleTurn>; readonly body: string; readonly target: string }
+  | {
+      readonly ok: true;
+      readonly request: ProviderRequest;
+      readonly turn: ReturnType<typeof eligibleTurn>;
+      readonly body: string;
+      readonly target: string;
+      readonly edit?: ReturnType<typeof observedEdit>;
+    }
   | { readonly ok: false; readonly reason: string };
 
 /** Reporter text enters coder and reviewer prompts, so re-run the canonical state validator (same bounds, one owner). */
@@ -172,9 +180,12 @@ export function admit(payload: HostModelTransportPayload, pricing: DeepSeekPrici
   if (request.role === 'coder' && (request.purpose === 'propose-patch' || request.purpose === 'propose-repair')) system += PATCH_FORMAT_GUIDANCE;
   const plan =
     request.configId === FREE_GROQ && request.purpose === 'propose-plan' ? { paths: payload.untrustedContext.evidenceItems.map(item => item.path), refs: payload.state.evidenceRefs } : undefined;
-  const format = target === GROQ_ENDPOINT && strictGroqCoder(request.modelId, request.role) ? groqCoderFormat(request.purpose, plan) : undefined;
   const reviewer = reviewPrompt?.version === STREAM_REVIEW_PROMPT.version;
   const turn = eligibleTurn(request, enabled && previewRoute(target, request.modelId), reviewer);
+  const strict = target === GROQ_ENDPOINT && strictGroqCoder(request.modelId, request.role);
+  const edit =
+    strict && !turn && request.configId === FREE_GROQ && (request.purpose === 'propose-patch' || request.purpose === 'propose-repair') ? observedEdit(payload.state, payload.evidence) : undefined;
+  const format = edit ? editFormat(edit) : strict ? groqCoderFormat(request.purpose, plan) : undefined;
   if (format && turn) {
     withGroqCommentary(format, turn.role);
     system += ' Return exactly two fields in order: public "commentary" then the selected object as "proposal".';
@@ -194,6 +205,7 @@ export function admit(payload: HostModelTransportPayload, pricing: DeepSeekPrici
       'Prefer read_file for known paths. Use search_code for unknown paths. Do not guess directories. For a named entry point, read the named source file first. Use the exact repository-relative filename without a leading slash, ./ prefix, symbol or line number.',
     );
   }
+  if (edit) system = editInstructions(edit);
   const { caps } = payload;
   for (const value of [caps.timeoutMs, caps.maxInputTokens, caps.maxOutputTokens, caps.maxBillableTokens]) {
     if (!isNonNegativeInteger(value) || value <= 0) return { ok: false, reason: 'UNSUPPORTED_BOUND: timeout and token bounds must be finite positive integers' };
@@ -223,5 +235,5 @@ export function admit(payload: HostModelTransportPayload, pricing: DeepSeekPrici
     const chat = JSON.parse(body) as Record<string, unknown>;
     return { ok: true, request, body: JSON.stringify({ ...chat, stream: true }), target, turn };
   }
-  return { ok: true, request, body, target, turn };
+  return { ok: true, request, body, target, turn, ...(edit ? { edit } : {}) };
 }
