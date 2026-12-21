@@ -96,8 +96,13 @@ const studio = await startWorkspaceUiServer({
   `await pilot.close()` in cleanup.
 - Call `summarizePilot` from `src/runtime/issue-pilot-replay.ts` with
   the tier, commit and one `Attempt` per run. Bind each to a fresh key.
-  Capture the final result in memory, elapsed milliseconds, actual repair
-  starts, upstream writes and the new entries from `pilot.budget.snapshot()`.
+  For the ambiguous `checkout` case, stop at the first clarification
+  prompt and score that response, including its partial findings. The
+  case tests whether Studio asks for a missing fact. A later reply
+  belongs to the separate continuation check. If no prompt appears,
+  retain the actual result or refusal. For every other case, capture
+  the final result. Keep the response in memory and record elapsed
+  milliseconds, actual repair starts, upstream writes and the new entries from `pilot.budget.snapshot()`.
   Token counts for countTokens are measured separately from generation.
   Save only the sanitized scorecard. Missing usage appears as null.
 - Inspect the cited lines for checkout, pricing and discount application.
