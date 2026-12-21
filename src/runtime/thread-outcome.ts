@@ -119,7 +119,10 @@ function displayOutcome(t, exp, prior) {
     if (exp.status === 'completed') t.locked = t.pending = true;
     message.append(el('p', outcomeBlocker(exp, evidence), 'talk'));
   }
-  message.append(outcomeReview(evidence));
+  const hasEvidence =
+    files.length || planText(evidence.diff?.patch) ||
+    evidence.steps.some(step => ['investigation_completed', 'patch_applied', 'verification_completed', 'review_completed'].includes(step?.kind));
+  if (hasEvidence) message.append(outcomeReview(evidence));
   append(t, message);
 }
 `;

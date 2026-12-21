@@ -52,7 +52,10 @@ async function displayRepair(t, experiment) {
     }
   }
   if (experiment.status === 'waiting-approval') {
-    card.append(el('strong', tr('Waiting for plan approval', 'Đang chờ phê duyệt kế hoạch')));
+    card.append(
+      el('strong', tr('Waiting for plan approval', 'Đang chờ phê duyệt kế hoạch')),
+      el('p', tr('Awaiting input from the repair host. Check the plan details there before continuing.', 'Đang chờ thông tin từ máy chủ sửa lỗi. Kiểm tra chi tiết kế hoạch tại đó trước khi tiếp tục.')),
+    );
     return;
   }
   t.pending = t.locked = true;
