@@ -1,4 +1,11 @@
+import { threadApprovalView } from './thread-approval-view.ts';
+import { threadDecisionState } from './thread-decision-state.ts';
+import { threadApproval } from './thread-approval.ts';
+
 export const threadRepair = String.raw`
+${threadApprovalView}
+${threadDecisionState}
+${threadApproval}
 async function followRepair(t, receipt, key, status) {
   const signal = t.controller.signal;
   t.pending = t.locked = true;
@@ -19,10 +26,19 @@ async function followRepair(t, receipt, key, status) {
   const state = await request(path, null, signal);
   const experiment = state.experiment || state;
   if (experiment.id !== latest.experimentId || !Number.isSafeInteger(experiment.version)) throw Error();
-  t.repair = { path, experiment, activityId: receipt.activityId };
-  displayRepair(t, experiment);
+  t.repair = { path, experiment, facts: latest.facts, activityId: receipt.activityId };
+  await displayRepair(t, experiment);
 }
-function displayRepair(t, experiment) {
+async function displayRepair(t, experiment) {
+  if (experiment.status === 'waiting-approval') {
+    const r = t.repair;
+    const owner = await request(r.path + '/approval', null, t.controller.signal).catch(() => null);
+    if (r !== t.repair || t.controller.signal.aborted) return;
+    if (validPlan(experiment,owner) && !r.seen?.has(owner.presentation.presentationDigest)) {
+      approvalActions(t,r,owner,planView(t,experiment,owner));
+      return;
+    }
+  }
   const card = append(t, el('section'));
   for (const m of experiment.milestones || []) {
     if (['plan_proposed', 'baseline_completed', 'reproduction_completed'].includes(m.kind) && typeof m.summary === 'string') {
