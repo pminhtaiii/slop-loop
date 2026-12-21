@@ -29,9 +29,9 @@ ${TRIAGE_VIEW_HELPERS}
         if (mode === 'start') {
           if (admittedRepositoryId) {
             var projectName = fixedProjectName() || admittedRepositoryId;
-            host.appendChild(ctx.h('div', 'muted', 'Admitted project: ' + projectName));
-            var repoDet = ctx.h('details', 'conv-artifact');
-            repoDet.appendChild(ctx.h('summary', 'conv-artifact-head', 'Project details'));
+
+            var repoDet = ctx.h('details', 'tri-project');
+            repoDet.appendChild(ctx.h('summary', null, 'Project: ' + projectName));
             var repoLbl = ctx.h('label', 'muted', 'Internal repository ID ');
             repoLbl.htmlFor = 'triage-repository';
             var repoInput = ctx.h('input', 'conv-input');
@@ -61,9 +61,21 @@ ${TRIAGE_VIEW_HELPERS}
           tIn.id = 'triage-title';
           tIn.value = t.title;
           tIn.required = true;
-          tIn.placeholder = 'Example: Adjacent bookings are flagged as overlapping';
+          tIn.placeholder = 'Example: Lowercase airport codes return no flights';
           tIn.addEventListener('input', function () { t.title = tIn.value; });
           tLbl.appendChild(tIn);
+          var example = ctx.h('button','tri-example','Use example');
+          example.type='button';
+          example.onclick=function(){
+            if(tIn.disabled || tIn.value || prompt.value)return;
+            tIn.value=t.title='Lowercase airport codes return no flights';
+            prompt.value=t.draft='Searching for sgn to dad returns no results. I expected the same flights as SGN to DAD on the same date.';
+            example.disabled=true;prompt.focus();
+          };
+          function syncExample(){example.disabled=tIn.disabled || !!(tIn.value || prompt.value);}
+          tIn.addEventListener('input',syncExample);
+          example.id='tri-example';
+          host.appendChild(example);
           host.appendChild(tLbl);
         } else {
           var label=ctx.h('label','muted','Clarification question ');label.htmlFor='triage-question';var select=ctx.h('select','conv-input');select.id='triage-question';
@@ -73,13 +85,14 @@ ${TRIAGE_VIEW_HELPERS}
         }
       }
       var prompt=ctx.byId('conv-prompt-input');var button=ctx.byId('conv-submit-btn');
-      if(prompt){prompt.setAttribute('aria-label',mode==='answer'?'Clarification answer':'Issue description');prompt.placeholder=mode==='answer'?'Enter your answer to the current question…':'Example: Two adjacent bookings are incorrectly flagged as overlapping. Include reproduction steps and the expected result…';prompt.required=true;
+      if(prompt){prompt.setAttribute('aria-label',mode==='answer'?'Clarification answer':'Issue description');prompt.placeholder=mode==='answer'?'Type your answer…':'What did you do? What happened, and what did you expect instead?';prompt.required=true;
         if(rebuild||prompt.getAttribute('data-triage-mode')!==mode){prompt.value=mode==='answer'?t.answer:t.draft;prompt.setAttribute('data-triage-mode',mode);}
-        prompt.oninput=function(){if(mode==='answer')t.answer=prompt.value;else t.draft=prompt.value;};
+        prompt.oninput=function(){if(mode==='answer')t.answer=prompt.value;else {t.draft=prompt.value;ctx.byId('tri-example').disabled=!!(t.title || t.draft);}};
         prompt.disabled=!!t.pending || t.fetching || t.blocked || !!(t.current && mode==='start');
       }
-      if(button){button.textContent=mode==='answer'?'Submit answer':'Triage issue';button.disabled=!!t.pending || t.fetching || t.blocked || !!(t.current && mode==='start');}
+      if(button){button.textContent=mode==='answer'?'Submit answer':'Analyze issue';button.disabled=!!t.pending || t.fetching || t.blocked || !!(t.current && mode==='start');}
       Array.prototype.forEach.call(host.querySelectorAll('input,select'),function(input){input.disabled=!!t.pending||t.fetching||t.blocked||!!(t.current&&mode==='start');});
+      if(mode==='start')ctx.byId('tri-example').disabled=prompt.disabled||!!(t.title||t.draft);
       if(!t.pending&&(rebuild||t.focusId)){var focused=ctx.byId(t.focusId||focusedId);if(focused&&!focused.disabled)focused.focus();t.focusId=null;}
     }
     function assessment(ctx, thread, result) {
@@ -105,12 +118,13 @@ ${TRIAGE_VIEW_HELPERS}
       } finally {t.fetching=false;if(isActive(ctx,t))ctx.renderAll();}
     }
     function connect(ctx,t,entry) {
+      t.detached=false;
       ctx.connectActivityStream(entry.activityId,{
         onEvent:function(ev){if(!isActive(ctx,t)||t.attempt!==entry||t.pending!==entry.activityId)return;if(ev.workflow!=='triage'){t.blocked=true;ctx.state.streamBroken=true;ctx.state.error='An event for a different workflow was rejected. Reload the task.';return;}if(ev.kind==='completed'||ev.kind==='waiting'||ev.kind==='failed')void finish(ctx,t,entry);},
         onFailure:function(){if(isActive(ctx,t)&&t.attempt===entry&&t.pending===entry.activityId)t.blocked=true;}
       });
     }
-    async function selectIssue(ctx, item) {
+    async function selectIssue(ctx, item, draft) {
       var state=ctx.state;
       state.triage=null;
       var t=model(ctx);
@@ -119,6 +133,7 @@ ${TRIAGE_VIEW_HELPERS}
       ctx.clearEl(ctx.byId('conv-slice-fields'));
       ctx.setStatus('Ready');
       if(!item){
+        if(draft){t.title=draft.title;t.repositoryId=draft.repositoryId;t.draft=draft.body;}
         ctx.renderAll();
         ctx.byId('triage-title').focus();
         return;
@@ -131,6 +146,7 @@ ${TRIAGE_VIEW_HELPERS}
         var result=await ctx.apiCall('conversationTriageSession',{id:item.id});
         if(!isActive(ctx,t))return;
         t.current=result;
+        ctx.setStatus(result.status==='assessed'?'Assessed':result.status==='needs-info'?'Needs information':'Outcome unknown');
         t.entries.push({text:item.title,result:result});
         t.blocked=result.status!=='needs-info'&&result.status!=='assessed';
       } catch {
@@ -148,14 +164,14 @@ ${TRIAGE_VIEW_HELPERS}
         list.unshift({id:current,title:t.title,repositoryId:t.repositoryId});
         if(list.length>20)list.pop();
       }
-      ctx.byId('rag-title').textContent='Triage issue';
+      ctx.byId('rag-title').textContent='Triage issue'+(fixedProjectName()?' / '+fixedProjectName():'');
       var busy=Boolean(t.pending||t.fetching||t.blocked&&t.current||state.streamBroken);
       fresh.disabled=busy;
       fresh.onclick=function(){if(isActive(ctx,t)&&!busy)void selectIssue(ctx);};
       if(list.length)host.appendChild(ctx.h('div','conv-label','Triage issue'));
       list.forEach(function(item){
-        var label=item.title+' / '+item.repositoryId+' / '+item.id;
-        var button=ragButton(label,label,function(){
+        var label=item.title;
+        var button=ragButton(label+' / '+item.repositoryId+' / '+item.id,label,function(){
           if(isActive(ctx,t)&&!busy)void selectIssue(ctx,item);
         },'rag-recent');
         button.disabled=busy||item.id===current;
@@ -168,16 +184,43 @@ ${TRIAGE_VIEW_HELPERS}
       configureRepository:function(id){if(typeof id==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(id))admittedRepositoryId=id;},
       render:function(thread,ctx){
         var t=model(ctx);fields(ctx,t);
-        t.entries.forEach(function(entry){thread.appendChild(ctx.h('div','conv-bubble',entry.text));if(entry.activityId)ctx.renderActivityDetails(thread,entry.activityId,false);if(entry.result)assessment(ctx,thread,entry.result);});
+        renderTriageThread(ctx,thread,t,assessment);
+        if(t.blocked && !t.current && !t.pending){
+          var original=t.entries[0];
+          var edit=ctx.h('button','tri-fresh',original?.body?'Edit report':'Start a new report');
+          edit.type='button';
+          edit.onclick=function(){
+            if(!isActive(ctx,t)||t.fetching||t.pending||t.current)return;
+            void selectIssue(ctx,null,original?.body?{body:original.body,title:t.title,repositoryId:t.repositoryId}:null);
+          };
+          thread.appendChild(edit);
+        }
         if(t.current || t.pending){
-          var actions=card(ctx,thread,'Current task',[t.current?'Task ID: '+t.current.triageId:t.pending==='submitting'?'Submission outcome unknown. The current task ID could not be determined.':'Request admitted. The current task ID could not be determined.']);
+          var complete=t.current && t.current.status==='assessed' && !t.pending && !t.blocked;
+          var actions=card(ctx,thread,t.current?'Task ID: '+t.current.triageId:'Check progress',[]);
+          if(t.pending&&!t.blocked&&!t.detached&&!ctx.state.streamBroken)actions.classList.add('hidden');
+          if(t.blocked&&t.pending==='submitting'&&!t.current){
+            actions.classList.add('hidden');
+            thread.appendChild(ragCopy('Copy report',t.entries[0].text));
+          }
+          if(complete){
+            var disclosures=thread.querySelectorAll('details.tri-impact');
+            var details=disclosures[disclosures.length-1];
+            if(details)details.appendChild(actions);
+            var fresh=ctx.h('button','tri-fresh','+ Analyze another issue');
+            fresh.type='button';
+            fresh.disabled=t.fetching||ctx.state.streamBroken;
+            fresh.onclick=function(){if(isActive(ctx,t)&&!t.fetching&&!ctx.state.streamBroken)void selectIssue(ctx);};
+            thread.appendChild(fresh);
+          }
+          actions.classList.add('tri-actions');
           var reload=ctx.h('button',null,'Reload current state');reload.type='button';reload.disabled=t.fetching;
           reload.onclick=async function(){
             if(t.fetching)return;ctx.state.error=null;
             if(t.pending==='submitting'&&!t.current){t.blocked=true;ctx.state.error='Submission outcome unknown. No task ID is available to look up. The request will not be retried automatically.';ctx.renderAll();return;}
             if(t.pending&&t.pending!=='submitting'){var entry=t.entries.find(function(e){return e.activityId===t.pending;});var rec=ctx.state.activities[t.pending];
               if(!entry){t.blocked=true;ctx.state.error='Activity receipt unavailable. Further actions are paused.';ctx.renderAll();return;}
-              if(rec&&rec.terminal)await finish(ctx,t,entry);else {t.blocked=false;connect(ctx,t,entry);}return;}
+              if(rec&&rec.terminal)await finish(ctx,t,entry);else {t.blocked=false;connect(ctx,t,entry);ctx.renderAll();}return;}
             // A read owns only the attempt, admission phase and task snapshot it inspected.
             var readPending=t.pending;var readCurrent=t.current;var readAttempt=t.attempt;
             function ownsRead(){return isActive(ctx,t)&&t.pending===readPending&&t.current===readCurrent&&t.attempt===readAttempt;}
@@ -185,7 +228,7 @@ ${TRIAGE_VIEW_HELPERS}
             try{var current=await ctx.apiCall('conversationTriageSession',{id:readCurrent.triageId});if(!ownsRead())return;
               // The prior task snapshot can remain readable while an answer is still running.
               if(t.pending==='submitting'&&!(current.version>t.current.version)){t.blocked=true;ctx.state.error='Submission outcome unknown. No newer version is recorded. Check the task, then reload its state.';return;}
-              t.current=current;t.pending=null;t.attempt=null;ctx.state.pendingSubmit=false;var latest=t.entries[t.entries.length-1];if(latest&&!latest.result)latest.result=current;t.blocked=current.status!=='needs-info'&&current.status!=='assessed';ctx.state.streamBroken=false;ctx.byId('conv-slice-fields').removeAttribute('data-triage-mode');}
+              t.current=current;t.pending=null;t.attempt=null;ctx.state.pendingSubmit=false;var latest=t.entries[t.entries.length-1];if(latest)latest.result=current;ctx.setStatus(current.status==='assessed'?'Assessed':current.status==='needs-info'?'Needs information':'Outcome unknown');t.blocked=current.status!=='needs-info'&&current.status!=='assessed';ctx.state.streamBroken=false;ctx.byId('conv-slice-fields').removeAttribute('data-triage-mode');}
             catch(_){if(ownsRead()){t.blocked=true;ctx.state.error='Unable to read the current task. Further actions are paused.';}}
             finally{t.fetching=false;t.inspecting=false;var deferred=t.deferredResult;t.deferredResult=null;if(deferred)void finish(ctx,t,deferred);if(isActive(ctx,t))ctx.renderAll();}
           };actions.appendChild(reload);
@@ -196,7 +239,7 @@ ${TRIAGE_VIEW_HELPERS}
         var answering=!!(t.current&&t.current.status==='needs-info');var prompt=ctx.byId('conv-prompt-input');var value=prompt?prompt.value.trim():'';
         if(!value||(!answering&&(!t.repositoryId.trim()||!t.title.trim()))){ctx.state.error='Repository, title and issue description are required.';ctx.renderAll();return;}
         if(t.current&&!answering)return;
-        var entry={text:answering?'Answer: '+value:t.title+'\n'+value,activityId:null,result:null};
+        var entry={body:value,started:Date.now(),text:answering?'Answer: '+value:t.title+'\n'+value,activityId:null,result:null};
         t.focusId=document.activeElement&&document.activeElement.id;t.attempt=entry;t.entries.push(entry);t.pending='submitting';t.blocked=false;ctx.state.pendingSubmit=true;ctx.state.error=null;ctx.renderAll();
         var payload=answering?{idempotencyKey:'triage-answer-'+crypto.randomUUID(),expectedVersion:t.current.version,questionId:t.questionId,answers:[value]}:{idempotencyKey:'triage-start-'+crypto.randomUUID(),repositoryId:t.repositoryId.trim(),issue:{title:t.title.trim(),body:value}};
         try {
@@ -211,7 +254,7 @@ ${TRIAGE_VIEW_HELPERS}
           if(ctx.state.triage!==t||t.attempt!==entry)return;
           // This route returns admission 4xx before dispatch; an unreadable receipt remains uncertain.
           var refused=error&&error.status>=400&&error.status<500;
-          if(refused){t.pending=null;t.attempt=null;}
+          if(refused){t.pending=null;t.attempt=null;if(!answering)t.entries.pop();}
           t.blocked=refused?!!t.current:true;
           if(isActive(ctx,t)){ctx.state.pendingSubmit=false;ctx.state.error=refused?'Request refused. Your draft is saved. Check the current task before submitting again.':'Submission outcome unknown. Check the current state before sending another request.';}
         }

@@ -280,13 +280,16 @@ try {
         'answer and recommendation stay in chronological thread',
         '(function(t){var i=t.search(/Needs information/),a=t.search(/Answer: All bookings/),s=t.search(/Severity: P1/);return i>=0&&i<a&&a<s;})(document.body.innerText)',
       );
+      await check('the answer is visible and the source panel starts closed', "document.getElementById('rag-panel').hidden&&document.querySelector('.tri-reply .rag-name').textContent==='Slop Loop'");
+      await evaluate("document.querySelectorAll('.tri-reply .rag-ref').item(0).click()");
       await check(
         'impact and admitted references are visible',
-        "/(Severity and impact)/.test(document.body.innerText)&&document.body.innerText.includes('src/booking.py:1-2')&&document.body.innerText.includes('uc03-repair')",
+        "/(Severity and impact)/.test(document.body.innerText)&&document.body.innerText.includes('src/booking.py:1-2')&&document.body.innerText.includes('Recommend repair')",
       );
       await check('controlled owner and withholding remain explicit', '/(Local controlled data)/.test(document.body.innerText)&&/(Excerpt withheld)/.test(document.body.innerText)');
-      await evaluate("document.querySelector('.conv-artifact summary').click()");
-      await check('excerpt disclosure is keyboard accessible', "document.querySelector('.conv-artifact').open===true");
+      await check('source focus is keyboard accessible', "document.activeElement.getAttribute('aria-label')==='Close source'");
+      await evaluate('document.activeElement.click()');
+      await check('close restores citation focus', "document.getElementById('rag-panel').hidden&&document.activeElement.classList.contains('rag-ref')");
       await check('safe text never executes markup', "!window.injected&&document.querySelectorAll('#conv-thread img,#conv-thread script').length===0");
       await check('no body overflow at chosen width', 'document.documentElement.scrollWidth<=window.innerWidth');
       await check('no raw secret enters rendered page', "!document.body.innerText.includes('SECRET_SENTINEL_PROVIDER')");
