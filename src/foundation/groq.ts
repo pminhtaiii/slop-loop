@@ -1,5 +1,16 @@
 export const GROQ_ENDPOINT = 'https://api.groq.com/openai/v1/chat/completions';
 
+/** Repair transports can omit the aggregate. Triage requires all three counters. */
+export function groqUsage(value: unknown, policy: 'optional-total' | 'required-total'): { input: number; output: number } | undefined {
+  if (!value || typeof value !== 'object' || !('prompt_tokens' in value) || !('completion_tokens' in value)) return;
+  const input = value.prompt_tokens,
+    output = value.completion_tokens;
+  if (typeof input !== 'number' || typeof output !== 'number' || input < 0 || output < 0 || !Number.isSafeInteger(input) || !Number.isSafeInteger(output) || !Number.isSafeInteger(input + output))
+    return;
+  if ('total_tokens' in value ? value.total_tokens !== input + output : policy === 'required-total') return;
+  return { input, output };
+}
+
 export function strictGroqCoder(model: string, role: string): boolean {
   return role === 'coder' && (model === 'openai/gpt-oss-120b' || model === 'openai/gpt-oss-20b');
 }

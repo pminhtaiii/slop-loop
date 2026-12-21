@@ -2,7 +2,9 @@
 import { readFileSync } from 'node:fs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { loadHostConfiguration, prepareAssembly } from '../cli/evaluate-host.ts';
-import { GROQ_ENDPOINT } from '../foundation/groq.ts';
+import { GROQ_ENDPOINT, groqUsage } from '../foundation/groq.ts';
+import { FREE_GROQ, freeGroqPricing } from '../contracts/foundation/free-groq.ts';
+import { confirmedFreeProfile, type RealTierProfile } from './real-tier-profile.ts';
 import { createHostAssembly, type RealTierDependencies } from './real-tier-assembly.ts';
 import { entryOf, loadFixture } from './real-tier-fixture.ts';
 import { createEvaluationService, type EvaluationService } from './evaluation-service.ts';
@@ -78,10 +80,7 @@ export function meteredGroq(
       const raw = Buffer.concat(parts);
       const result: unknown = JSON.parse(raw.toString('utf8'));
       const stats = isObj(result) ? result['usage'] : undefined;
-      const input = isObj(stats) ? stats['prompt_tokens'] : undefined,
-        used = isObj(stats) ? stats['completion_tokens'] : undefined;
-      const usage =
-        typeof input === 'number' && typeof used === 'number' && isObj(stats) && (stats['total_tokens'] === undefined || stats['total_tokens'] === input + used) ? { input, output: used } : undefined;
+      const usage = groqUsage(stats, 'optional-total');
       return { value: new Response(raw, { status: response.status, headers: response.headers }), usage };
     });
   };
@@ -94,12 +93,22 @@ export function verifiedPilotDiff(diff: string, digest: string): string | undefi
   return sanitizeActivityText(flat, 8192, false) === flat ? diff : undefined;
 }
 
+export function requirePilotTariff(rate: { input: number; output: number }, profile: RealTierProfile): boolean {
+  const free = rate.input === 0 && rate.output === 0;
+  if (free !== confirmedFreeProfile(profile) || free !== freeGroqPricing(profile.pricing)) throw Error('Pilot tariff mismatch');
+  return free;
+}
+
+function matchesTariff(free: boolean, task: { configId: string; budgetLimits: { maxCostUsd: number } }): boolean {
+  return free === (task.configId === FREE_GROQ) && free === (task.budgetLimits.maxCostUsd === 0);
+}
+
 /** Build only from a real host configuration and a single registered template. No graph is started here. */
 export function openLiveExperiment(options: ExperimentOptions): Owner {
   const config = loadHostConfiguration(options.hostPath);
   if (!config.ok) throw Error('Pilot host configuration');
   const configuration = config.value;
-  options.budget.check(configuration.requestedModel);
+  const rate = options.budget.check(configuration.requestedModel);
   const scope = new AsyncLocalStorage<AbortSignal>();
   const host = createHostAssembly({
     env: { ...options.env, UC03_LIVE_PREVIEWS: '0' },
@@ -110,6 +119,7 @@ export function openLiveExperiment(options: ExperimentOptions): Owner {
     fetch: meteredGroq(options.budget, () => scope.getStore(), options.permitsText, globalThis.fetch, options.onStage),
   });
   if (!('assembly' in host)) throw Error('Pilot host unavailable: ' + host.reasonCode);
+  const free = requirePilotTariff(rate, host.assembly.profile);
   const readiness = prepareAssembly(host.host, configuration);
   if (readiness?.status !== 'ready' || host.assembly.profile.endpoint.href !== GROQ_ENDPOINT) throw Error('Pilot host not admitted');
   const assembly = host.console({ readiness, configuration });
@@ -123,6 +133,7 @@ export function openLiveExperiment(options: ExperimentOptions): Owner {
   if ('status' in entry || entry.fixtureDigest !== template.fixtureDigest) throw Error('Pilot fixture mismatch');
   const fixture = loadFixture(read, entry, path);
   if ('status' in fixture || fixture.task.repositoryId !== options.repositoryId || !matchesRepairStore(fixture.repositoryRoot, options.revision)) throw Error('Pilot checkout mismatch');
+  if (!matchesTariff(free, fixture.task)) throw Error('Pilot task tariff mismatch');
   // The real owner resolves completion twice. Only a post-transition recheck on durable Deliver
   // state can back a receipt. A successful Review proposal or a milestone is insufficient.
   const bind = customRoute.bindCase;
@@ -140,6 +151,7 @@ export function openLiveExperiment(options: ExperimentOptions): Owner {
           options.onStage?.('bind-refused', /^[A-Za-z][A-Za-z0-9_-]{0,79}$/u.test(bound.reasonCode) ? bound.reasonCode : 'unavailable');
           return bound;
         }
+        if (!matchesTariff(free, bound.task)) return { ok: false, reasonCode: 'PILOT_TASK_TARIFF_MISMATCH' };
         options.onStage?.('bound');
         const resolve = bound.config.completionContextFor;
         if (!resolve) return { ok: false, reasonCode: 'COMPLETION_OWNER_REQUIRED' };

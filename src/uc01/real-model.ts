@@ -153,11 +153,6 @@ export function createUC01RealModelAdapter(options: UC01RealModelOptions): Pick<
       try {
         const toolOnly = firstRepair && context.limits.modelCalls > 1 && !request.invocation.continuationRef && !request.evidence.some(e => e.evidence.kind === 'repository');
         const prompt = buildTriagePrompt(request, options.responseLanguage, options.pilot, groq, options.pilotFiles);
-        // Conservative UTF-8 byte bound plus headroom for the provider's message framing.
-        if (options.maxInputTokens !== undefined && Buffer.byteLength(prompt) + 256 > options.maxInputTokens) {
-          const usage: Usage = { inputTokens: 0, outputTokens: 0, totalTokens: 0, costUnits: 0, state: 'settled', reservationRef: request.reservationRef };
-          return { kind: 'failure', status: 'exhausted', reasonCode: 'prompt-budget-exhausted', eventRef: 'uc01-model', usage };
-        }
         const maxTokens = Math.max(1, Math.min(context.limits.outputTokens, options.maxOutputTokens ?? context.limits.outputTokens));
         const init = {
           method: 'POST',
@@ -194,6 +189,11 @@ export function createUC01RealModelAdapter(options: UC01RealModelOptions): Pick<
                     },
               ),
         } satisfies RequestInit;
+        // Include Groq's system message and catalog-dependent response schema.
+        if (options.maxInputTokens !== undefined && Buffer.byteLength(groq ? init.body : prompt) + 256 > options.maxInputTokens) {
+          const usage: Usage = { inputTokens: 0, outputTokens: 0, totalTokens: 0, costUnits: 0, state: 'settled', reservationRef: request.reservationRef };
+          return { kind: 'failure', status: 'exhausted', reasonCode: 'prompt-budget-exhausted', eventRef: 'uc01-model', usage };
+        }
         if (options.permitsText && options.permitsText(init.body) !== true) {
           const usage: Usage = { inputTokens: 0, outputTokens: 0, totalTokens: 0, costUnits: 0, state: 'settled', reservationRef: request.reservationRef };
           return { kind: 'failure', status: 'denied', reasonCode: 'disclosure-denied', eventRef: 'uc01-model', usage };

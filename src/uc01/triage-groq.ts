@@ -1,6 +1,6 @@
 /** Groq strict structured output for the UC-01 proposal union. The owner still validates all claims. */
 import type { ModelRequest } from './assessment-ports.ts';
-import { groqRequestBody } from '../foundation/groq.ts';
+import { groqRequestBody, groqUsage } from '../foundation/groq.ts';
 
 export function supportsGroqTriage(model: string): boolean {
   return model === 'openai/gpt-oss-120b' || model === 'openai/gpt-oss-20b';
@@ -75,16 +75,5 @@ function record(value: unknown): value is Record<string, unknown> {
 }
 
 export function validGroqUsage(usage: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number } | undefined): boolean {
-  if (!usage) return false;
-  const { prompt_tokens: input, completion_tokens: output, total_tokens: total } = usage;
-  return (
-    typeof input === 'number' &&
-    typeof output === 'number' &&
-    Number.isSafeInteger(input) &&
-    input >= 0 &&
-    Number.isSafeInteger(output) &&
-    output >= 0 &&
-    Number.isSafeInteger(total) &&
-    total === input + output
-  );
+  return groqUsage(usage, 'required-total') !== undefined;
 }
