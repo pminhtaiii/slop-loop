@@ -72,24 +72,48 @@ const objectives = new Set([
 type ProgressProjector = (aid: string, id: string, operation: unknown, tool: unknown, update: unknown, continuing: boolean, admittedRefs?: unknown) => void;
 
 /** Bind incremental messages to the admitted execution and reuse its deduplication set on final projection. */
-export function progressProjector(activity: WorkspaceActivityRegistry, origin: string, operations: Set<string>): ProgressProjector {
+export function progressProjector(activity: WorkspaceActivityRegistry, origin: string, operations: Set<string>, thread = false): ProgressProjector {
   let commentaryRun: string | undefined;
   let assignment: string | undefined;
+  let activeTurn: string | undefined;
+  let lastTurn = 0;
   const emit = repairEmitter(activity);
   return (aid, id, operation, tool, update, continuing, admittedRefs) => {
     if (update !== undefined) {
       if (tool !== undefined || operation !== undefined || !isObj(update)) return;
       const runId = idOf(update['runId']);
       if (!runId || (commentaryRun && commentaryRun !== runId) || typeof update['eventId'] !== 'string' || !update['eventId'].startsWith(runId + ':')) return;
+      if (update['specialistTurn'] !== undefined) {
+        if (!thread) return;
+        const turn = previewOf({ ...update, revision: 1, text: '' }, id, runId);
+        if (!turn || commentaryRun !== runId || assignment !== runId + ':assign:' + turn.assignment + ':' + turn.role) return;
+        const { eventId, role, assignment: sequence, turn: number } = turn;
+        const details = { runId, eventId, role, assignment: sequence, turn: number };
+        if (update['specialistTurn'] === 'start' && number > lastTurn) {
+          activeTurn = eventId;
+          lastTurn = number;
+          emit(aid, 'progress', 'specialist_turn', 'Specialist turn started.', id, undefined, details);
+        } else if (update['specialistTurn'] === 'interrupted' && activeTurn === eventId) {
+          activeTurn = undefined;
+          emit(aid, 'progress', 'specialist_interrupted', 'Specialist turn interrupted. Check the repair host before retrying.', id, undefined, details);
+        }
+        return;
+      }
       if (update['preview'] === true) {
         const preview = previewOf(update, id, runId);
-        if (preview && commentaryRun === runId && assignment === runId + ':assign:' + preview.assignment + ':' + preview.role) activity.preview?.(aid, preview);
+        if (preview && (!thread || activeTurn === preview.eventId) && commentaryRun === runId && assignment === runId + ':assign:' + preview.assignment + ':' + preview.role)
+          activity.preview?.(aid, preview);
         return;
       }
       commentaryRun = runId;
       if (update['role'] === 'runtime' && update['confirmedOutcome'] === true) {
         const transition = update['transition'];
         if (transition === 'assignment_start' || transition === 'handoff') assignment = update['eventId'];
+        // Legacy Studio already published its initial assignment before admission.
+        if (!thread && transition === 'assignment_start' && assignment === runId + ':assign:1:investigator') {
+          commentarySeenSet(activity, `${origin}:${id}`).add(assignment);
+          return;
+        }
         if (transition === 'terminal' || transition === 'approval_hold' || transition === 'interrupted') assignment = undefined;
       }
       // Older hosts omit reference context. Leave their event unseen until final projection.
