@@ -4,9 +4,9 @@
 
 **Blocked by:** 02, 04
 
-**Status:** pending-dependencies
+**Status:** done
 
 See story 5 and the implementation and testing decisions in ../spec.md. Apply ../contracts/decisions.md.
 
-- [ ] On the store pricing question show exactly one answer with inspectable file and line citations on the pinned revision. Reuse compatible lazy index state on repeat questions. Refuse mismatched generations, unavailable evidence and unsupported claims explicitly. No repair start or full assessment for a clear question.
-- [ ] Drive concurrent submissions, changed comments, cancellation, operator switch and lost receipt through HTTP and browser replay. Return the same activity for a matching retry, reject stale or conflicting bindings and reconcile before a second dispatch.
+- [x] On the store pricing question show exactly one answer with inspectable file and line citations on the pinned revision. Reuse compatible lazy index state on repeat questions. Refuse mismatched generations, unavailable evidence and unsupported claims explicitly. No repair start or full assessment for a clear question.
+- [x] Drive concurrent submissions, changed comments, cancellation, operator switch and lost receipt through HTTP and browser replay. Return the same activity for a matching retry, reject stale or conflicting bindings and reconcile before a second dispatch.

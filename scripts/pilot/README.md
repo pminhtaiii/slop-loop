@@ -32,3 +32,92 @@ Only the four target files belong in a store checkout. The runner owns the
 independent failing check. Keep `cases.json` outside the checkout and expose
 only a selected body and its ordered comments to a model. The expected
 fields are for evaluation. This offline fixture has no GitHub or model calls.
+
+## Studio rehearsal
+
+Run the Python checks above, then `node --test tests/runtime/integration/issue-replay.test.ts`
+and `node tests/runtime/integration/issue-replay.browser.mjs` from the project root.
+The browser script requires Chrome, Playwright resolvable by Node, and an
+`.agent-work` directory for its masked screenshot. It uses controlled ports,
+replays all six entries from `cases.json`, then repeats pricing and
+double-discount in a fresh mobile viewport. Its synthetic approval clicks
+must never run against a live owner.
+
+## Separately authorized pilot
+
+Use a trusted server-side host. Keep registrations and credentials outside
+the checkout and chat. First verify the read-only GitHub MCP identity and
+permissions, the six approved issue identities, the host's free-only billing
+status and rates for each model, and Docker isolation. Record a positive
+call budget and a wall deadline across the entire run. A key alone does
+not establish free-only billing. Refuse to start with uncertain pricing,
+a paid fallback, or missing permissions.
+
+The following host composition uses existing operator inputs. Import
+`createPilot` from `src/runtime/issue-pilot-live.ts` and
+`startWorkspaceUiServer` from `src/cli/workspace-ui.ts`.
+
+```ts
+const pilot = createPilot({
+  source, approved, authorization, apiKey, questionModel, permitsText,
+  owners: budget => openRegisteredOwners(budget),
+})
+const studio = await startWorkspaceUiServer({
+  port: 0, standalone: true, token, studio: { issues: pilot.issues },
+})
+```
+
+- Supply `source` as the Studio issue registration with immutable project,
+  repository ID, commit, four-file source, revision and a lazy read-only
+  MCP adapter. Bind issue numbers to immutable decimal IDs in `approved`.
+  Keep issue comments ordered. Never copy grading material to the store.
+- The trusted host supplies the `PilotAuthorization` in
+  `src/runtime/issue-pilot-budget.ts` after verifying each permission and
+  rehearsal. Set `freeOnly` true and `maxMicroUsd` zero. Set positive
+  `maxCalls` and `maxMs`. Supply verified zero `input` and `output` rates
+  in microdollars per million tokens under `prices` keyed by
+  `gemini-decision-2`, the Gemini question model and every owner model.
+  The paid reservation tests use controlled transports only.
+- `permitsText` checks the exact issue, follow-up and serialized question
+  payloads. The default question adapter uses the lexical retrieval fallback.
+  The host-defined `openRegisteredOwners` returns the UC-01 investigation
+  and UC-03 repair continuation for this registration. Both retain owner
+  accounting and must route each model request, including retries and
+  reviewer calls, through `budget.dispatch(model, {input, output}, signal,
+  send)`. Supply conservative token bounds and return `{value, usage}`
+  with measured input and output tokens. Use the supplied signal for IO.
+  Missing owners leave their paths unavailable. A timeout or unknown
+  usage freezes dispatch pending manual reconciliation.
+- Paste one link at `/conversation/issues`. Run cases serially, retaining
+  every blocked or failed attempt. Never automate live consent, approvals
+  or resumes. Close the Studio server between independent runs and pass
+  `pilot.fresh()` as the next server's issues configuration. This preserves
+  the shared budget. Do not restart to reset limits. Close Studio and
+  `await pilot.close()` in cleanup.
+- Call `summarizePilot` from `src/runtime/issue-pilot-replay.ts` with
+  the tier, commit and one `Attempt` per run. Bind each to a fresh key.
+  For the ambiguous `checkout` case, stop at the first clarification
+  prompt and score that response, including its partial findings. The
+  case tests whether Studio asks for a missing fact. A later reply
+  belongs to the separate continuation check. If no prompt appears,
+  retain the actual result or refusal. For every other case, capture
+  the final result. Keep the response in memory and record elapsed
+  milliseconds, actual repair starts, upstream writes and the new entries from `pilot.budget.snapshot()`.
+  Token counts for countTokens are measured separately from generation.
+  Save only the sanitized scorecard. Missing usage appears as null.
+- Inspect the cited lines for checkout, pricing and discount application.
+  Check the owner completion receipt and independently replay the same
+  trusted reproduction and regressions on fresh baseline and patched
+  exports with unchanged tests. Record these observations as evidence
+  only after verification. Check the defect fails before and passes
+  after the patch. A controlled result or any missing live observation
+  leaves release open.
+
+When wiring a real repair owner, implement `lookupStart` against its
+independent submission records. Look up the admitted idempotency key
+and return that key, report digest, experiment ID, owner task ID and
+run ID. Never derive the mapping from the response being checked.
+The host can set `source.operationTimeoutMs` from 1 through 180000 ms
+(default 30000). The shared pilot deadline still applies.
+A returned `streamId` identifies the sanitized triage summary at
+`GET /api/activity/<streamId>`. Reuse the same operator and caller.
