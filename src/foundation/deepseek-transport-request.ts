@@ -186,7 +186,9 @@ export function admit(payload: HostModelTransportPayload, pricing: DeepSeekPrici
     system = instructions + guidance(turn.role, true, Boolean(format));
   } else if (turn) system += guidance(turn.role);
   if (request.role === 'coder' && request.configId === FREE_GROQ && target === GROQ_ENDPOINT) {
-    if (plan && !plan.paths.length) system += ' Inspect the reported entry point before proposing a plan. A filename in the report is not an evidence reference.';
+    if (plan && !plan.paths.length)
+      system +=
+        ' Inspect the reported entry point before proposing a plan. A filename in the report is not an evidence reference. Use read_file for filenames given in task.reproduction instead of asking for their paths.';
     system = system.replace(
       'list src or tests.',
       'Prefer read_file for known paths. Use search_code for unknown paths. Do not guess directories. For a named entry point, read the named source file first. Use the exact repository-relative filename without a leading slash, ./ prefix, symbol or line number.',

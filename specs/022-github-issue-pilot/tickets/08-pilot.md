@@ -100,3 +100,35 @@ reproduction context. Checks and grading stay unchanged. A 20B run
 reproduced the defect but proposed an invalid path. Subsequent attempts
 stopped at assessment. The operator extended the free-only window to
 189 cumulative requests through 20:30 Bangkok on 2026-12-21.
+
+### Follow-up through call 207
+
+The last authorized extension raised the cumulative limit to 213 calls
+through 21:30 Bangkok. Across 61 attempts on the same store revision,
+six passed. Total recorded attempt time was 8,993,738 ms. No upstream
+writes or false repair starts were observed. One unnecessary prompt was
+recorded. The six remaining calls cannot cover another full repair.
+
+| Case | Passed | Attempts |
+| --- | ---: | ---: |
+| pricing | 2 | 8 |
+| double-discount | 0 | 40 |
+| checkout | 1 | 5 |
+| checkout-resolved | 1 | 6 |
+| withdrawn | 1 | 1 |
+| unsupported | 1 | 1 |
+
+The ledger includes 60 Decision 2 calls, 20 countTokens measurements,
+20 generation and 26 assessment calls on Gemini 3.5 Flash Lite, and
+42 Groq GPT-OSS 120B and 39 GPT-OSS 20B calls. Fifteen calls have
+unknown usage. Eleven triage requests retain 32,768 input and 4,096
+output tokens each. Four repair requests retain 1,050,624 input and
+65,536 output each. Charges remain $0.
+
+The final 120B attempt reproduced the failure, read orders.py and hit
+HTTP 429 while planning. The next 20B repair reproduced the failure but
+asked for paths already listed in the task. The closed operator session
+cannot accept a clarification. Showing a safe question and directing
+the model to inspect named files are controlled corrections only.
+No owner-confirmed delivery or independent patched replay was obtained.
+Keep ticket 08 open.

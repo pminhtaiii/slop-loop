@@ -4,7 +4,7 @@ import type { IssuePilotConfig, ImportedIssue } from './issue-pilot.ts';
 import type { createIssueReader } from './issue-pilot-import.ts';
 import { assessed, type Assess } from './issue-pilot-admission.ts';
 import { createWorkspaceActivityRegistry } from './workspace-ui-activity.ts';
-import { enablePilotRepairEvidence, admitView } from './workspace-ui-repair-evidence.ts';
+import { enablePilotRepairEvidence, admitView, pilotClarification } from './workspace-ui-repair-evidence.ts';
 import { idOf, only, parseStart, parseDecision, parseContinue, isObj, intOf, txt } from './workspace-ui-repair-request.ts';
 import { matchesStore } from './issue-pilot-checkout.ts';
 type Obj = Record<string, unknown>;
@@ -149,6 +149,10 @@ export function createRepairLane(config: RepairConfig): NonNullable<IssuePilotCo
         direction = { decisionRef: ref, expectedTaskVersion: decision?.['expectedTaskVersion'], expectedControlVersion: decision?.['expectedControlVersion'] };
         if (!parseContinue({ ...direction, kind: 'resume' })) return uncertain;
         return { message: 'Approved. Resume explicitly to continue.', actions: buttons({ resume: 'Resume' }) };
+      }
+      if (view['status'] === 'waiting-info') {
+        const details = pilotClarification(view);
+        return details ? { message: reason, details } : { message: reason };
       }
       const diff = exp['diff'];
       const patch = isObj(diff) ? txt(diff['patch'], 8192) : undefined;
