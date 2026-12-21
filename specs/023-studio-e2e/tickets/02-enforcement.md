@@ -4,7 +4,7 @@
 
 **Blocked by:** 01
 
-**Status:** pending-dependencies
+**Status:** in-progress
 
 See ../spec.md and ../contracts/decisions.md.
 

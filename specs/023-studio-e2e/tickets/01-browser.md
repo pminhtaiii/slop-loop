@@ -4,10 +4,10 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** in-progress
+**Status:** done
 
 See ../spec.md and ../contracts/decisions.md.
 
-- [ ] Run pnpm test:e2e:smoke twice in Chrome. Authenticate, import the seeded issue, check routing and open citations against the source. Assert no unintended repair.
-- [ ] Provide pnpm test:e2e plus core, integration and focused selection. Cover E01–E35 using existing and new browser flows with supporting integration probes. Map each ID to evidence and limits. Run additions incrementally, fail on missing tests and clean up state.
-- [ ] Keep local runs deterministic and independent of live accounts. Verify failure reporting and retained diagnostics without raw secrets.
+- [x] Run pnpm test:e2e:smoke twice in Chrome. Authenticate, import the seeded issue, check routing and open citations against the source. Assert no unintended repair.
+- [x] Provide pnpm test:e2e plus core, integration and focused selection. Cover E01–E35 using existing and new browser flows with supporting integration probes. Map each ID to evidence and limits. Run additions incrementally, fail on missing tests and clean up state.
+- [x] Keep local runs deterministic and independent of live accounts. Verify failure reporting and retained diagnostics without raw secrets.
