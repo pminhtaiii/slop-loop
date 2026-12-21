@@ -1,6 +1,6 @@
 # Coding Agent Studio
 
-The [store launcher](../scripts/pilot/README.md) checks Groq rates. Single-file edits require exact matches.
+The [store launcher](../scripts/pilot/README.md) checks Groq rates. Single-file edits require exact matches. Groq constrains evidence IDs and flags broken links.
 
 At /conversation/questions, [UC-02 chat](../src/runtime/studio-rag-chat.ts) keeps 20 conversations and feedback in memory until reload or operator change. Enter sends, Shift+Enter inserts a newline and Auto requires submission. Links match claim IDs and ranges. The [live preview](../src/runtime/studio-question-excerpts.ts) retains 128 admitted spans per server and shows matching lines to authenticated users. Missing previews retain file and range. Previews never read browser-supplied paths or call providers.
 

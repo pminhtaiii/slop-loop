@@ -169,7 +169,7 @@ export function createUC01RealModelAdapter(options: UC01RealModelOptions): Pick<
                   'anthropic-version': '2023-06-01',
                 },
           body: groq
-            ? groqTriageBody(model, maxTokens, prompt, request.catalog, toolOnly)
+            ? groqTriageBody(model, maxTokens, prompt, request, toolOnly)
             : JSON.stringify(
                 options.gemini
                   ? {
@@ -325,7 +325,7 @@ export function createUC01RealModelAdapter(options: UC01RealModelOptions): Pick<
           };
           let parsed: unknown;
           try {
-            parsed = groq ? unwrapGroqTriage(rawText, toolOnly) : extractJsonObject(rawText);
+            parsed = groq ? unwrapGroqTriage(rawText, toolOnly, report) : extractJsonObject(rawText);
           } catch {
             if (groq && !rawText) {
               const reason = Array.isArray(payload.choices) ? payload.choices[0]?.finish_reason : undefined;
@@ -339,7 +339,7 @@ export function createUC01RealModelAdapter(options: UC01RealModelOptions): Pick<
             Array.isArray(parsed) ||
             ((groq || options.gemini) && (!('kind' in parsed) || !['assessment', 'tool-request'].includes(String(parsed.kind)) || 'usage' in parsed))
           ) {
-            report('invalid-envelope', 'result');
+            if (!groq || parsed !== undefined) report('invalid-envelope', 'result');
             return { kind: 'failure', status: 'error', reasonCode: 'invalid-model-output', eventRef: 'uc01-model', usage };
           }
           if ('kind' in parsed && parsed.kind === 'assessment') {
