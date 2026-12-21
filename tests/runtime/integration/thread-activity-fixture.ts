@@ -23,6 +23,7 @@ export async function activityFixture(options: { stop?: boolean; early?: boolean
     stopped: string[] = [];
   const confirmation = Promise.withResolvers<'stopped' | 'completed' | 'unknown'>();
   const stopExperiment = async (owner: typeof fetch, id: string) => {
+    if (owner !== transport) throw Error('Wrong repair owner');
     stopped.push(id);
     return confirmation.promise;
   };
