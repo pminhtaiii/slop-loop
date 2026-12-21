@@ -1,3 +1,4 @@
+import { threadPage } from '../runtime/thread-page.ts';
 import { issueActivity } from '../runtime/issue-pilot-activity.ts';
 import { issuePage } from '../runtime/issue-pilot-page.ts';
 import { createIssuePilot, type IssuePilotConfig } from '../runtime/issue-pilot.ts';
@@ -211,6 +212,7 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
       }
     }
 
+    if (urlPath === '/conversation/thread' && (method === 'GET' || method === 'HEAD')) return sendWorkspacePage(req, res, threadPage);
     if (issues && urlPath === '/conversation/issues' && (method === 'GET' || method === 'HEAD')) return sendWorkspacePage(req, res, issuePage);
     if (urlPath === '/api/conversations/issues' && issues) {
       void issues(req, res).catch(() => sendWorkspaceJsonError(res, 500, 'UNAVAILABLE', 'Check issue status.'));

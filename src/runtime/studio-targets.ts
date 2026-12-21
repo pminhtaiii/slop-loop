@@ -175,6 +175,7 @@ export function createTargetRegistry(config: StudioTargets, token: string, quest
         if (checked)
           rows.push({
             name: target.name,
+            ...(req.headers['x-studio-thread'] === '1' ? { revision: target.revision } : {}),
             group: target.seed ? 'Demo' : 'Local',
             questions: !!target.questionId,
             repair: !!target.repair,

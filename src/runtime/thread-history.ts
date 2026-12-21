@@ -1,0 +1,73 @@
+// Keep conversation DOM and drafts local to this tab and the current identity.
+export const threadHistory = String.raw`
+let threads = [],
+  current = null;
+const small = matchMedia('(max-width:720px)');
+function sidebar(open) {
+  $('sidebar').hidden = !open;
+  $('menu').setAttribute('aria-expanded', String(open));
+  $('sidebar').inert = !open;
+  document.querySelector('main').inert = open && small.matches;
+  if (open && small.matches) $('close').focus();
+}
+small.onchange = () => sidebar(!small.matches);
+$('menu').onclick = () => sidebar($('sidebar').hidden);
+function dismiss() {
+  sidebar(false);
+  $('menu').focus();
+}
+$('close').onclick = dismiss;
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && small.matches) dismiss();
+});
+function recent() {
+  const term = $('find').value.trim().toLocaleLowerCase();
+  $('history').replaceChildren();
+  for (const t of threads) {
+    if (!t.title.toLocaleLowerCase().includes(term)) continue;
+    const b = el('button', t.title);
+    b.title = t.title;
+    if (t === current) b.setAttribute('aria-current', 'page');
+    b.onclick = () => openThread(t);
+    $('history').append(b);
+  }
+}
+$('find').oninput = recent;
+function openThread(t) {
+  if (current) current.draft = $('prompt').value;
+  current = t;
+  $('notice').textContent = '';
+  $('prompt').value = t?.draft || '';
+  $('thread').replaceChildren(...(t ? [t.view] : []));
+  if (small.matches) sidebar(false);
+  render();
+  $('feed').scrollTop = $('feed').scrollHeight;
+  if (project) $('prompt').focus();
+}
+function clearThreads() {
+  for (const t of threads) t.controller.abort();
+  threads = [];
+  $('find').value = '';
+  openThread(null);
+}
+function createThread(title) {
+  if (threads.length >= 20) {
+    const victim = threads.findLast(t => !t.busy && !t.pending);
+    if (!victim) {
+      $('notice').textContent = tr(
+        'All 20 threads have unfinished work. Resolve one first.',
+        'Cả 20 cuộc trò chuyện đều chưa xong. Hãy hoàn tất một cuộc trước.',
+      );
+      return;
+    }
+    victim.controller.abort();
+    threads.splice(threads.indexOf(victim), 1);
+  }
+  const t = { title, project, view: el('article'), controller: new AbortController() };
+  threads.unshift(t);
+  openThread(t);
+  return t;
+}
+$('new').onclick = () => openThread(null);
+sidebar(!small.matches);
+`;

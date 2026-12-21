@@ -1,0 +1,172 @@
+import { threadHistory } from './thread-history.ts';
+import { threadQuestions } from './thread-questions.ts';
+
+// Trusted markup lives in the page template. All messages and owner data use text nodes.
+export const threadClient = String.raw`
+(() => {
+  'use strict';
+  const $ = id => document.getElementById(id);
+  function el(tag, text, css) {
+    const node = document.createElement(tag);
+    if (text != null) node.textContent = text;
+    if (css) node.className = css;
+    return node;
+  }
+  let token = '',
+    project = null,
+    targets = [],
+    identity = 0;
+  const lang = $('lang');
+  lang.value = new URLSearchParams(location.search).get('lang') === 'vi' || navigator.language.startsWith('vi') ? 'vi' : 'en';
+  const tr = (en, vi) => (lang.value === 'vi' ? vi : en);
+  function labels() {
+    document.documentElement.lang = lang.value;
+    for (const [id, en, vi] of [
+      ['newLabel', 'New thread', 'Cuộc trò chuyện mới'],
+      ['projectLabel', 'Project', 'Dự án'],
+      ['recent', 'Recent threads', 'Gần đây'],
+      ['legacy', 'Open classic Studio', 'Mở Studio cũ'],
+      ['connect', 'Connect', 'Kết nối'],
+      [
+        'disclosure',
+        'External processing · Requests and relevant code may be sent to model providers.',
+        'Xử lý bên ngoài · Yêu cầu và mã liên quan có thể được gửi đến nhà cung cấp mô hình.',
+      ],
+    ])
+      $(id).textContent = tr(en, vi);
+    for (const [id, en, vi] of [
+      ['find', 'Search threads', 'Tìm cuộc trò chuyện'],
+      ['prompt', 'Message Studio', 'Nhắn cho Studio'],
+      ['token', 'Operator token', 'Mã truy cập'],
+      ['send', 'Send', 'Gửi'],
+      ['menu', 'Toggle sidebar', 'Thanh bên'],
+      ['close', 'Close sidebar', 'Đóng thanh bên'],
+    ]) {
+      const label = tr(en, vi);
+      $(id).setAttribute('aria-label', label);
+      $(id).placeholder = label;
+    }
+    render();
+  }
+  function render() {
+    $('title').textContent = current?.title || project?.name || 'Studio';
+    $('scope').textContent = project?.name || tr('No project', 'Chưa có dự án');
+    $('operator').textContent = project ? tr('Disconnect', 'Ngắt kết nối') : tr('Sign in', 'Đăng nhập');
+    $('home').hidden = !!current;
+    $('welcome').textContent = project
+      ? tr('What are we working on?', 'Bạn muốn làm gì?')
+      : tr('Connect to Studio', 'Kết nối với Studio');
+    $('auth').hidden = !!project;
+    $('prompt').disabled = !project || !!current?.busy || !!current?.locked;
+    $('send').disabled = $('prompt').disabled || !$('prompt').value.trim();
+    recent();
+  }
+  function reset() {
+    identity++;
+    token = '';
+    project = null;
+    targets = [];
+    $('project').replaceChildren();
+    $('project').disabled = true;
+    clearThreads();
+  }
+  $('operator').onclick = () => {
+    reset();
+    $('token').focus();
+  };
+  async function request(path, body, signal) {
+    const response = await fetch('/api/' + path, {
+      headers: { 'x-operator-token': token, 'x-studio-thread': '1', 'content-type': 'application/json' },
+      ...(body ? { method: 'POST', body: JSON.stringify(body) } : {}),
+      signal,
+      redirect: 'error',
+      cache: 'no-store',
+    });
+    const payload = await response.json();
+    if (!response.ok || !payload.ok)
+      throw Object.assign(new Error('Request refused'), { status: response.status, code: payload.error?.code });
+    return payload.result;
+  }
+  $('auth').onsubmit = async e => {
+    e.preventDefault();
+    reset();
+    const generation = identity;
+    token = $('token').value.trim();
+    $('token').value = '';
+    try {
+      const list = await request('conversations/targets');
+      if (generation !== identity) return;
+      if (!list.length) throw Error();
+      targets = list;
+      $('project').replaceChildren(...list.map((p, i) => new Option(p.name, String(i))));
+      $('project').disabled = false;
+      project = list[0];
+      openThread(null);
+    } catch (error) {
+      if (generation !== identity) return;
+      reset();
+      $('notice').textContent = [401, 403].includes(error.status)
+        ? tr('Access denied. Check your operator token.', 'Truy cập bị từ chối. Kiểm tra mã truy cập.')
+        : tr('No available project. Check Studio configuration.', 'Không có dự án khả dụng. Kiểm tra cấu hình Studio.');
+    }
+  };
+  $('project').onchange = () => {
+    project = targets[$('project').selectedIndex];
+    clearThreads();
+  };
+  ${threadHistory}
+  ${threadQuestions}
+  function append(t, node) {
+    t.view.append(node);
+    if (t === current) $('feed').scrollTop = $('feed').scrollHeight;
+    return node;
+  }
+  $('compose').onsubmit = async e => {
+    e.preventDefault();
+    const text = $('prompt').value.trim();
+    if (!text || !project || $('prompt').disabled) return;
+    const t = current || createThread(text);
+    if (!t) return;
+    $('prompt').value = '';
+    $('notice').textContent = '';
+    t.busy = true;
+    append(t, el('p', text, 'msg'));
+    render();
+    try {
+      await submit(t, text);
+    } catch {
+      if (!t.controller.signal.aborted) {
+        t.pending = t.locked = true;
+        append(
+          t,
+          el(
+            'p',
+            tr(
+              'Outcome unknown. Check with the operator before retrying.',
+              'Chưa rõ kết quả. Hãy kiểm tra với người vận hành trước khi thử lại.',
+            ),
+          ),
+        );
+      }
+    } finally {
+      t.busy = false;
+      if (t === current) {
+        render();
+        $('prompt').focus();
+      }
+    }
+  };
+  $('prompt').onkeydown = e => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      $('compose').requestSubmit();
+    }
+  };
+  $('prompt').oninput = () => {
+    $('send').disabled = !$('prompt').value.trim();
+  };
+  lang.onchange = labels;
+  labels();
+  $('token').focus();
+})();
+`;
