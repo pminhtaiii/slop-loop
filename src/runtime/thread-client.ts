@@ -135,6 +135,13 @@ export const threadClient = String.raw`
     append(t, el('p', text, 'msg'));
     render();
     try {
+      if ((t.assessment || t.question?.clarification || t.revision) && /(?:https?:\/\/|github\.com\/)/i.test(text)) {
+        append(t, el('p', tr(
+          'Answer the pending question here, or open a new thread for this link.',
+          'Trả lời câu hỏi đang chờ tại đây hoặc mở cuộc trò chuyện mới cho liên kết này.',
+        )));
+        return;
+      }
       if (!(await issueSubmission(t,text))) await submit(t, text);
     } catch {
       if (!t.controller.signal.aborted) {

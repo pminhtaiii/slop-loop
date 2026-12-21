@@ -145,6 +145,30 @@ export function createIntake(
       return sendJson(res, 409, { ok: false, error: { code: 'INTAKE_BUSY', message: 'Check the current task before starting another.' } });
     if (pendingRepairs.has(scope) && (mode === 'repair' || explicitRepair(text))) return refuseRetry(res);
     if (mode === 'auto' && pendingQuestion(activity, scope, text, key)) return sendJson(res, 409, { ok: false, error: { code: 'ADMISSION_UNKNOWN', message: 'Check the current question.' } });
+    let reference;
+    if (isObj(ref)) {
+      const q = trackerFor(activity).get(idOf(ref['sessionId']) ?? '');
+      const subject = q?.subject;
+      if (
+        !q ||
+        !subject ||
+        q.active ||
+        q.unknown ||
+        q.expired ||
+        q.clarId ||
+        !q.turnId ||
+        q.ownerScope !== scope ||
+        q.ver !== ref['version'] ||
+        q.turnId !== ref['turnId'] ||
+        q.activityId !== ref['activityId'] ||
+        q.activityId !== subject.activityId ||
+        subject.selection !== selection ||
+        subject.claimed ||
+        !singleSubject(subject.text)
+      )
+        return refuse(409);
+      reference = { q, subject };
+    }
     if (!draft) {
       if (version !== 1) return refuse(409);
       if (cancelled.has(identity)) return refuse(409);
@@ -160,27 +184,10 @@ export function createIntake(
     // A full draft replaces its text on Send. A missing fact extends the original.
     const editing = !!d.spans;
     let input = version === 1 || editing ? text : d.text + '\n' + text;
-    if (isObj(ref)) {
-      const q = trackerFor(activity).get(idOf(ref['sessionId']) ?? '');
-      const subject = q?.subject;
-      if (
-        !q ||
-        !subject ||
-        q.ownerScope !== scope ||
-        q.ver !== ref['version'] ||
-        q.turnId !== ref['turnId'] ||
-        q.activityId !== ref['activityId'] ||
-        q.activityId !== subject.activityId ||
-        subject.selection !== selection ||
-        subject.claimed ||
-        !singleSubject(subject.text)
-      ) {
-        stop(d, 'manual');
-        return refuse(409);
-      }
-      subject.claimed = identity;
-      d.reference = q;
-      input = text + '\n' + subject.text;
+    if (reference) {
+      reference.subject.claimed = identity;
+      d.reference = reference.q;
+      input = text + '\n' + reference.subject.text;
     }
     d.hashes.push(hash);
     d.state = 'extracting';
@@ -261,7 +268,7 @@ export function createIntake(
     });
     if (!body) return manual();
     const owner = await selected.prepareRepair().catch(() => undefined);
-    if (!owner || (q && (q.active || q.expired || q.unknown || q.activityId !== q.subject?.activityId)) || !repairEligible() || pendingRepairs.has(scope)) {
+    if (!owner || (q && (q.active || q.expired || q.unknown || q.subject?.claimed !== identity || q.activityId !== q.subject.activityId)) || !repairEligible() || pendingRepairs.has(scope)) {
       await selected.discard();
       return manual();
     }
