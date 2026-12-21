@@ -49,7 +49,7 @@ summary{cursor:pointer;font-weight:600}
 <label>Operator token<input id="token" type="password" autocomplete="off" required></label>
 <button id="import">Open issue</button>
 </form>
-<div id="state"><output id="status" aria-live="polite">Waiting for a link</output><button type="button" id="refresh" hidden>Refresh issue</button></div>
+<div id="state"><output id="status" aria-live="polite">Waiting for a link</output><button type="button" id="cancel" hidden>Cancel</button><button type="button" id="refresh" hidden>Refresh issue</button></div>
 <section id="report" hidden>
 <small id="source"></small><h2 id="title"></h2><article id="body"></article>
 <div id="comments"></div>
@@ -82,13 +82,19 @@ function renderJourney(result,send){
   if(!result||typeof result.message!=='string')return;
   child(journey,'h2',result.message);
   if(typeof result.details==='string')child(journey,'pre',result.details);
+  if(Array.isArray(result.sources))for(const source of result.sources){
+    const d=child(journey,'details','');
+    child(d,'summary',source.label);
+    child(d,'pre',source.excerpt);
+  }
   if(Array.isArray(result.actions))for(const item of result.actions){
     if(item&&typeof item.label==='string'&&item.action&&typeof item.action==='object'&&!Array.isArray(item.action))
       child(journey,'button',item.label).onclick=()=>send(item.action);
   }
   journey.hidden=false;
 }
-let busy=false;
+let busy=false, submission;
+const cancel=el('cancel');
 function lock(value){
   busy=value;
   for(const input of [token,link,refresh,el('import')])input.disabled=value;
@@ -112,19 +118,30 @@ async function openIssue(){
     if(!data)return;
     show(data.report);
     state.textContent='Ready · Checkout verified';
+    const digest=data.report.digest;
+    if(!submission||submission.digest!==digest)submission={digest,key:crypto.randomUUID()};
+    const key=submission.key;
     const send=async action=>{
       if(busy)return;
       lock(true);journey.replaceChildren();journey.hidden=true;state.textContent='Checking the latest evidence…';
       try{
+        if(action.kind==='start'){
+          cancel.hidden=false;
+          cancel.disabled=false;
+          cancel.onclick=async()=>{
+            cancel.disabled=true;
+            try{await request({url,digest,action:{kind:'cancel',key}})}catch{interrupted()}
+          };
+        }
         const next=await request({url,digest:data.report.digest,action});
         if(!next){report.hidden=true;return}
         state.textContent='Ready · Checkout verified';renderJourney(next.result,send);
-      }catch{interrupted()}finally{lock(false)}
+      }catch{interrupted()}finally{cancel.hidden=true;lock(false)}
     };
-    if(data.automatic){lock(false);await send({kind:'start',key:crypto.randomUUID()})}
+    if(data.automatic){lock(false);await send({kind:'start',key})}
   }catch{interrupted()}finally{refresh.hidden=false;lock(false)}
 }
 form.onsubmit=event=>{event.preventDefault();openIssue()};
 refresh.onclick=()=>form.requestSubmit();
-link.oninput=token.oninput=clear;
+link.oninput=token.oninput=()=>{submission=undefined;clear()};
 </script></html>`;

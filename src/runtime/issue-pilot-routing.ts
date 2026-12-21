@@ -1,0 +1,94 @@
+/** One authenticated single-operator pilot per server. No execution authority is inferred from classification. */
+import { randomUUID } from 'node:crypto';
+import { createDecisionEvaluation } from './studio-decision.ts';
+import { permitted } from './studio-extraction.ts';
+import type { IntakeProvider } from './studio-intake-provider.ts';
+import { recommend } from './issue-intent.ts';
+import { createIssueReader } from './issue-pilot-import.ts';
+import type { ImportedIssue, IssuePilotConfig } from './issue-pilot.ts';
+import { idOf, isObj, only } from './workspace-ui-repair-request.ts';
+import { createQuestions, type OpenQuestions } from './issue-pilot-answer.ts';
+
+type Continue = NonNullable<IssuePilotConfig['continueIssue']>;
+interface Journey {
+  readonly source: IssuePilotConfig;
+  readonly provider: IntakeProvider;
+  readonly questions: OpenQuestions;
+  readonly repair?: Continue;
+}
+interface Run {
+  readonly id: string;
+  readonly digest: string;
+  readonly controller: AbortController;
+  result: Promise<unknown>;
+  repair: boolean;
+}
+/** Keep 128 receipts through the host lifetime. Retries share work. An uncertain owner call is never automatically reissued. */
+export function createIssueJourney({ source, provider, questions, repair }: Journey): Continue {
+  const read = createIssueReader(source),
+    evaluate = createDecisionEvaluation(provider),
+    answer = createQuestions(source, questions);
+  const runs = new Map<string, Run>(),
+    active = new Set<string>();
+  async function route(report: ImportedIssue, key: string, run: Run, signal: AbortSignal) {
+    const text = report.body.trim() || report.title;
+    const input = JSON.stringify({ title: report.title, text, comments: report.comments });
+    const question = [report.title, text, ...report.comments].join('\n');
+    if (!permitted(question) || Buffer.byteLength(input) > 4096) return { message: 'Disclosure denied. Use manual intake.' };
+    const scores = await evaluate(input, signal);
+    if (typeof scores === 'string') return { message: 'Decision unavailable: ' + scores + '. Use manual intake.' };
+    const choice = recommend(text, report.comments, scores);
+    if (choice === 'unsupported') return { message: 'Unsupported request.' };
+    const fresh = await read(report.url, signal);
+    if (fresh.status !== 'ready' || fresh.report.digest !== report.digest) return { message: 'Issue changed. Refresh the issue.' };
+    signal.throwIfAborted();
+    if (choice === 'question') {
+      if (provider.permitsText?.(question) !== true) return { message: 'Question disclosure denied.' };
+      return answer(report, question, run.id, signal);
+    }
+    if (choice === 'repair-candidate' && repair) {
+      run.repair = true;
+      return repair(report, { kind: 'start', key }, signal);
+    }
+    return { message: 'Needs bounded assessment.' };
+  }
+  return async (report, action, parent) => {
+    const key = idOf(action['key']),
+      kind = action['kind'];
+    const conflict = { message: 'Conflicting or stale request. Use manual intake.' };
+    if (!key) return conflict;
+    const old = runs.get(key);
+    if (old && old.digest !== report.digest) return conflict;
+    if (kind === 'repair' && old?.repair && repair) return repair(report, action, parent);
+    if (!only(action, ['kind', 'key'])) return conflict;
+    if (kind === 'cancel' && !old && runs.size < 128) {
+      const id = randomUUID();
+      const result = Promise.resolve({ message: 'Cancelled.', activityId: id });
+      runs.set(key, { id, digest: report.digest, controller: new AbortController(), result, repair: false });
+      return result;
+    }
+    if (kind === 'cancel' && old && !old.repair) {
+      old.controller.abort();
+      return old.result;
+    }
+    if (kind !== 'start') return conflict;
+    if (old) return old.result;
+    if (active.has(report.digest)) return conflict;
+    if (runs.size >= 128) return { message: 'Pilot at capacity. Use manual intake.' };
+    const id = randomUUID(),
+      controller = new AbortController();
+    const run: Run = { id, digest: report.digest, controller, result: Promise.resolve(), repair: false };
+    runs.set(key, run);
+    active.add(report.digest);
+    const signal = AbortSignal.any([controller.signal, parent]);
+    const cancelled = { message: 'Cancelled.', activityId: id };
+    const interrupted = new Promise<typeof cancelled>(resolve => signal.addEventListener('abort', () => resolve(cancelled), { once: true }));
+    run.result = Promise.race([route(report, key, run, signal).then(result => ({ ...(isObj(result) ? result : { message: 'No result.' }), activityId: id })), interrupted])
+      .then(outcome => {
+        if (!signal.aborted && !run.repair && (!('uncertain' in outcome) || !outcome.uncertain)) active.delete(report.digest);
+        return outcome;
+      })
+      .catch(() => ({ message: 'Receipt unavailable. Inspect owner state before retrying.', activityId: id }));
+    return run.result;
+  };
+}
