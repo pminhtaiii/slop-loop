@@ -4,6 +4,7 @@ import { readBody, sendJson, only, isObj } from './workspace-ui-repair-request.t
 
 export type { ImportedIssue };
 export interface IssuePilotConfig extends IssueSource {
+  /** Defaults to 30 seconds. Slow Docker operations may request up to 20 minutes within the shared live pilot deadline. */
   readonly operationTimeoutMs?: number;
   readonly continueIssue?: (report: ImportedIssue, action: Readonly<Record<string, unknown>>, signal: AbortSignal, registerCancel?: (cancel: () => boolean) => void) => Promise<unknown>;
 }
@@ -17,7 +18,7 @@ export function createIssuePilot(config: IssuePilotConfig, observe?: (req: Incom
   // This authenticated server handles one operator. Only a pending start can register a cancellation.
   const pending = new Map<string, () => boolean>();
   const { continueIssue, operationTimeoutMs = 30000 } = config;
-  if (!Number.isSafeInteger(operationTimeoutMs) || operationTimeoutMs < 1 || operationTimeoutMs > 180000) throw Error('INVALID_OPERATION_TIMEOUT');
+  if (!Number.isSafeInteger(operationTimeoutMs) || operationTimeoutMs < 1 || operationTimeoutMs > 1_200_000) throw Error('INVALID_OPERATION_TIMEOUT');
   if (continueIssue !== undefined && typeof continueIssue !== 'function') throw Error('INVALID_ISSUE_HANDLER');
   return async (req, res) => {
     if (req.method !== 'POST') return sendJson(res, 405, { status: 'blocked' });

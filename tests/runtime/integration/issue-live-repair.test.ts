@@ -2,8 +2,9 @@ import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { createPilotBudget } from '../../../src/runtime/issue-pilot-budget.ts';
-import { meteredGroq } from '../../../src/runtime/issue-pilot-live-experiment.ts';
-import { GROQ_ENDPOINT } from '../../../src/foundation/groq.ts';
+import { meteredGroq, verifiedPilotDiff } from '../../../src/runtime/issue-pilot-live-experiment.ts';
+import { GROQ_ENDPOINT, groqRequestBody, groqCoderFormat } from '../../../src/foundation/groq.ts';
+import { computeCanonicalSha256 } from '../../../src/contracts/foundation/uc03.ts';
 import { createLiveRepair } from '../../../src/runtime/issue-pilot-live-repair.ts';
 import { issueFixture } from './issue-pilot-fixture.ts';
 import {
@@ -20,6 +21,32 @@ import { createEvaluationService } from '../../../src/runtime/evaluation-service
 const model = 'openai/gpt-oss-120b';
 const body = JSON.stringify({ model, stream: false, max_completion_tokens: 200, messages: [] });
 const signal = new AbortController().signal;
+test('only an exact, bounded and safe reviewed diff can be projected', () => {
+  const patch = '--- a/orders.py\n+++ b/orders.py\n-duplicate\n+once\n';
+  assert.equal(verifiedPilotDiff(patch, computeCanonicalSha256(patch)), patch);
+  assert.equal(verifiedPilotDiff(patch, computeCanonicalSha256('old')), undefined);
+  for (const unsafe of ['x'.repeat(8193), '+token=private', '+Bearer private']) assert.equal(verifiedPilotDiff(unsafe, computeCanonicalSha256(unsafe)), undefined);
+});
+test('native Groq coder and reviewer envelopes emit only HTTP status, including failure', async () => {
+  const budget = allowance();
+  const stages: unknown[] = [];
+  const coder = groqRequestBody(model, 200, 'coder', 'prompt', groqCoderFormat('propose-plan'));
+  const reviewer = groqRequestBody(model, 200, 'reviewer', 'prompt');
+  const send = meteredGroq(
+    budget,
+    () => signal,
+    text => text === coder || text === reviewer,
+    async (_, request) => (request?.body === coder ? Response.json({ usage: { prompt_tokens: 8, completion_tokens: 9 } }) : new Response('private', { status: 503 })),
+    (stage, detail) => stages.push([stage, detail]),
+  );
+  await send(GROQ_ENDPOINT, { ...init, body: coder });
+  await assert.rejects(send(GROQ_ENDPOINT, { ...init, body: reviewer }));
+  assert.deepEqual(stages, [
+    ['groq-http', 200],
+    ['groq-http', 503],
+  ]);
+  assert.equal(budget.snapshot().unknown, true);
+});
 test('the live issue adapter never initializes benchmark grading for a custom repository template', () => {
   const source = readFileSync('src/runtime/issue-pilot-live-experiment.ts', 'utf8');
   assert.doesNotMatch(source, /\.routesFor\s*\(/u);

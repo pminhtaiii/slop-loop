@@ -1,6 +1,7 @@
 /** One repair attempt per issue snapshot in a single operator's pilot server. */
 import { randomUUID } from 'node:crypto';
 import type { IssuePilotConfig, ImportedIssue } from './issue-pilot.ts';
+import type { createIssueReader } from './issue-pilot-import.ts';
 import { assessed, type Assess } from './issue-pilot-admission.ts';
 import { createWorkspaceActivityRegistry } from './workspace-ui-activity.ts';
 import { enablePilotRepairEvidence, admitView } from './workspace-ui-repair-evidence.ts';
@@ -19,6 +20,9 @@ export interface RepairConfig extends Target {
   source: string;
   provenance: 'real' | 'mock';
   timeoutMs?: number;
+  /** Trusted server registration only. Authorizes one isolated start, never a decision or resume. */
+  readonly preauthorized?: { readonly issueId: string; readonly reportDigest: string; readonly read: ReturnType<typeof createIssueReader> };
+  readonly onStage?: (stage: string, detail?: string | number) => void;
   assess: Assess;
   admit: (report: ImportedIssue, taskId: string, signal: AbortSignal) => Promise<(Target & { taskId: string; request: Obj }) | undefined>;
   /** Owner stages a fresh isolated checkout only on admitted start. Decisions and resumes must compare the bound action and versions atomically. */
@@ -26,6 +30,7 @@ export interface RepairConfig extends Target {
   /** Look up the authoritative start receipt by the idempotency key, independently of the returned experiment. */
   lookupStart: (key: string, signal: AbortSignal) => Promise<{ reportDigest: string; taskId: string; runId: string; experimentId: string; idempotencyKey: string } | undefined>;
   receipt: Parameters<typeof enablePilotRepairEvidence>[1];
+  readonly deliveredDiff?: (id: string) => string | undefined;
 }
 interface Action {
   kind: 'repair';
@@ -47,6 +52,14 @@ function matches(config: Target, report: Omit<Target, 'checkSetId'>) {
 }
 /** Build a repair continuation after a trusted Decision 2 repair recommendation. Never infer consent from issue text. */
 export function createRepairLane(config: RepairConfig): NonNullable<IssuePilotConfig['continueIssue']> {
+  const grant = config.preauthorized && { ...config.preauthorized };
+  if (grant && (!/^[1-9]\d{0,19}$/u.test(grant.issueId) || !/^[a-f0-9]{64}$/u.test(grant.reportDigest) || typeof grant.read !== 'function')) throw Error('Invalid repair authorization');
+  function timeout() {
+    const ms = config.timeoutMs ?? 25000;
+    if (!Number.isSafeInteger(ms) || ms < 1 || ms > 1200000) throw Error('Invalid repair timeout');
+    return ms;
+  }
+  timeout();
   const activity = createWorkspaceActivityRegistry();
   enablePilotRepairEvidence(activity, config.receipt);
   const tasks = new Map<string, { key: string; handle: (action: Readonly<Obj>, signal: AbortSignal) => Promise<Result> }>();
@@ -63,7 +76,16 @@ export function createRepairLane(config: RepairConfig): NonNullable<IssuePilotCo
     async function step(choice: string, signal: AbortSignal): Promise<Result> {
       if (!matchesStore(config.source, config.revision)) return refused;
       if (choice === 'start') {
+        config.onStage?.('assessment');
         if (!(await assessed(config.assess, report, taskId, config.provenance, signal))) return refused;
+        if (grant) {
+          if (grant.issueId !== report.issueId || grant.reportDigest !== report.digest) return refused;
+          config.onStage?.('recheck');
+          const fresh = await grant.read(report.url, signal);
+          signal.throwIfAborted();
+          if (fresh.status !== 'ready' || fresh.report.issueId !== grant.issueId || fresh.report.digest !== grant.reportDigest) return { message: 'Issue changed or unavailable. Refresh the issue.' };
+          return step('consent', signal);
+        }
         return {
           outcome: 'repair-offer',
           message: 'Opt in to local repair',
@@ -74,6 +96,7 @@ export function createRepairLane(config: RepairConfig): NonNullable<IssuePilotCo
       if (choice === 'cancel') return { message: 'Repair cancelled.' };
       let command: Command;
       if (choice === 'consent') {
+        config.onStage?.('admission');
         const granted = await config.admit(report, taskId, signal);
         if (!granted || granted.taskId !== taskId || !matches(config, granted) || granted.checkSetId !== config.checkSetId) return refused;
         const request = parseStart({ ...granted.request, idempotencyKey: taskId });
@@ -104,6 +127,7 @@ export function createRepairLane(config: RepairConfig): NonNullable<IssuePilotCo
         source = exp['submission'];
       if (!id || !task || !run || !next || next < version || !isObj(source) || source['repositoryId'] !== config.repositoryId || source['checkSetId'] !== config.checkSetId) return uncertain;
       if (!bound) {
+        config.onStage?.('lookup-start');
         const mapped = await config.lookupStart(taskId, signal);
         if (signal.aborted || !mapped || mapped.idempotencyKey !== taskId || mapped.reportDigest !== report.digest || mapped.taskId !== task || mapped.runId !== run || mapped.experimentId !== id)
           return uncertain;
@@ -112,6 +136,7 @@ export function createRepairLane(config: RepairConfig): NonNullable<IssuePilotCo
       if (bound.id !== id || bound.task !== task || bound.run !== run) return uncertain;
       version = next;
       const view = { ...exp };
+      config.onStage?.('evidence');
       if (!admitView(activity, view)) return uncertain;
       const reason = txt(view['pilotEvidence']);
       if (!reason || reason.startsWith('Receipt missing or stale')) return { message: reason ?? uncertain.message };
@@ -129,7 +154,11 @@ export function createRepairLane(config: RepairConfig): NonNullable<IssuePilotCo
       const patch = isObj(diff) ? txt(diff['patch'], 8192) : undefined;
       if (view['status'] === 'completed' && reason === 'Delivery confirmed') {
         delivered = structuredClone(exp);
-        return { outcome: 'delivered', message: 'Completed', details: ['Targeted and required regression checks passed. Review accepted.', patch].filter(Boolean).join('\n') };
+        return {
+          outcome: 'delivered',
+          message: 'Completed',
+          details: ['Targeted and required regression checks passed. Review accepted.', config.deliveredDiff?.(id) ?? patch].filter(Boolean).join('\n'),
+        };
       }
       if (view['status'] !== 'waiting-approval' || !approval) return { message: reason };
       const text = txt(approval['text'], 8192);
@@ -151,7 +180,7 @@ export function createRepairLane(config: RepairConfig): NonNullable<IssuePilotCo
       const selected = current.actions?.find(x => x.action.token === action['token'] && x.action.choice === action['choice']);
       if (!start && (!selected || action['kind'] !== 'repair' || !only(action, ['kind', 'key', 'choice', 'token']))) return stale;
       current = uncertain;
-      const signal = AbortSignal.any([parent, AbortSignal.timeout(config.timeoutMs ?? 25000)]);
+      const signal = AbortSignal.any([parent, AbortSignal.timeout(timeout())]);
       const choice = start ? 'start' : String(action['choice']);
       const run = async () => {
         if (signal.aborted) return uncertain;
@@ -159,6 +188,7 @@ export function createRepairLane(config: RepairConfig): NonNullable<IssuePilotCo
         try {
           return await Promise.race([stop, step(choice, signal)]);
         } catch {
+          config.onStage?.('unknown');
           return uncertain;
         }
       };

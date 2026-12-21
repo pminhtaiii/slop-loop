@@ -63,6 +63,7 @@ for each trusted target. Never take a host path or command from an issue.
 ```ts
 import { createLiveInvestigation } from '../../src/runtime/issue-pilot-live-investigation.ts'
 import { createLiveRepair } from '../../src/runtime/issue-pilot-live-repair.ts'
+import { createIssueReader } from '../../src/runtime/issue-pilot-import.ts'
 
 const pilot = createPilot({
   source, approved, authorization, apiKey, questionModel, permitsText,
@@ -73,6 +74,12 @@ const pilot = createPilot({
     const repair = createLiveRepair({
       ...repairRegistration, source: source.source, repositoryId: source.repositoryId,
       revision: source.revision, commit: source.commit, budget, assess,
+      ...(authorizedStart ? {
+        preauthorized: {
+          issueId: authorizedStart.issueId,
+          read: (url, signal) => createIssueReader(pilot.issues)(url, signal),
+        },
+      } : {}),
     })
     return { investigation, repair }
   },
@@ -113,8 +120,13 @@ const studio = await startWorkspaceUiServer({
   Missing owners leave their paths unavailable. A timeout or unknown
   usage freezes dispatch pending manual reconciliation.
 - Paste one link at `/conversation/issues`. Run cases serially, retaining
-  every blocked or failed attempt. Never automate live consent, approvals
-  or resumes. Close the Studio server between independent runs and pass
+  every blocked or failed attempt. Omit `preauthorized` for manual opt-in.
+  Only set `authorizedStart` after the operator authorizes this issue ID
+  and the exact imported report digest in `repairRegistration`. Read access
+  alone grants no repair permission. The host checks the report again after
+  assessment. Keep approval and resume actions separate. If start status is
+  unknown, reconcile with owner state before any further submission.
+  Close the Studio server between independent runs and pass
   `pilot.fresh()` as the next server's issues configuration. This preserves
   the shared budget. Do not restart to reset limits. Close Studio and
   `await pilot.close()` in cleanup.
@@ -141,7 +153,8 @@ When wiring a real repair owner, implement `lookupStart` against its
 independent submission records. Look up the admitted idempotency key
 and return that key, report digest, experiment ID, owner task ID and
 run ID. Never derive the mapping from the response being checked.
-The host can set `source.operationTimeoutMs` from 1 through 180000 ms
-(default 30000). The shared pilot deadline still applies.
+The host can set `source.operationTimeoutMs` from 1 through 1200000 ms
+(default 30000). For slow Docker starts, also set the repair registration's
+`timeoutMs` within that bound. The shared pilot deadline still applies.
 A returned `streamId` identifies the sanitized triage summary at
 `GET /api/activity/<streamId>`. Reuse the same operator and caller.

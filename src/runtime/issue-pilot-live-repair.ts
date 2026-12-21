@@ -8,6 +8,8 @@ import type { ExperimentView } from './evaluation-service-types.ts';
 type LiveRepairOptions = ExperimentOptions &
   Pick<RepairConfig, 'assess' | 'source' | 'commit'> & {
     readonly reportDigest: string;
+    readonly preauthorized?: Omit<NonNullable<RepairConfig['preauthorized']>, 'reportDigest'>;
+    readonly timeoutMs?: number;
     readonly bugInput: Readonly<{ goal: string; observedBehavior: string; expectedBehavior: string; reproduction: string; acceptanceCriteria: readonly string[] }>;
   };
 type Owner = ReturnType<typeof openLiveExperiment>;
@@ -46,9 +48,12 @@ export function createLiveRepair(input: LiveRepairOptions): ReturnType<typeof cr
     ...target,
     source,
     provenance: 'real',
-    timeoutMs: 180000,
+    timeoutMs: options.timeoutMs ?? 180000,
+    ...(options.preauthorized ? { preauthorized: { ...options.preauthorized, reportDigest } } : {}),
+    ...(options.onStage ? { onStage: options.onStage } : {}),
     assess: options.assess,
     receipt: id => owner?.receipt(id),
+    deliveredDiff: id => owner?.deliveredDiff(id),
     async admit(report, taskId, signal) {
       signal.throwIfAborted();
       if (report.digest !== reportDigest || owner) return;
@@ -74,18 +79,25 @@ export function createLiveRepair(input: LiveRepairOptions): ReturnType<typeof cr
         let view: ExperimentView;
         if (command.kind === 'start') {
           if (request['idempotencyKey'] !== taskId || admitted.has(taskId)) throw Error('Invalid start');
-          const reply = await service.startExperiment(request, key => admitted.set(taskId, key));
+          options.onStage?.('start');
+          const reply = await service.startExperiment(request, key => {
+            admitted.set(taskId, key);
+            options.onStage?.('admitted');
+          });
+          if (!reply.ok) options.onStage?.('start-refused', reply.status);
           if (!reply.ok || reply.value.receipt.experimentId !== admitted.get(taskId) || reply.value.receipt.idempotencyKey !== taskId) throw Error('Start not confirmed');
           view = reply.value.experiment;
         } else {
           if (!id || admitted.get(taskId) !== id) throw Error('Unknown experiment');
           if (command.kind === 'decision') {
+            options.onStage?.('decision');
             const result = await approval.decide({ ...request, experimentId: id });
             const snapshot = service.getExperiment(id);
             if (!result.ok || !isObj(result.value) || !snapshot.ok) throw Error('Decision unavailable');
             const versions = await control.versions?.(id);
             return { experiment: { ...snapshot.value }, decision: { ...result.value, expectedTaskVersion: versions?.taskVersion, expectedControlVersion: versions?.controlVersion } };
           }
+          options.onStage?.('resume');
           const direction = await service.issueDirection({ ...request, id });
           if (!direction.ok || !('receiptRef' in direction.value.receipt)) throw Error('Resume refused');
           signal.throwIfAborted();
@@ -93,6 +105,7 @@ export function createLiveRepair(input: LiveRepairOptions): ReturnType<typeof cr
           if (!resumed.ok) throw Error('Continuation unavailable');
           view = resumed.value.experiment;
         }
+        options.onStage?.('experiment', view.status);
         return { experiment: { ...view }, ...(view.status === 'waiting-approval' ? { approval: await presentation(active, view) } : {}) };
       });
     },

@@ -6,6 +6,7 @@ import { permitted } from './studio-extraction.ts';
 import type { IntakeProvider } from './studio-intake-provider.ts';
 import { recommend } from './issue-intent.ts';
 import { createIssueReader } from './issue-pilot-import.ts';
+import { storeHelpers } from './issue-pilot-checkout.ts';
 import type { ImportedIssue, IssuePilotConfig } from './issue-pilot.ts';
 import { idOf, isObj, only } from './workspace-ui-repair-request.ts';
 import { createQuestions, type OpenQuestions } from './issue-pilot-answer.ts';
@@ -26,11 +27,28 @@ interface Run extends Pending {
   repair: boolean;
   reason?: string;
 }
+/** Exact UC-02 input for the operator's disclosure check, including partial questions. */
+export function pilotQuestion(text: string, source: string, revision: string): string | undefined {
+  const helpers = storeHelpers(source, revision);
+  if (!helpers) return;
+  const question =
+    text +
+    '\nNavigation hints only: ' +
+    helpers.join(', ') +
+    '\nTrace the value through each nested helper in execution order. Search and read missing definitions. Cite each transformation at its definition and call site. Identify unresolved steps.';
+  return permitted(question) ? question : undefined;
+}
+
 /** Keep 128 receipts through the host lifetime. Retries share work. An uncertain owner call is never automatically reissued. */
 export function createIssueJourney({ source, provider, questions, repair, investigation }: Journey): Continue {
   const read = createIssueReader(source),
     evaluate = createDecisionEvaluation(provider),
-    answer = createQuestions(source, questions);
+    ask = createQuestions(source, questions);
+  const answer: typeof ask = async (report, text, id, signal) => {
+    const question = pilotQuestion(text, source.source, report.revision);
+    if (!question || provider.permitsText?.(question) !== true) return { message: 'Question disclosure denied.' };
+    return ask(report, question, id, signal);
+  };
   const runs = new Map<string, Run>(),
     active = new Set<string>();
   async function route(report: ImportedIssue, key: string, run: Run, signal: AbortSignal) {

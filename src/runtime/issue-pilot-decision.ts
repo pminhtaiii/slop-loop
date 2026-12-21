@@ -37,9 +37,11 @@ function encode(body: string) {
   const raw: unknown = JSON.parse(body);
   if (!isObj(raw) || raw['model'] !== decision || typeof raw['input'] !== 'string' || !Array.isArray(raw['questions'])) throw Error('pilot request');
   const [intent, scope, complete]: unknown[] = raw['questions'];
-  function prompt(q: unknown, id: string) {
+  const issue: unknown = JSON.parse(raw['input']);
+  const hasComments = isObj(issue) && Array.isArray(issue['comments']) && issue['comments'].length > 0;
+  function prompt(q: unknown, id: string, guidance: string) {
     if (!isObj(q) || q['id'] !== id || typeof q['question'] !== 'string') throw Error('pilot request');
-    return q['question'];
+    return hasComments ? q['question'] + ' ' + guidance : q['question'];
   }
   return JSON.stringify({
     model: decision,
@@ -47,11 +49,18 @@ function encode(body: string) {
     questions: {
       choice: {
         type: 'choice',
-        instructions: prompt(intent, 'choice'),
+        instructions: prompt(
+          intent,
+          'choice',
+          'Consistent comments can clarify an ambiguous report into a request for explanation. Repair requires explicit intent in the original report. Conflicting requests remain mixed.',
+        ),
         criteria: { question: 'Explanation or diagnosis', repair: 'Explicit request to fix a defect', other: 'Unclear, mixed, withdrawn or unsupported' },
       },
-      inScope: { type: 'noul', instructions: prompt(scope, 'inScope') },
-      complete: { type: 'noul', instructions: prompt(complete, 'complete') },
+      inScope: { type: 'noul', instructions: prompt(scope, 'inScope', 'Consider evidence from comments about the selected repository.') },
+      complete: {
+        type: 'noul',
+        instructions: prompt(complete, 'complete', 'For explanation, consistent comments may supply the topic and information need. Reproduction steps are unnecessary for a question.'),
+      },
     },
   });
 }
