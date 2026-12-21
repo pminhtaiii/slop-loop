@@ -89,7 +89,7 @@ try {
       options.timeoutMs = 5000;
       options.extract = async input => spans(input);
       await send('Fix subtraction. Actual eight.');
-      await visible('What should happen instead?');
+      await visible('What did you expect?');
       options.extract = async input => ({ ...spans(input), observedBehavior: { start: input.indexOf('nine'), end: input.indexOf('nine') + 4, text: 'nine' } });
       await send('Actual nine. Expected two.');
       await visible(/Send a fresh description/);
@@ -101,7 +101,7 @@ try {
     options.mode = 'waiting';
     options.failed = width === 390;
     await send('Fix subtraction. Actual eight.');
-    await visible('What should happen instead?');
+    await visible('What did you expect?');
     assert.equal(starts.length, count);
     assert.ok(await prompt.evaluate(el => el === document.activeElement));
     let lost = false,
@@ -116,7 +116,8 @@ try {
     });
     await send('Expected two.');
     await visible(/Observed: Actual eight/);
-    await visible(/Target: Calculator/);
+    await visible(/Repair target: Calculator/);
+    await page.getByText('Repair progress', { exact: true }).click();
     await visible(/Baseline evidence unavailable/);
     await visible(/Proposed plan: Correct subtraction/);
     assert.ok(await submit.isDisabled());
@@ -124,11 +125,11 @@ try {
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     const approve = button('Approve Action');
     const inspect = async () => {
-      await page.getByText(/Inspect exact action/).click();
-      await visible('Page 2 of 2');
+      await page.getByText(options.phase === 1 ? 'Review plan' : /Inspect exact action/).click();
+      await visible('Page 2 / 2');
     };
     if (width === 1280) {
-      assert.ok(await approve.isDisabled());
+      assert.ok(await page.getByRole('button', { name: 'Approve Action', exact: true, includeHidden: true }).isDisabled());
       await prompt.fill('yes');
       await page.locator('#conv-composer-form').evaluate(form => form.requestSubmit());
       assert.equal(starts.length, count + 1);
@@ -138,6 +139,10 @@ try {
       await visible(/Approval changed/);
       assert.deepEqual(actions, []);
       options.changed = false;
+      if (!(await button('Reload owner state').isVisible())) {
+        await page.getByText('Review plan').click();
+        await page.locator('.approval-meta summary').click();
+      }
       await button('Reload owner state').click();
     }
     for (const phase of [1, 2]) {
@@ -163,21 +168,21 @@ try {
         await visible(/return a-b/);
       }
     }
-    const final = options.failed ? 'failed' : 'completed';
-    await visible('Final Outcome: ' + final);
+    const final = options.failed ? 'Failed' : 'Completed';
+    await visible('Result: ' + final);
     await visible(options.failed ? 'Checks: Verification failed' : 'Checks: Verification passed');
     assert.ok(lost && disconnected);
     assert.doesNotMatch(await page.locator('#conv-thread').innerText(), /\bPending\b/);
     const result = page.locator('.repair-result');
     const confirmed = await result.textContent();
-    assert.match(confirmed, /Applied Patch/);
+    assert.match(confirmed, /Applied patch/);
     assert.match(confirmed, /return a-b/);
     const link = page.getByRole('link', { name: /Reopen experiment/ });
     await link.click();
     if (!(await page.locator('#conv-token-input').isVisible())) await page.locator('#conv-operator summary').click();
     await page.fill('#conv-token-input', token);
     await page.click('#conv-btn-token');
-    await visible('Final Outcome: ' + final);
+    await visible('Result: ' + final);
     assert.equal(starts.length, count + 1);
     assert.equal(await result.textContent(), confirmed);
     assert.deepEqual(actions.slice(-6), ['approve', 'resume', 'continue', 'approve', 'resume', 'continue']);
@@ -190,7 +195,7 @@ try {
       { kind: 'task_completed', outcome: 'failure', summary: 'Delivery withheld' },
     ];
     await send(text);
-    await visible('Final Outcome: failed');
+    await visible('Result: Failed');
     const report = await page.locator('#conv-thread').innerText();
     assert.ok(report.includes('Failing check: ' + (width === 390 ? 'Verification failed. Details unavailable.' : 'Subtraction failed')), report);
     assert.match(report, /Proposed plan: Details unavailable/);
@@ -201,12 +206,16 @@ try {
       options.missing = true;
       await send(text);
       await visible(/Inspection missing or mismatched/);
-      assert.ok(await approve.isDisabled());
+      assert.ok(await page.getByRole('button', { name: 'Approve Action', exact: true, includeHidden: true }).isDisabled());
       options.missing = false;
+      if (!(await button('Reload owner state').isVisible())) {
+        await page.getByText('Review plan').click();
+        await page.locator('.approval-meta summary').click();
+      }
       await button('Reload owner state').click();
       await inspect();
       await button('Reject').click();
-      await visible(/Rejected .* held/);
+      await visible(/Rejected. The task is waiting for direction./);
       assert.equal(actions.at(-1), 'reject');
       assert.equal(await button('Resume task').count(), 0);
       await open();

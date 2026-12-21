@@ -240,7 +240,7 @@ try {
         await page.fill('#conv-prompt-input', 'On checkout');
         await page.click('#conv-submit-btn');
         await page.getByText('Assessment recommendation').waitFor();
-        await page.getByText('Impact assessment').last().waitFor();
+        await page.getByText('Severity and impact').last().waitFor();
         assert.equal(reports, 2);
         await page.click('[data-conv-wf=questions]');
         assert.equal(await page.inputValue('#conv-prompt-input'), '');
@@ -313,7 +313,8 @@ try {
         );
         await page.fill('#conv-prompt-input', 'Recover this turn');
         await page.click('#conv-submit-btn');
-        await page.getByText(/Outcome unknown/).waitFor();
+        await page.getByText('Actions paused').waitFor();
+        await page.getByText('Submitting is paused until the session state is refreshed. Requests are not retried automatically.').waitFor();
         await page.getByText('Refresh session state').click();
         await page.getByText('Accounting pending', { exact: true }).first().waitFor();
         assert.ok(await page.locator('#conv-submit-btn').isDisabled());
@@ -325,7 +326,7 @@ try {
         interrupted = true;
         await page.fill('#conv-prompt-input', 'Interrupted request');
         await page.click('#conv-submit-btn');
-        await page.getByText('Question interrupted before an answer was saved.').waitFor();
+        await page.getByText('The question was interrupted before an answer was saved.').waitFor();
         await open('/conversation/repair?experimentId=exp');
         await page.getByText(/Inspect exact action/).press('Enter');
         await page.getByText('second page').waitFor();
@@ -333,12 +334,14 @@ try {
         assert.ok(await approve.isDisabled());
         mismatch = false;
         await page.getByRole('button', { name: 'Reload owner state' }).click();
+        await page.getByText('Review plan').click();
         await page.locator('button:enabled').filter({ hasText: 'Approve Action' }).waitFor();
         changed = true;
         await page.getByRole('button', { name: 'Approve Action' }).click();
         await page.getByText(/Approval changed/).waitFor();
         assert.equal(decisions, 0);
         await page.getByRole('button', { name: 'Reload owner state' }).click();
+        await page.getByText('Review plan').click();
         await page.getByRole('button', { name: 'Reject', exact: true }).click();
         await page.getByText('Revise task').waitFor();
         assert.equal(decisions, 1);
@@ -346,23 +349,26 @@ try {
         await open('/conversation/repair');
         if (width === 1280) {
           await page.click('#conv-submit-btn');
-          await page.getByText('Describe bug goal.').waitFor();
+          await page.getByText('What would you like to fix?').waitFor();
           await page.fill('#conv-prompt-input', 'Fix calculation');
           await page.click('#conv-submit-btn');
-          await page.getByText('Provide observed behavior.').waitFor();
+          await page.getByLabel('What happened?', { exact: true }).waitFor();
+          await page.click('#conv-submit-btn');
+          await page.getByRole('alert').getByText('What happened?', { exact: true }).waitFor();
           await page.fill('#conv-repair-observed', 'Incorrect');
           await page.click('#conv-submit-btn');
-          await page.getByText('Provide expected behavior.').waitFor();
+          await page.getByRole('alert').getByText('What did you expect?', { exact: true }).waitFor();
           assert.equal(starts, 0);
         }
         await page.fill('#conv-prompt-input', 'Fix calculation');
+        if (!(await page.isVisible('#conv-repair-observed'))) await page.getByRole('button', { name: 'Continue', exact: true }).click();
         await page.fill('#conv-repair-observed', 'Incorrect');
         await page.fill('#conv-repair-expected', 'Correct');
         await switchDuringAdmission('**/api/conversations/repairs', 'repair', 'questions');
-        await page
-          .getByText(/Request accepted/)
-          .first()
-          .waitFor();
+        await page.getByText('Repair target: repo (checks)', { exact: true }).waitFor();
+        await page.getByText('I will coordinate this repair and report confirmed updates here.').waitFor();
+        await page.getByText('Request admitted', { exact: true }).first().waitFor({ state: 'attached' });
+        assert.equal(starts, 1);
         await page.click('[data-conv-wf=questions]');
         await page.click('[data-conv-wf=repair]');
         repairGate.resolve();
@@ -378,6 +384,8 @@ try {
           await page.getByText('Repair experiment', { exact: true }).waitFor();
           await page.getByLabel('Clarification answer 1').fill('Round up');
           assert.equal(starts, 1);
+          await page.fill('#conv-prompt-input', 'Refused replacement');
+          if (!(await page.isVisible('#conv-repair-observed'))) await page.getByRole('button', { name: 'Continue', exact: true }).click();
           await page.fill('#conv-repair-observed', 'Incorrect');
           await page.fill('#conv-repair-expected', 'Correct');
         }
@@ -387,18 +395,19 @@ try {
           .getByText(/EXPERIMENT_ACTIVE/)
           .first()
           .waitFor();
-        await page.getByText('Reload owner state').waitFor();
+        await page.getByRole('button', { name: 'Reload owner state', exact: true }).waitFor();
         assert.equal(await page.getByLabel('Clarification answer 1').inputValue(), 'Round up');
         assert.equal(starts, 2);
-        await page.getByText('Submit Answer').click();
+        await page.getByRole('button', { name: 'Submit answer', exact: true }).click();
         await page.getByLabel('Clarification answer 2').fill('Calendar');
-        await page.getByText('Submit Answer').click();
+        await page.getByRole('button', { name: 'Submit answer', exact: true }).click();
+        await page.getByText('Review plan').click();
         await approve.click();
-        await page.getByText(/Approved. Resume separately/).waitFor();
+        await page.getByText(/Approved. Select Resume task to continue/).waitFor();
         assert.equal(continued, 0);
         await open('/conversation/repair?experimentId=exp');
-        await page.getByText('Resume task').click();
-        await page.getByText('Final Outcome: completed').waitFor();
+        await page.getByRole('button', { name: 'Resume task', exact: true }).click();
+        await page.getByText('Result: Completed').waitFor();
         await page.getByText('Checks: Verification passed').waitFor();
         await page.getByText('Review: Review completed').waitFor();
         assert.equal(continued, 1);
@@ -410,13 +419,13 @@ try {
           await page.click('[data-conv-wf=approval]');
           await page.fill('#experiment', 'exp');
           await page.getByRole('button', { name: 'Open approval' }).click();
-          await page.getByText('Final Outcome: completed').waitFor();
+          await page.getByText('Result: Completed').waitFor();
           assert.equal(await page.isVisible('#conv-prompt-input'), false);
           await page.click('#rag-new');
           assert.equal(await page.inputValue('#experiment'), '');
           const oldApproval = await page.locator('.rag-recent').elementHandle();
           await page.locator('.rag-recent').press('Enter');
-          await page.getByText('Final Outcome: completed').waitFor();
+          await page.getByText('Result: Completed').waitFor();
           await page.click('[data-conv-wf=repair]');
           assert.equal(await page.inputValue('#conv-prompt-input'), 'Private draft');
           await page.fill('#conv-token-input', 'different-operator');
@@ -437,6 +446,7 @@ try {
         mode = 'waiting';
         await open('/conversation/repair');
         await page.fill('#conv-prompt-input', 'Fix calculation');
+        if (!(await page.isVisible('#conv-repair-observed'))) await page.getByRole('button', { name: 'Continue', exact: true }).click();
         await page.fill('#conv-repair-observed', 'Incorrect');
         await page.fill('#conv-repair-expected', 'Correct');
         await page.click('#conv-submit-btn');
@@ -446,42 +456,50 @@ try {
         ]) {
           await page.getByText(label, { exact: true }).waitFor();
           await page.getByLabel('Clarification answer', { exact: true }).fill(value);
-          await page.getByText('Submit Answer').click();
+          await page.getByRole('button', { name: 'Submit answer', exact: true }).click();
         }
-        await page.getByText('Submit Answer').waitFor({ state: 'detached' });
+        await page.getByText('Submit answer').waitFor({ state: 'detached' });
         assert.equal(intakeAnswers.length, 2);
-        assert.equal(await page.getByText('Resume task').count(), 0);
+        assert.equal(await page.getByRole('button', { name: 'Resume task', exact: true }).count(), 0);
         assert.equal(await page.isDisabled('#conv-submit-btn'), true);
         if (width === 390) await page.route('**/api/activity/*', route => route.fulfill({ status: 410 }), { times: 1 });
         await page.getByText('End intake and edit').click();
         if (width === 390) {
           await page.getByText('Stream Interrupted', { exact: true }).waitFor();
           assert.equal(await page.getByText('End intake and edit').isDisabled(), true);
-          await page.getByText('Reload owner state').click();
+          await page.getByRole('button', { name: 'Reload owner state', exact: true }).click();
         }
-        await page.getByText('Final Outcome: incomplete').waitFor();
+        await page.getByText('Result: Incomplete').waitFor();
         assert.equal(await page.inputValue('#conv-prompt-input'), 'Fix calculation');
         assert.equal(continued, 1);
         assert.equal(intake, true);
         await page.click('#conv-submit-btn');
-        await page.getByText('Repair Pipeline (waiting-approval)').waitFor();
+        await page.getByText('Repair progress: Waiting for approval').waitFor();
         assert.equal(intake, false);
         status = 'waiting-info';
         mode = 'runnable';
         await open('/conversation/repair?experimentId=exp');
-        await page.getByText('Submit Answer').waitFor();
+        await page.getByText('Submit answer').waitFor();
         await page.getByText(/No pending approval/).waitFor();
-        assert.equal(await page.getByText('Resume task').count(), 0);
+        assert.equal(await page.getByRole('button', { name: 'Resume task', exact: true }).count(), 0);
         assert.equal(continued, 1);
         await open('/conversation/questions');
         await page.fill('#conv-prompt-input', 'x'.repeat(33000));
+        const invalid = page.waitForResponse('**/api/conversations/questions');
         await switchDuringAdmission('**/api/conversations/questions', 'questions', 'repair');
-        await page.getByText('INVALID_INPUT').waitFor();
+        assert.equal((await invalid).status(), 400);
+        await page
+          .getByRole('alert')
+          .getByText(/INVALID_INPUT/)
+          .waitFor();
         assert.equal((await page.inputValue('#conv-prompt-input')).length, 33000);
         await page.route('**/api/conversations/questions', route => route.abort());
         await page.fill('#conv-prompt-input', 'Dropped request');
         await page.click('#conv-submit-btn');
-        await page.getByText(/Outcome unknown/).waitFor();
+        await page
+          .getByText(/Submission outcome unknown/)
+          .first()
+          .waitFor();
         await page.click('[data-conv-wf=repair]');
         await page.click('[data-conv-wf=questions]');
         assert.ok(await page.locator('#conv-submit-btn').isDisabled());
