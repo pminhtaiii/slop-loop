@@ -8,7 +8,7 @@ import { createIssueReader } from '../../src/runtime/issue-pilot-import.ts';
 import { createPilot } from '../../src/runtime/issue-pilot-live.ts';
 import { createLiveInvestigation } from '../../src/runtime/issue-pilot-live-investigation.ts';
 import { createLiveRepair } from '../../src/runtime/issue-pilot-live-repair.ts';
-import { supportsGroqTriage } from '../../src/uc01/triage-groq.ts';
+import { supportsGroqTriage } from '../../src/triage/triage-groq.ts';
 
 function outside(root, path) {
   const child = relative(root, path);

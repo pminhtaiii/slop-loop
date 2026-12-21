@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { supportsGroqTriage } from '../uc01/triage-groq.ts';
+import { supportsGroqTriage } from '../triage/triage-groq.ts';
 import { productionDependencies } from '../uc01/compose.ts';
 import { sha256Text, type Intake } from '../uc01/contracts.ts';
 import { createUC01ProductionAssessor } from '../uc01/real-production.ts';

@@ -1,5 +1,5 @@
 /** Groq strict structured output for the UC-01 proposal union. The owner still validates all claims. */
-import type { ModelRequest } from './assessment-ports.ts';
+import type { ModelRequest } from '../uc01/assessment-ports.ts';
 import { groqRequestBody, groqUsage } from '../foundation/groq.ts';
 
 export function supportsGroqTriage(model: string): boolean {

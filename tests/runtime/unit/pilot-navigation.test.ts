@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { repairInput } from '../../../src/runtime/issue-pilot-admission.ts';
-import { buildTriagePrompt } from '../../../src/uc01/triage-prompt.ts';
+import { buildTriagePrompt } from '../../../src/triage/triage-prompt.ts';
 import { navigationOrder } from '../../../src/runtime/issue-pilot-live-investigation.ts';
 
 test('an operation definition ranks before a helper or call site, with no paths from issue text', () => {

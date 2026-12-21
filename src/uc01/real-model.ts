@@ -1,8 +1,8 @@
 import { validateModelResponse, type TrustedContext } from './contracts.ts';
 import { projectRecommendation } from './recommend.ts';
 import { GROQ_ENDPOINT, groqAnswer } from '../foundation/groq.ts';
-import { groqTriageBody, supportsGroqTriage, unwrapGroqTriage, validGroqUsage } from './triage-groq.ts';
-import { buildTriagePrompt } from './triage-prompt.ts';
+import { groqTriageBody, supportsGroqTriage, unwrapGroqTriage, validGroqUsage } from '../triage/triage-groq.ts';
+import { buildTriagePrompt } from '../triage/triage-prompt.ts';
 import type { AssessmentPorts } from './assessment-ports.ts';
 import type { Usage } from './contracts.ts';
 import { deriveModelEvidence } from '../triage/model-evidence.ts';

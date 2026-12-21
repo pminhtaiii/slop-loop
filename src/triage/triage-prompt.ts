@@ -1,5 +1,5 @@
-import type { ModelRequest } from './assessment-ports.ts';
-import type { UC01RealModelOptions } from './real-model.ts';
+import type { ModelRequest } from '../uc01/assessment-ports.ts';
+import type { UC01RealModelOptions } from '../uc01/real-model.ts';
 
 export function buildTriagePrompt(request: ModelRequest, responseLanguage: UC01RealModelOptions['responseLanguage'], pilot = false, groq = false, files?: readonly string[]): string {
   const evidence = request.evidence.map(({ evidence: { id, kind, questionId, repository }, boundedExcerpt }) => ({
