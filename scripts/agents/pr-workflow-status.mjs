@@ -21,6 +21,11 @@ export function assess({ head, pr, checks, convention, publicationMode }) {
   // Skipped local suites need remote regression evidence, in addition to the branch-policy checks.
   const policy = publicationMode === 'push-only' ? { ...active, required: [...active.required, 'build', 'contributor-tooling-tests', 'runtime-tests'] } : active;
   const latest = selectLatest({ policy, head, checks }).map(({ check }) => check);
+  // Surface hosted E2E failures for repair. Completion separately requires both tiers for relevant changes.
+  const studio = { required: ['e2e-policy', 'e2e-core', 'e2e-integration'] };
+  for (const { check } of selectLatest({ policy: studio, head, checks })) {
+    if (check && (check.name === 'e2e-policy' || check.conclusion !== 'skipped')) latest.push(check);
+  }
   result.failedChecks = latest
     .filter(check => check?.status === 'completed' && check.conclusion !== 'success')
     .map(check => ({ name: check.name, conclusion: check.conclusion, url: check.details_url }));

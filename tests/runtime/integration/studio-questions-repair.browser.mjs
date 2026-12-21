@@ -462,8 +462,22 @@ try {
         assert.equal(intakeAnswers.length, 2);
         assert.equal(await page.getByRole('button', { name: 'Resume task', exact: true }).count(), 0);
         assert.equal(await page.isDisabled('#conv-submit-btn'), true);
-        if (width === 390) await page.route('**/api/activity/*', route => route.fulfill({ status: 410 }), { times: 1 });
-        await page.getByText('End intake and edit').click();
+        if (width === 390) {
+          // The last clarification can still be streaming. Interrupt only the end-intake activity.
+          await page.route(
+            '**/api/conversations/repairs/exp/continue',
+            async route => {
+              const response = await route.fetch();
+              assert.equal(route.request().postDataJSON().kind, 'end');
+              const { activityId } = (await response.json()).result;
+              assert.ok(activityId);
+              await page.route('**/api/activity/' + encodeURIComponent(activityId) + '*', stream => stream.fulfill({ status: 410 }), { times: 1 });
+              await route.fulfill({ response });
+            },
+            { times: 1 },
+          );
+        }
+        await page.getByRole('button', { name: 'End intake and edit', exact: true }).click();
         if (width === 390) {
           await page.getByText('Stream Interrupted', { exact: true }).waitFor();
           assert.equal(await page.getByText('End intake and edit').isDisabled(), true);
