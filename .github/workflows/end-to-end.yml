@@ -1,0 +1,98 @@
+name: End-to-end run
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  e2e-policy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      relevant: ${{ steps.scope.outputs.relevant }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Check protected changes against the base
+        id: scope
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            echo 'relevant=true' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          policy=scripts/ci/e2e-policy.mjs
+          if git cat-file -e "$BASE:$policy" 2>/dev/null; then
+            git show "$BASE:$policy" > "$RUNNER_TEMP/base-policy.mjs"
+            node "$RUNNER_TEMP/base-policy.mjs" ci
+          else
+            # First adoption has no base policy. Do not expose review credentials to candidate code.
+            echo 'relevant=true' >> "$GITHUB_OUTPUT"
+          fi
+
+  e2e-core:
+    needs: e2e-policy
+    if: needs.e2e-policy.outputs.relevant == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          run_install: false
+      - run: pnpm install --frozen-lockfile
+      - run: node --test scripts/e2e/run.test.mjs
+      - run: pnpm test:e2e:core
+      - name: Report core results
+        if: always()
+        run: |
+          if test -f .agent-work/e2e/core.json; then
+            echo '### Studio core' >> "$GITHUB_STEP_SUMMARY"
+            jq -r '.results[] | "- \(.ids | join(", ")) · \(.status) · \(.elapsedMs) ms"' .agent-work/e2e/core.json >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  e2e-integration:
+    needs: e2e-policy
+    if: needs.e2e-policy.outputs.relevant == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          run_install: false
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test:e2e:integration
+      - name: Report integration results
+        if: always()
+        run: |
+          if test -f .agent-work/e2e/integration.json; then
+            echo '### Studio integration' >> "$GITHUB_STEP_SUMMARY"
+            jq -r '.results[] | "- \(.ids | join(", ")) · \(.status) · \(.elapsedMs) ms"' .agent-work/e2e/integration.json >> "$GITHUB_STEP_SUMMARY"
+          fi
