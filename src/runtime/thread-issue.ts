@@ -113,6 +113,11 @@ async function issueAction(t, action) {
   if (plan && result.message.includes('Defect reproduced.')) card.append(el('p', tr('Defect reproduced.', 'Đã tái hiện lỗi.')));
   else card.append(el('p', result.message));
   if (result?.details) card.append(el('p', result.details, 'talk'));
+  if (plan && result.inspection) {
+    const evidence = el('details');
+    evidence.append(el('summary', tr('View evidence', 'Xem bằng chứng')), el('pre', result.inspection));
+    card.append(evidence);
+  }
   for (const source of result?.sources || []) {
     const d = el('details');
     d.append(el('summary', source.label), el('small', issue.commit), el('pre', source.excerpt));

@@ -1,5 +1,7 @@
 /** One repair attempt per issue snapshot in a single operator's pilot server. */
 import type { IssueObservation, IssueProgress } from './issue-pilot-thread.ts';
+import { issueProgress, type Binding } from './issue-pilot-progress.ts';
+import { issuePlan } from './issue-pilot-approval.ts';
 import { issueEvidence } from './issue-pilot-delivery.ts';
 import type { createIssueReader } from './issue-pilot-import.ts';
 import { randomUUID } from 'node:crypto';
@@ -46,6 +48,7 @@ interface Result {
   outcome?: 'repair-offer' | 'delivered';
   message: string;
   details?: string;
+  inspection?: string;
   evidence?: Obj;
   action?: string;
   uncertain?: boolean;
@@ -69,11 +72,23 @@ export function createRepairLane(config: RepairConfig): NonNullable<IssuePilotCo
     const seen = new Set<string>();
     let current: Result = refused;
     let delivered: Obj | undefined;
-    let bound: { id: string; task: string; run: string } | undefined,
+    let bound: Binding | undefined,
       version = 0;
     let presentation: Obj | undefined, direction: Obj | undefined;
     function buttons(choices: Record<string, string>) {
       return Object.entries(choices).map(([choice, label]) => ({ label, action: { kind: 'repair' as const, key, choice, token: randomUUID() } }));
+    }
+    async function currentGrant(signal: AbortSignal) {
+      if (!registration || registration.issueId !== report.issueId || registration.reportDigest !== report.digest || registration !== config.preauthorized) return false;
+      const fresh = await registration.read(report.url, signal);
+      return (
+        !signal.aborted &&
+        fresh.status === 'ready' &&
+        fresh.report.digest === report.digest &&
+        fresh.report.issueId === report.issueId &&
+        matches(config, fresh.report) &&
+        registration === config.preauthorized
+      );
     }
     async function step(choice: string, signal: AbortSignal, observer?: IssueObservation): Promise<Result> {
       if (!matchesStore(config.source, config.revision)) return refused;
@@ -83,10 +98,7 @@ export function createRepairLane(config: RepairConfig): NonNullable<IssuePilotCo
         const grant = config.preauthorized;
         if (grant !== registration) return refused;
         if (grant) {
-          if (grant.issueId !== report.issueId || grant.reportDigest !== report.digest) return refused;
-          const currentReport = await grant.read(report.url, signal);
-          if (signal.aborted || currentReport.status !== 'ready' || currentReport.report.digest !== report.digest || !matches(config, currentReport.report) || config.preauthorized !== grant)
-            return refused;
+          if (!(await currentGrant(signal))) return refused;
           return step('consent', signal, observer);
         }
         return {
@@ -104,6 +116,7 @@ export function createRepairLane(config: RepairConfig): NonNullable<IssuePilotCo
         if (!granted || granted.taskId !== taskId || !matches(config, granted) || granted.checkSetId !== config.checkSetId) return refused;
         const request = parseStart({ ...granted.request, idempotencyKey: taskId });
         if (!request || request.source['kind'] !== 'bug' || request.source['repositoryId'] !== config.repositoryId || request.source['checkSetId'] !== config.checkSetId) return refused;
+        if (registration && !(await currentGrant(signal))) return refused;
         command = { kind: 'start', report, taskId, request };
       } else {
         if (!bound) return refused;
@@ -122,23 +135,10 @@ export function createRepairLane(config: RepairConfig): NonNullable<IssuePilotCo
       }
       signal.throwIfAborted();
       if (!matchesStore(config.source, config.revision) || config.preauthorized !== registration) return refused;
-      let active = true;
-      let admitted = bound;
-      const observe = (event: IssueProgress) => {
-        if (!active || signal.aborted || !idOf(event.id) || !idOf(event.taskId) || !idOf(event.runId)) return;
-        admitted ??= { id: event.id, task: event.taskId, run: event.runId };
-        if (event.id !== admitted.id || event.taskId !== admitted.task || event.runId !== admitted.run || (isObj(event.update) && event.update['runId'] !== event.runId)) return;
-        observer?.progress(event);
-      };
+      const progress = issueProgress(config, taskId, report.digest, signal, event => observer?.progress(event), bound);
       if (command.kind === 'decision') observer?.stage('decision');
       if (command.kind === 'resume') observer?.stage('continuation');
-      const {
-        experiment: exp,
-        approval,
-        decision,
-      } = await config.execute(command, signal, observer ? observe : undefined).finally(() => {
-        active = false;
-      });
+      const { experiment: exp, approval, decision } = await config.execute(command, signal, observer ? progress.observe : undefined).finally(progress.close);
       signal.throwIfAborted();
       const id = idOf(exp['id']),
         task = idOf(exp['taskId']),
@@ -146,14 +146,8 @@ export function createRepairLane(config: RepairConfig): NonNullable<IssuePilotCo
         next = intOf(exp['version'], 1),
         source = exp['submission'];
       if (!id || !task || !run || !next || next < version || !isObj(source) || source['repositoryId'] !== config.repositoryId || source['checkSetId'] !== config.checkSetId) return uncertain;
-      if (!bound) {
-        const mapped = await config.lookupStart(taskId, signal);
-        if (signal.aborted || !mapped || mapped.idempotencyKey !== taskId || mapped.reportDigest !== report.digest || mapped.taskId !== task || mapped.runId !== run || mapped.experimentId !== id)
-          return uncertain;
-        bound = { id, task, run };
-      }
-      if (bound.id !== id || bound.task !== task || bound.run !== run) return uncertain;
-      if (admitted && (admitted.id !== id || admitted.run !== run || admitted.task !== task)) return uncertain;
+      if (!(await progress.confirm({ id, task, run }))) return uncertain;
+      bound = { id, task, run };
       version = next;
       const view = { ...exp };
       if (!admitView(activity, view)) return uncertain;
@@ -196,11 +190,12 @@ export function createRepairLane(config: RepairConfig): NonNullable<IssuePilotCo
         const digest = String(presentation['presentationDigest']);
         if (seen.has(digest) || seen.size >= 4) return uncertain;
         seen.add(digest);
-        const action = txt(approval['action'], 1024);
+        const plan = issuePlan(exp, approval);
+        if (config.confirmResume && !plan) return uncertain;
         return {
           message: reason,
-          details: [text, patch].filter(Boolean).join('\n'),
-          ...(action ? { action } : {}),
+          details: [plan?.details ?? text, patch].filter(Boolean).join('\n'),
+          ...(plan ? { action: plan.action, inspection: plan.inspection } : {}),
           actions: buttons(config.confirmResume ? { approve: 'Approve', reject: 'Reject' } : { reject: 'Reject' }),
         };
       }

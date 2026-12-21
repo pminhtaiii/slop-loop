@@ -39,6 +39,21 @@ function ownerFixture(mode: string, effects: string[]) {
         diff: { patch: status === 'completed' ? '-discount twice\n+discount once' : '', changedFiles: ['orders.py'] },
       });
       if (kind === 'start') {
+        if (mode === 'foreign-first')
+          observe?.({
+            id: 'foreign-experiment',
+            taskId: 'foreign-task',
+            runId: 'foreign-run',
+            update: {
+              runId: 'foreign-run',
+              eventId: 'foreign-run:assign:1:investigator',
+              role: 'runtime',
+              turn: 0,
+              transition: 'assignment_start',
+              confirmedOutcome: true,
+              text: assignmentObjective('investigator', false),
+            },
+          });
         assign('investigator', 1);
         if (mode === 'live') {
           await release.promise;
@@ -77,9 +92,30 @@ function ownerFixture(mode: string, effects: string[]) {
       const action = version ? 'Remove duplicate handler' : 'Apply SAVE10 once';
       add('plan_proposed', action);
       const experiment = snapshot();
+      if (mode === 'incomplete') return { experiment, approval: { text: 'Proceed', presentationDigest: computeCanonicalSha256(experiment), expectedVersion: version } };
+      const presentationDigest = computeCanonicalSha256(experiment);
+      const decisionId = 'plan-' + version;
       return {
         experiment,
         approval: {
+          owner: {
+            taskId: identity.taskId,
+            control: { mode: 'waiting', version, pendingDecisionId: decisionId },
+            presentation: {
+              decisionId,
+              requestVersion: version,
+              presentationDigest,
+              page: { pageCount: 1, truncated: false },
+              elements: {
+                action,
+                necessity: '810 instead of 900. Duplicate discount.',
+                targets: ['orders.py'],
+                consequences: 'Changes checkout totals.',
+                verificationStatus: mode === 'missing-checks' ? '' : 'Run pytest.',
+              },
+            },
+            inspection: { presentationDigest: mode === 'wrong-digest' ? '0'.repeat(64) : presentationDigest, pages: ['Two 500-cent items with SAVE10 should cost 900 cents.'] },
+          },
           action,
           text: '810 instead of 900. Duplicate discount. ' + action + ' in orders.py and run pytest.',
           presentationDigest: computeCanonicalSha256(experiment),

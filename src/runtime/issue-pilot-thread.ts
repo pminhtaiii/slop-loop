@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { isDeepStrictEqual } from 'node:util';
 import type { WorkspaceActivityRegistry } from './workspace-ui-activity.ts';
 import { progressProjector, projectRepair, commentarySeenSet } from './workspace-ui-repair-projection.ts';
 import { idOf, isObj, sendJson } from './workspace-ui-repair-request.ts';
@@ -55,12 +56,21 @@ export function issueThreads(
       }
       if (reading || actions.size >= 256) return fail();
       const prior = actions.get(latest.get(binding) ?? '');
-      if (prior && (!prior.result || prior.body === fingerprint)) return fail();
+      const action = isObj(body['action']) ? body['action'] : {};
+      if (prior || action['kind'] === 'repair' || action['kind'] === 'clarify') {
+        const result = prior?.result;
+        if (!result || prior.body === fingerprint) return fail();
+        if (action['kind'] === 'clarify') {
+          if (!result['question'] || action['activityId'] !== result['activityId']) return fail();
+        } else {
+          const choices = result['actions'];
+          if (!Array.isArray(choices) || !choices.some(option => isObj(option) && isDeepStrictEqual(option['action'], action))) return fail();
+        }
+      }
       const slot = registry.allocate({ workflow: 'repair', ownerScope, bindingKey: binding });
       if (!slot.ok) return sendJson(res, slot.status, { status: 'blocked' });
       const id = slot.activityId;
       streams.add(id);
-      const action = isObj(body['action']) ? body['action'] : {};
       const origin = 'issue:' + String(action['key']);
       const operations = new Set<string>();
       const progress = progressProjector(registry, origin, operations, true);

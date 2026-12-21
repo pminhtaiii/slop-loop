@@ -52,6 +52,7 @@ async function open(mode: string) {
     },
     admit: async (report, taskId) => {
       effects.push('admit');
+      if (mode === 'during-admission') f.comments.push('The report changed during admission.');
       return {
         ...report,
         taskId,
