@@ -98,12 +98,14 @@ async function setup() {
       }
       state.version++;
       if (options.wrongTask) state.taskId = 'other';
-      const price = () =>
-        execFileSync('python', ['-I', '-B', '-c', 'import sys;sys.path.insert(0,".");from orders import Store;print(Store().checkout([500,500],"SAVE10"))'], {
+      const runPython = (program: string) =>
+        execFileSync(process.platform === 'win32' ? 'python' : 'python3', ['-I', '-B', '-S', '-c', 'import sys;sys.path.insert(0,".");' + program], {
           cwd: copy,
           timeout: 5000,
           encoding: 'utf8',
+          env: { PATH: process.env['PATH'], SYSTEMROOT: process.env['SYSTEMROOT'] },
         }).trim();
+      const price = () => runPython('from orders import Store;print(Store().checkout([500,500],"SAVE10"))');
       const approval = (text: string) => ({ text, presentationDigest: 'sha256:' + computeCanonicalSha256(state).replace(/^sha256:/u, ''), expectedVersion: state.version });
       if (command.kind === 'start') {
         started = { reportDigest: command.report.digest, idempotencyKey: command.taskId };
@@ -123,14 +125,10 @@ async function setup() {
         writeFileSync(path, readFileSync(path, 'utf8').replace('apply_discount(price(items, code), code)', 'price(items, code)'));
         state.diff.patch = '- total = apply_discount(price(items, code), code)\n+ total = price(items, code)';
         add('patch_applied', 'Changed orders.py');
-        return { experiment: state, approval: approval('Run SAVE10 and pytest regression checks') };
+        return { experiment: state, approval: approval('Run SAVE10 and pytest-compatible regression functions with Python’s standard library') };
       }
       if (price() !== '900') throw Error('discount failed');
-      execFileSync('python', ['-I', '-B', '-m', 'pytest', '-q', '-p', 'no:cacheprovider', '--noconftest', '-o', 'pythonpath=.', 'test_store.py'], {
-        cwd: copy,
-        timeout: 15000,
-        env: { SYSTEMROOT: process.env['SYSTEMROOT'], PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1' },
-      });
+      runPython('import test_store;test_store.test_regular_orders();test_store.test_quote()');
       add('verification_completed', 'All verification checks passed');
       add('review_completed', 'Reviewer accepted patch');
       add('task_completed', 'Task completed with current evidence');
