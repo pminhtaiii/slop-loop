@@ -1,3 +1,4 @@
+import { threadIssue } from './thread-issue.ts';
 import { threadHistory } from './thread-history.ts';
 import { threadQuestions } from './thread-questions.ts';
 
@@ -116,6 +117,7 @@ export const threadClient = String.raw`
   };
   ${threadHistory}
   ${threadQuestions}
+  ${threadIssue}
   function append(t, node) {
     t.view.append(node);
     if (t === current) $('feed').scrollTop = $('feed').scrollHeight;
@@ -133,7 +135,7 @@ export const threadClient = String.raw`
     append(t, el('p', text, 'msg'));
     render();
     try {
-      await submit(t, text);
+      if (!(await issueSubmission(t,text))) await submit(t, text);
     } catch {
       if (!t.controller.signal.aborted) {
         t.pending = t.locked = true;

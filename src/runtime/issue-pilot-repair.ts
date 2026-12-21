@@ -1,4 +1,5 @@
 /** One repair attempt per issue snapshot in a single operator's pilot server. */
+import type { createIssueReader } from './issue-pilot-import.ts';
 import { randomUUID } from 'node:crypto';
 import type { IssuePilotConfig, ImportedIssue } from './issue-pilot.ts';
 import { assessed, type Assess } from './issue-pilot-admission.ts';
@@ -19,6 +20,9 @@ export interface RepairConfig extends Target {
   source: string;
   provenance: 'real' | 'mock';
   timeoutMs?: number;
+  /** Trusted host permission for one assessed start only. */
+  readonly preauthorized?: { readonly issueId: string; readonly reportDigest: string; readonly read: ReturnType<typeof createIssueReader> };
+  readonly onStage?: (stage: string, detail?: string | number) => void;
   assess: Assess;
   admit: (report: ImportedIssue, taskId: string, signal: AbortSignal) => Promise<(Target & { taskId: string; request: Obj }) | undefined>;
   /** Owner stages a fresh isolated checkout only on admitted start. Decisions and resumes must compare the bound action and versions atomically. */
@@ -49,6 +53,7 @@ function matches(config: Target, report: Omit<Target, 'checkSetId'>) {
 export function createRepairLane(config: RepairConfig): NonNullable<IssuePilotConfig['continueIssue']> {
   const activity = createWorkspaceActivityRegistry();
   enablePilotRepairEvidence(activity, config.receipt);
+  const registration = config.preauthorized;
   const tasks = new Map<string, { key: string; handle: (action: Readonly<Obj>, signal: AbortSignal) => Promise<Result> }>();
   function session(report: ImportedIssue, key: string) {
     const taskId = randomUUID();
@@ -64,6 +69,15 @@ export function createRepairLane(config: RepairConfig): NonNullable<IssuePilotCo
       if (!matchesStore(config.source, config.revision)) return refused;
       if (choice === 'start') {
         if (!(await assessed(config.assess, report, taskId, config.provenance, signal))) return refused;
+        const grant = config.preauthorized;
+        if (grant !== registration) return refused;
+        if (grant) {
+          if (grant.issueId !== report.issueId || grant.reportDigest !== report.digest) return refused;
+          const currentReport = await grant.read(report.url, signal);
+          if (signal.aborted || currentReport.status !== 'ready' || currentReport.report.digest !== report.digest || !matches(config, currentReport.report) || config.preauthorized !== grant)
+            return refused;
+          return step('consent', signal);
+        }
         return {
           outcome: 'repair-offer',
           message: 'Opt in to local repair',
@@ -94,7 +108,7 @@ export function createRepairLane(config: RepairConfig): NonNullable<IssuePilotCo
         }
       }
       signal.throwIfAborted();
-      if (!matchesStore(config.source, config.revision)) return refused;
+      if (!matchesStore(config.source, config.revision) || config.preauthorized !== registration) return refused;
       const { experiment: exp, approval, decision } = await config.execute(command, signal);
       signal.throwIfAborted();
       const id = idOf(exp['id']),

@@ -1,7 +1,7 @@
 import { threadPage } from '../runtime/thread-page.ts';
 import { issueActivity } from '../runtime/issue-pilot-activity.ts';
 import { issuePage } from '../runtime/issue-pilot-page.ts';
-import { createIssuePilot, type IssuePilotConfig } from '../runtime/issue-pilot.ts';
+import { threadIssueTarget, createIssuePilot, type IssuePilotConfig } from '../runtime/issue-pilot.ts';
 import { previewPage } from '../runtime/studio-pilot-page.ts';
 import { createPreview, type PreviewConfig } from '../runtime/studio-pilot-preview.ts';
 import { parseWorkspaceUiArgs } from './workspace-ui-args.ts';
@@ -214,7 +214,15 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
 
     if (urlPath === '/conversation/thread' && (method === 'GET' || method === 'HEAD')) return sendWorkspacePage(req, res, threadPage);
     if (issues && urlPath === '/conversation/issues' && (method === 'GET' || method === 'HEAD')) return sendWorkspacePage(req, res, issuePage);
+    const store = req.headers['x-studio-thread'] === '1' ? options.studio?.issues : undefined;
+    const { eligible, list } = threadIssueTarget(req, store, targets);
     if (urlPath === '/api/conversations/issues' && issues) {
+      if (store && targets) {
+        void eligible(req.headers['x-studio-selection'])
+          .then(ok => (ok ? issues(req, res) : sendWorkspaceJsonError(res, 409, 'UNAVAILABLE', 'Project changed.')))
+          .catch(() => sendWorkspaceJsonError(res, 500, 'UNAVAILABLE', 'Check issue status.'));
+        return;
+      }
       void issues(req, res).catch(() => sendWorkspaceJsonError(res, 500, 'UNAVAILABLE', 'Check issue status.'));
       return;
     }
@@ -229,12 +237,11 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
       return;
     }
     if (urlPath === '/api/conversations/targets') {
-      if (!targets || method !== 'GET') return sendWorkspaceJsonError(res, 404, 'UNAVAILABLE', 'Targets unavailable.');
-      void targets
-        .list(req)
-        .then(result => {
+      if ((!targets && !store) || method !== 'GET') return sendWorkspaceJsonError(res, 404, 'UNAVAILABLE', 'Targets unavailable.');
+      void list()
+        .then(rows => {
           res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-          res.end(JSON.stringify({ ok: true, result }));
+          res.end(JSON.stringify({ ok: true, result: rows }));
         })
         .catch(() => sendWorkspaceJsonError(res, 503, 'UNAVAILABLE', 'Targets unavailable.'));
       return;
