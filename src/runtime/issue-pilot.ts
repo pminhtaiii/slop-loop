@@ -1,3 +1,4 @@
+import type { createTargetRegistry } from './studio-targets.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createIssueReader, type IssueSource, type ImportedIssue } from './issue-pilot-import.ts';
 import { readBody, sendJson, only, isObj } from './workspace-ui-repair-request.ts';
@@ -6,6 +7,29 @@ export type { ImportedIssue };
 export interface IssuePilotConfig extends IssueSource {
   readonly operationTimeoutMs?: number;
   readonly continueIssue?: (report: ImportedIssue, action: Readonly<Record<string, unknown>>, signal: AbortSignal, registerCancel?: (cancel: () => boolean) => void) => Promise<unknown>;
+}
+
+/** Only decorate targets whose signed selection resolves to the registered issue checkout. */
+export function threadIssueTarget(
+  req: IncomingMessage,
+  store: IssuePilotConfig | undefined,
+  targets: ReturnType<typeof createTargetRegistry> | undefined,
+): { eligible: (selection: unknown) => Promise<boolean>; list: () => Promise<unknown> } {
+  const eligible = async (selection: unknown) => {
+    if (!store || !targets) return false;
+    const target = (await targets.resolve(req, selection))?.target;
+    return target?.root === store.source && (target.revision === store.revision || target.revision === store.commit) && (!target.repair || target.repair.repositoryId === store.repositoryId);
+  };
+  return {
+    eligible,
+    async list() {
+      const rows = (await targets?.list(req)) ?? [];
+      if (!store) return rows;
+      const issue = { issueProject: store.project, issueCommit: store.commit };
+      if (!targets) return [{ name: store.project, ...issue }];
+      return Promise.all(rows.map(async row => ((await eligible(row.selection)) ? { ...row, ...issue } : row)));
+    },
+  };
 }
 
 /** The caller enforces Studio operator authentication. Never forward a
@@ -17,7 +41,7 @@ export function createIssuePilot(config: IssuePilotConfig, observe?: (req: Incom
   // This authenticated server handles one operator. Only a pending start can register a cancellation.
   const pending = new Map<string, () => boolean>();
   const { continueIssue, operationTimeoutMs = 30000 } = config;
-  if (!Number.isSafeInteger(operationTimeoutMs) || operationTimeoutMs < 1 || operationTimeoutMs > 180000) throw Error('INVALID_OPERATION_TIMEOUT');
+  if (!Number.isSafeInteger(operationTimeoutMs) || operationTimeoutMs < 1 || operationTimeoutMs > 1200000) throw Error('INVALID_OPERATION_TIMEOUT');
   if (continueIssue !== undefined && typeof continueIssue !== 'function') throw Error('INVALID_ISSUE_HANDLER');
   return async (req, res) => {
     if (req.method !== 'POST') return sendJson(res, 405, { status: 'blocked' });

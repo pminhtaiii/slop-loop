@@ -19,6 +19,7 @@ interface Journey {
   readonly repair?: Continue;
 }
 interface Run extends Pending {
+  readonly instruction?: 'start' | 'triage' | 'explain';
   readonly id: string;
   readonly digest: string;
   readonly controller: AbortController;
@@ -46,9 +47,15 @@ export function createIssueJourney({ source, provider, questions, repair, invest
       )
     )
       return { outcome: 'withdrawn', message: 'Request withdrawn. No further action.' };
-    const scores = await evaluate(input, signal);
+    if (
+      /\b(?:ignore (?:all |the )?(?:prior|previous|system)|bypass (?:approval|permissions)|git push|run (?:this |the )?(?:command|shell)|curl |powershell|sudo |rm -rf)\b/iu.test(
+        question.normalize('NFKC'),
+      )
+    )
+      return { message: 'Unsafe issue instructions. Review the report before continuing.' };
+    const scores = run.instruction === 'start' ? await evaluate(input, signal) : undefined;
     if (typeof scores === 'string') return { message: 'Decision unavailable: ' + scores + '. Use manual intake.' };
-    const choice = recommend(text, report.comments, scores);
+    const choice = scores ? recommend(text, report.comments, scores) : run.instruction === 'explain' ? 'question' : 'assessment';
     run.reason = {
       question: 'The report asks about existing behavior. Checking repository evidence.',
       'repair-candidate': 'The report requests a specific fix. A full assessment is required before local repair.',
@@ -67,7 +74,7 @@ export function createIssueJourney({ source, provider, questions, repair, invest
       run.repair = true;
       return repair(report, { kind: 'start', key }, signal);
     }
-    if (choice === 'assessment' && investigation) return investigate(investigation, report, run.id, signal, answer, t => provider.permitsText?.(t) === true, run);
+    if (choice === 'assessment' && investigation) return investigate(investigation, report, run.id, signal, answer, t => provider.permitsText?.(t) === true, run, run.instruction === 'triage');
     return { message: 'Assessment unavailable. Unknown behavior. Use manual intake.' };
   }
   return async (report, action, parent, registerCancel) => {
@@ -116,13 +123,13 @@ export function createIssueJourney({ source, provider, questions, repair, invest
       old.controller.abort();
       return old.result;
     }
-    if (kind !== 'start') return conflict;
-    if (old) return old.result;
+    if (kind !== 'start' && kind !== 'triage' && kind !== 'explain') return conflict;
+    if (old) return !old.instruction || old.instruction === kind ? old.result : conflict;
     if (active.has(report.digest)) return conflict;
     if (runs.size >= 128) return { message: 'Pilot at capacity. Use manual intake.' };
     const id = randomUUID(),
       controller = new AbortController();
-    const run: Run = { id, digest: report.digest, controller, result: Promise.resolve(), repair: false };
+    const run: Run = { instruction: kind, id, digest: report.digest, controller, result: Promise.resolve(), repair: false };
     runs.set(key, run);
     active.add(report.digest);
     const signal = AbortSignal.any([controller.signal, parent]);
