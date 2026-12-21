@@ -30,9 +30,9 @@ export const RAG_CHAT = String.raw`
     panel.trigger=null;
   }
 
-  function showSource(result, index, trigger) {
-    var panel=byId("rag-panel"), cit=result.citations[index];
-    if(!panel || !cit)return;
+  function openSourcePanel(trigger,items,index,select) {
+    var panel=byId("rag-panel");
+    if(!panel)return null;
     clearEl(panel);
     panel.hidden=false;
     panel.trigger=trigger;
@@ -42,12 +42,25 @@ export const RAG_CHAT = String.raw`
     top.appendChild(close);
     panel.appendChild(top);
     var tabs=h("div","rag-tabs");
-    result.citations.forEach(function(item,i){
-      var tab=ragButton(item.path+":"+item.startLine+"-"+item.endLine,(i+1)+" · Line "+item.startLine+"–"+item.endLine,function(){showSource(result,i,trigger);});
+    items.forEach(function(item,i){
+      var tab=ragButton(item.label,(i+1)+" · "+item.text,function(){select(i);});
       tab.setAttribute("aria-pressed",String(index===i));
       tabs.appendChild(tab);
     });
     panel.appendChild(tabs);
+    panel.scrollTop=0;
+    close.focus();
+    return panel;
+  }
+
+  function showSource(result, index, trigger) {
+    var cit=result.citations[index];
+    if(!cit)return;
+    var tabs=result.citations.map(function(item){
+      return {label:item.path+":"+item.startLine+"-"+item.endLine,text:"Line "+item.startLine+"–"+item.endLine};
+    });
+    var panel=openSourcePanel(trigger,tabs,index,function(i){showSource(result,i,trigger);});
+    if(!panel)return;
     var title=h("div","rag-bar",cit.path);
     if(cit.excerpt)title.appendChild(ragCopy("Copy code",cit.excerpt));
     panel.appendChild(title);
@@ -69,7 +82,6 @@ export const RAG_CHAT = String.raw`
     result.claims.forEach(function(cl){
       if(cl.sources?.includes(index))panel.appendChild(h("p",null,cl.text));
     });
-    close.focus();
   }
 
   function renderRagClaim(card,cl,result){

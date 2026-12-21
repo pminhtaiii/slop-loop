@@ -31,7 +31,7 @@ ${TRIAGE_VIEW_HELPERS}
             var projectName = fixedProjectName() || admittedRepositoryId;
 
             var repoDet = ctx.h('details', 'tri-project');
-            repoDet.appendChild(ctx.h('summary', null, 'Admitted project: ' + projectName));
+            repoDet.appendChild(ctx.h('summary', null, 'Project: ' + projectName));
             var repoLbl = ctx.h('label', 'muted', 'Internal repository ID ');
             repoLbl.htmlFor = 'triage-repository';
             var repoInput = ctx.h('input', 'conv-input');
@@ -85,7 +85,7 @@ ${TRIAGE_VIEW_HELPERS}
         }
       }
       var prompt=ctx.byId('conv-prompt-input');var button=ctx.byId('conv-submit-btn');
-      if(prompt){prompt.setAttribute('aria-label',mode==='answer'?'Clarification answer':'Issue description');prompt.placeholder=mode==='answer'?'Enter your answer to the current question…':'What did you do? What happened, and what did you expect instead?';prompt.required=true;
+      if(prompt){prompt.setAttribute('aria-label',mode==='answer'?'Clarification answer':'Issue description');prompt.placeholder=mode==='answer'?'Type your answer…':'What did you do? What happened, and what did you expect instead?';prompt.required=true;
         if(rebuild||prompt.getAttribute('data-triage-mode')!==mode){prompt.value=mode==='answer'?t.answer:t.draft;prompt.setAttribute('data-triage-mode',mode);}
         prompt.oninput=function(){if(mode==='answer')t.answer=prompt.value;else {t.draft=prompt.value;ctx.byId('tri-example').disabled=!!(t.title || t.draft);}};
         prompt.disabled=!!t.pending || t.fetching || t.blocked || !!(t.current && mode==='start');
@@ -144,6 +144,7 @@ ${TRIAGE_VIEW_HELPERS}
         var result=await ctx.apiCall('conversationTriageSession',{id:item.id});
         if(!isActive(ctx,t))return;
         t.current=result;
+        ctx.setStatus(result.status==='assessed'?'Assessed':result.status==='needs-info'?'Needs information':'Outcome unknown');
         t.entries.push({text:item.title,result:result});
         t.blocked=result.status!=='needs-info'&&result.status!=='assessed';
       } catch {
@@ -183,7 +184,19 @@ ${TRIAGE_VIEW_HELPERS}
         var t=model(ctx);fields(ctx,t);
         renderTriageThread(ctx,thread,t,assessment);
         if(t.current || t.pending){
+          var complete=t.current && t.current.status==='assessed' && !t.pending && !t.blocked;
           var actions=card(ctx,thread,t.current?'Task ID: '+t.current.triageId:'Task status',[]);
+          if(complete){
+            var details=ctx.h('details','tri-technical');
+            details.appendChild(ctx.h('summary',null,'Task details'));
+            thread.appendChild(details);
+            details.appendChild(actions);
+            var fresh=ctx.h('button','tri-fresh','+ Analyze another issue');
+            fresh.type='button';
+            fresh.disabled=t.fetching||ctx.state.streamBroken;
+            fresh.onclick=function(){if(isActive(ctx,t)&&!t.fetching&&!ctx.state.streamBroken)void selectIssue(ctx);};
+            thread.appendChild(fresh);
+          }
           actions.classList.add('tri-actions');
           var reload=ctx.h('button',null,'Reload current state');reload.type='button';reload.disabled=t.fetching;
           reload.onclick=async function(){
