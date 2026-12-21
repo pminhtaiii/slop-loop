@@ -49,6 +49,7 @@ export function withRepairProgress<T>(req: IncomingMessage, res: ServerResponse,
   }
   function send(operation?: Operation, tool?: string, update?: RepairUpdate) {
     if (!id || res.destroyed || res.writableEnded || (res.headersSent && !streaming)) return;
+    if (update && 'specialistTurn' in update && req.headers['x-studio-turns'] !== '1') return;
     if (update && 'preview' in update && (req.headers['x-studio-previews'] !== '1' || (update.text && res.writableNeedDrain))) return;
     try {
       // Fetch transports cannot receive 103. Send their admission in the bounded body instead.
