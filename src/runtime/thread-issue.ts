@@ -29,12 +29,48 @@ async function issuePost(t, body, headers = {}) {
   }
   return data;
 }
-async function issueAction(t, action) {
+// Attach only through a read of the current owner receipt.
+async function reopenRepair({ id, url }) {
+  const existing = threads.find(t => t.liveId === id && !t.liveFailed);
+  if (existing) return openThread(existing);
+  const t = createThread(url);
+  if (!t) return;
+  t.busy = true;
+  t.liveId = id;
+  render();
+  append(t, el('p', url, 'msg'));
+  try {
+    const request = { recovery: 'open', id, url };
+    const view = await issuePost(t, request, { 'x-studio-read': '1' });
+    if (!view) {
+      t.liveFailed = t.locked = true;
+      return;
+    }
+    const { report, key, session } = view;
+    if (report.project !== t.project.issueProject || report.commit !== t.project.issueCommit || report.url !== url || session.id !== id) throw Error();
+    t.issue = { key, url, digest: report.digest, commit: report.commit };
+    showIssueReport(t, report, url);
+    if (session.state === 'paused' || session.stage !== 'assessment') {
+      const detail = session.stage === 'admission' && session.state === 'paused'
+        ? tr('Admission complete', 'Đã kiểm tra điều kiện')
+        : tr('Assessment complete', 'Đã đánh giá');
+      append(t, el('p',detail + tr(' · Recovered session', ' · Phiên đã khôi phục')));
+    }
+    await issueAction(t, {}, { request, view });
+  } catch {
+    t.liveFailed = t.locked = true;
+    if (!t.controller.signal.aborted) append(t, el('p',tr('Session unavailable. Check Task recovery.', 'Phiên không khả dụng. Kiểm tra Khôi phục tác vụ.')));
+  } finally {
+    t.busy = false;
+    if (t === current) render();
+  }
+}
+async function issueAction(t, action, reopened) {
   const issue = t.issue;
-  const body = { url: issue.url, digest: issue.digest, action };
-  const headers = { 'x-studio-action': crypto.randomUUID() };
+  const body = reopened?.request || { url: issue.url, digest: issue.digest, action };
+  const headers = reopened ? {} : { 'x-studio-action': crypto.randomUUID() };
   let receipt,
-    recovered = false;
+    recovered = !!reopened;
   async function state() {
     const signal = t.controller.signal;
     while (!signal.aborted) {
@@ -54,7 +90,7 @@ async function issueAction(t, action) {
     signal.throwIfAborted();
   }
   try {
-    receipt = await issuePost(t, body, headers);
+    receipt = reopened ? reopened.view : await issuePost(t, body, headers);
   } catch {
     t.controller.signal.throwIfAborted();
     recovered = true;
@@ -64,6 +100,7 @@ async function issueAction(t, action) {
     t.locked = t.pending = true;
     return;
   }
+  t.liveId ??= receipt.activityId;
   const status = append(t, el('small'));
   try {
     recovered = (await questionActivity(t, receipt.activityId, status)) || recovered;
@@ -155,6 +192,15 @@ async function issueAction(t, action) {
   }
   if (t === current) $('feed').scrollTop = $('feed').scrollHeight;
 }
+function showIssueReport(t, report, url) {
+    t.issueTitle = report.title;
+    t.title = '#' + url.split('/').pop() + ' · ' + report.title.replace(/ (?!$)/, '\u2060 ');
+    if (t === current) render();
+    const d = append(t, el('details'));
+    d.append(el('summary', report.title), el('p', report.body, 'talk'));
+    for (const comment of report.comments) d.append(el('p', comment, 'talk'));
+    append(t, el('small', tr('Revision ', 'Phiên bản ') + report.commit));
+}
 async function issueSubmission(t, text) {
   const project = t.project.issueProject;
   if (t.issue?.result?.question) {
@@ -191,13 +237,7 @@ async function issueSubmission(t, text) {
     if (!data) return true;
     const report = data.report;
     if (report.project !== project || report.commit !== t.project.issueCommit || report.url !== url) throw Error();
-    t.issueTitle = report.title;
-    t.title = '#' + url.split('/').pop() + ' · ' + report.title.replace(/ (?!$)/, '\u2060 ');
-    if (t === current) render();
-    const d = append(t, el('details'));
-    d.append(el('summary', report.title), el('p', report.body, 'talk'));
-    for (const comment of report.comments) d.append(el('p', comment, 'talk'));
-    append(t, el('small', tr('Revision ', 'Phiên bản ') + report.commit));
+    showIssueReport(t, report, url);
     if (!data.automatic) {
       append(t, el('p', tr('No issue handler configured.', 'Chưa cấu hình xử lý vấn đề.')));
       return true;

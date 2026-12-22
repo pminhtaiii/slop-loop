@@ -4,9 +4,9 @@
 
 **Blocked by:** 01
 
-**Status:** in-progress
+**Status:** done
 
 Cover stories 3 and 4 in ../spec.md under ../contracts/decisions.md. Use fresh Chrome and controlled authenticated HTTP/SSE.
 
-- [ ] Close the browser during a settled pause, authenticate again, locate the matching issue and recover the session. Show identity, progress and current actions. No session leaks across operator, project, server replacement or stale selection.
-- [ ] Resume once and observe new progress and separate approval or delivery through the original operation. Reopening itself never replays work or grants consent. Unknown and expired receipts fail closed.
+- [x] Close the browser during a settled pause, authenticate again, locate the matching issue and recover the session. Show identity, progress and current actions. No session leaks across operator, project, server replacement or stale selection.
+- [x] Resume once and observe new progress and separate approval or delivery through the original operation. Reopening itself never replays work or grants consent. Unknown and expired receipts fail closed.

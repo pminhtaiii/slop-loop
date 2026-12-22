@@ -65,6 +65,20 @@ export function createIssuePilot(
       return threads.recover(req, res, body);
     const { url, action, digest } = body;
     if (
+      threads &&
+      req.headers['x-studio-thread'] === '1' &&
+      req.headers['x-studio-read'] === '1' &&
+      req.headers['x-studio-action'] === undefined &&
+      body['recovery'] === 'open' &&
+      typeof url === 'string' &&
+      typeof body['id'] === 'string' &&
+      only(body, ['recovery', 'id', 'url'])
+    ) {
+      const result = await read(url, AbortSignal.timeout(operationTimeoutMs));
+      if (result.status !== 'ready') return sendJson(res, 409, { status: 'blocked' });
+      return threads.open(req, res, body['id'], result.report);
+    }
+    if (
       typeof url !== 'string' ||
       !only(body, action === undefined ? ['url'] : ['url', 'action', 'digest']) ||
       (action !== undefined && (!continueIssue || !isObj(action) || typeof digest !== 'string' || !/^[a-f0-9]{64}$/u.test(digest)))

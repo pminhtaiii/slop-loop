@@ -4,6 +4,7 @@ import type { WorkspaceActivityRegistry } from './workspace-ui-activity.ts';
 import { progressProjector, projectRepair, commentarySeenSet } from './workspace-ui-repair-projection.ts';
 import { issueProject, liveControl } from './issue-live-control.ts';
 import { only, idOf, isObj, sendJson } from './workspace-ui-repair-request.ts';
+import type { ImportedIssue } from './issue-pilot-import.ts';
 type Obj = Record<string, unknown>;
 export interface IssueProgress {
   id: string;
@@ -29,6 +30,7 @@ interface Entry {
   binding: string;
   observer: IssueObservation;
   result?: Obj;
+  session?: { id: string; url: string; key: string };
 }
 /** Retain action receipts without reissuing mutations on replay. One authenticated pilot per server. */
 export function issueThreads(
@@ -36,20 +38,51 @@ export function issueThreads(
   scope: (req: IncomingMessage) => string,
 ): {
   owns: (id: string) => boolean;
+  open: (req: IncomingMessage, res: ServerResponse, id: string, report: ImportedIssue) => Promise<void>;
   recover: (req: IncomingMessage, res: ServerResponse, body: Obj) => void;
   accept: (req: IncomingMessage, res: ServerResponse, body: Obj, binding: string, run: (observer: IssueObservation) => Promise<unknown>) => Promise<void>;
 } {
   const actions = new Map<string, Entry>();
   const latest = new Map<string, string>();
   const streams = new Set<string>();
+  // Follow the latest action in one admitted repair. The action request and its token stay private.
+  function sessionView(entry: Entry) {
+    const active = entry.observer.control?.view();
+    if (active) return active;
+    if (!entry.session) return;
+    const { id, url } = entry.session;
+    if (!entry.result) return { id, url, stage: 'execution', state: 'running' };
+    if (entry.result['outcome'] === 'delivered') return { id, url, stage: 'delivery', state: 'completed' };
+    const choices = entry.result['actions'];
+    if (Array.isArray(choices) && choices.length) {
+      const approved = choices.every((option: unknown) => isObj(option) && isObj(option['action']) && option['action']['choice'] === 'resume');
+      if (approved && !entry.observer.current) return;
+      return { id, url, stage: 'approval', state: approved ? 'approved' : 'waiting' };
+    }
+    return;
+  }
   return {
+    async open(req, res, id, report) {
+      const ownerScope = scope(req),
+        project = issueProject(req);
+      const fail = () => sendJson(res, 409, { status: 'blocked' });
+      for (const [key, entry] of actions) {
+        if (entry.ownerScope !== ownerScope || entry.project !== project || entry.session?.id !== id || latest.get(entry.binding) !== key) continue;
+        if (entry.binding !== JSON.stringify([report.url, report.issueId, report.digest, entry.session.key])) return fail();
+        if (entry.observer.current && !(await entry.observer.current())) return fail();
+        const session = sessionView(entry);
+        if (!session || latest.get(entry.binding) !== key) return fail();
+        return sendJson(res, 200, { status: 'ready', session, report, key: entry.session.key, activityId: entry.id, result: entry.result });
+      }
+      return fail();
+    },
     owns: (id: string) => streams.has(id),
     recover(req, res, body) {
       const ownerScope = scope(req),
         project = issueProject(req);
       const visible = [...actions.entries()].filter(([key, entry]) => entry.ownerScope === ownerScope && entry.project === project && latest.get(entry.binding) === key);
       if (!(body['recovery'] === 'list' && only(body, ['recovery'])) && !visible.some(([, entry]) => entry.observer.control?.change(body))) return sendJson(res, 409, { status: 'blocked' });
-      const sessions = visible.flatMap(([, entry]) => entry.observer.control?.view() ?? []);
+      const sessions = visible.flatMap(([, entry]) => sessionView(entry) ?? []);
       sendJson(res, 200, { status: 'ready', sessions });
     },
     async accept(req: IncomingMessage, res: ServerResponse, body: Obj, binding: string, run: (observer: IssueObservation) => Promise<unknown>) {
@@ -92,6 +125,7 @@ export function issueThreads(
       const observer: IssueObservation = {
         control: liveControl(id, String(body['url'])),
         stage(stage) {
+          if (stage === 'assessment' && observer.control?.view() && typeof action['key'] === 'string') entry.session = { id, url: String(body['url']), key: action['key'] };
           registry.emit(id, {
             kind: 'progress',
             stage,
@@ -118,7 +152,7 @@ export function issueThreads(
           });
         },
       };
-      const entry: Entry = { id, ownerScope, project, body: fingerprint, binding, observer };
+      const entry: Entry = { id, ownerScope, project, body: fingerprint, binding, observer, ...(prior?.session ? { session: prior.session } : {}) };
       actions.set(key, entry);
       latest.set(binding, key);
       registry.emit(id, { kind: 'started', stage: action['kind'] === 'repair' ? 'issue-action' : 'issue-triage', summary: 'Issue snapshot checked.' });

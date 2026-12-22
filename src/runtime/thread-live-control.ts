@@ -18,14 +18,17 @@ function showLiveRepair(session) {
   }[stage];
   const paused = state === 'paused';
   const pending = state === 'pending';
-  const label = paused ? tr('Repair paused', 'Đã tạm dừng sửa lỗi')
+  const label = state === 'waiting' ? tr('Awaiting approval', 'Chờ phê duyệt')
+    : state === 'approved' ? tr('Awaiting continuation', 'Chờ tiếp tục')
+    : state === 'completed' ? tr('Repair delivered', 'Đã bàn giao')
+    : paused ? tr('Repair paused', 'Đã tạm dừng sửa lỗi')
     : pending ? tr('Pause requested', 'Đã yêu cầu tạm dừng')
     : tr('Repair in progress', 'Đang sửa lỗi');
   card.append(el('strong', label), el('p', url));
   const detail = paused ? tr(' complete. Waiting for you to resume.', ' hoàn tất. Đang chờ tiếp tục.')
     : pending ? tr(' still in progress. The next step is on hold.', ' vẫn đang thực hiện. Bước tiếp theo bị tạm dừng.')
     : tr(' in progress.', ' đang thực hiện.');
-  card.append(el('p', stageName + detail));
+  if (stageName) card.append(el('p', stageName + detail));
   if (!pending && ['assessment','admission'].includes(stage)) {
     const button = el('button', paused ? tr('Resume repair', 'Tiếp tục sửa lỗi') : tr('Pause repair', 'Tạm dừng sửa lỗi'), 'primary');
     button.type = 'button';
@@ -37,6 +40,14 @@ function showLiveRepair(session) {
     };
     card.append(button);
   }
+  const open = el('button', tr('Open session', 'Mở phiên'), 'secondary');
+  open.type = 'button';
+  open.onclick = () => {
+    if (!liveRepairs.contains(open)) return;
+    panel.close();
+    reopenRepair(session);
+  };
+  card.append(open);
   liveRepairs.append(card);
 }
 async function refreshLive(body = { recovery: 'list' }) {
