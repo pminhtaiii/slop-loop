@@ -1,3 +1,4 @@
+import { threadRecovery } from './thread-recovery.ts';
 import { threadIssue } from './thread-issue.ts';
 import { threadHistory } from './thread-history.ts';
 import { threadQuestions } from './thread-questions.ts';
@@ -15,12 +16,14 @@ export const threadClient = String.raw`
   }
   let token = '',
     project = null,
+    connected = false,
     targets = [],
     identity = 0;
   const lang = $('lang');
   lang.value = new URLSearchParams(location.search).get('lang') === 'vi' || navigator.language.startsWith('vi') ? 'vi' : 'en';
   const tr = (en, vi) => (lang.value === 'vi' ? vi : en);
   function labels() {
+    recoveryLabels();
     document.documentElement.lang = lang.value;
     for (const [id, en, vi] of [
       ['newLabel', 'New thread', 'Cuộc trò chuyện mới'],
@@ -52,18 +55,23 @@ export const threadClient = String.raw`
   function render() {
     $('title').textContent = current?.title || project?.name || 'Studio';
     $('scope').textContent = project?.name || tr('No project', 'Chưa có dự án');
-    $('operator').textContent = project ? tr('Disconnect', 'Ngắt kết nối') : tr('Sign in', 'Đăng nhập');
+    $('recover').hidden = !connected;
+    $('operator').textContent = connected ? tr('Disconnect', 'Ngắt kết nối') : tr('Sign in', 'Đăng nhập');
     $('home').hidden = !!current;
     $('welcome').textContent = project
       ? tr('What are we working on?', 'Bạn muốn làm gì?')
-      : tr('Connect to Studio', 'Kết nối với Studio');
-    $('auth').hidden = !!project;
+      : connected ? tr('No available project. Open Task recovery to inspect a local task.', 'Chưa có dự án. Mở Khôi phục tác vụ để kiểm tra tác vụ cục bộ.') : tr('Connect to Studio', 'Kết nối với Studio');
+    $('auth').hidden = connected;
     $('prompt').disabled = !project || !!current?.busy || !!current?.locked;
     $('send').disabled = $('prompt').disabled || !$('prompt').value.trim();
     recent();
   }
   function reset() {
     identity++;
+    connected = false;
+    clearRecovery();
+    panel.close();
+    taskInput.value = '';
     token = '';
     project = null;
     targets = [];
@@ -98,6 +106,7 @@ export const threadClient = String.raw`
       const list = await request('conversations/targets');
       if (generation !== identity) return;
       if (!list.length) throw Error();
+      connected = true;
       targets = list;
       $('project').replaceChildren(...list.map((p, i) => new Option(p.name, String(i))));
       $('project').disabled = false;
@@ -105,6 +114,11 @@ export const threadClient = String.raw`
       openThread(null);
     } catch (error) {
       if (generation !== identity) return;
+      if (error.status === 404 && error.code === 'UNAVAILABLE') {
+        connected = true;
+        render();
+        return;
+      }
       reset();
       $('notice').textContent = [401, 403].includes(error.status)
         ? tr('Access denied. Check your operator token.', 'Truy cập bị từ chối. Kiểm tra mã truy cập.')
@@ -116,6 +130,7 @@ export const threadClient = String.raw`
     clearThreads();
   };
   ${threadHistory}
+  ${threadRecovery}
   ${threadQuestions}
   ${threadIssue}
   function append(t, node) {

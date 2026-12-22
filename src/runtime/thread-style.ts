@@ -45,6 +45,23 @@ textarea{width:100%;outline:none;resize:none;font-size:15px;padding:5px}
 #notice{color:#ffc681;margin-bottom:7px}
 footer{font-size:12px;text-align:center;padding:9px 0 12px}
 #close{display:none;margin-left:auto}
+#recovery{color:var(--ink);background:var(--soft);border:1px solid #525252;border-radius:18px;width:min(510px,94vw);padding:24px;box-shadow:0 22px 80px #0007;overflow-wrap:anywhere}
+#recovery::backdrop{background:#0008}
+.recovery-heading,#recovery-controls,#recovery-form{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.recovery-heading h2{font-size:20px;margin:0 auto 0 0;font-weight:600}
+#recovery-close{font-size:22px;line-height:1}
+#recovery-scope{color:var(--dim);margin:2px 0 20px}
+#recovery-id-label{width:100%;margin:0}
+#recovery-id{flex:1 1 155px}
+#inspect-task,#recovery-controls .secondary{border:1px solid #636363}
+#recovery-status:empty{display:none}
+#recovery-status{color:#ffc681}
+#recovery-facts:not(:empty){margin-top:20px;padding:17px 18px;border-radius:12px;background:var(--bg)}
+#recovery-facts p{margin:6px 0 0;font-variant-numeric:tabular-nums}
+#recovery-facts progress{width:100%;height:8px;accent-color:var(--green)}
+.recovery-state{font-size:16px;color:var(--green)}
+#recovery-controls:not(:empty){margin-top:18px}
+#recovery-controls button{padding:9px 14px}
 @media(max-width:720px){
 aside{position:fixed;inset:0 auto 0 0;z-index:5;box-shadow:0 0 0 100vw #0007}
 #close{display:flex;font-size:19px}
