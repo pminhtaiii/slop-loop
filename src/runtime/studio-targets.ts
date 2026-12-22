@@ -1,3 +1,4 @@
+import type { StudioExcerpts } from './studio-question-excerpts.ts';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { computeCanonicalSha256 } from '../contracts/foundation/uc03/identity.ts';
 import { tmpdir } from 'node:os';
@@ -90,7 +91,7 @@ async function snapshot(root: string) {
   return { files, digest: hash.digest('hex') };
 }
 
-export function createTargetRegistry(config: StudioTargets, token: string, questions: () => string | undefined, repairs: string | undefined): TargetRegistry {
+export function createTargetRegistry(config: StudioTargets, token: string, questions: () => string | undefined, repairs: string | undefined, excerpts?: StudioExcerpts): TargetRegistry {
   const versions = new Map<string, { version: number; evidence?: string }>();
   const owners = new Map<string, typeof fetch | undefined>();
   // Only retry failed discards. A dispatched owner may outlive Studio.
@@ -236,6 +237,7 @@ export function createTargetRegistry(config: StudioTargets, token: string, quest
           }
           return questionOwner(url, init);
         };
+        if (target.questionId === 'workspace') excerpts?.bindTarget(target.root, questionOwner, questionFetch);
         return { target, fetch: questionFetch, discard, prepareRepair };
       }
       return undefined;

@@ -39,7 +39,7 @@ test('live source previews are isolated by operation identity and cannot extend 
     configDigest: digest,
     binding: { repositoryId: 'workspace', workspaceId: 'local', revisionDigest: digest, policyDigest: digest },
   };
-  const cache = createStudioExcerpts();
+  const cache = createStudioExcerpts({ root: '/store', owner: fetch });
   cache.observe({ identity, runId: 'run', question: 'test', contexts: [{ evidenceId: 'ev', path: 'src/a.py', startLine: 10, endLine: 12, excerpt: 'one\n  two\nthree' }] });
   const read = (source: unknown, path = 'src/a.py', start = 11) => cache.read(source, 'session', 'task', 'ev', path, start, 11);
   assert.equal(read(identity), '  two');
@@ -74,6 +74,23 @@ test('live source previews are isolated by operation identity and cannot extend 
     const response = await fetch('http://127.0.0.1:' + addr.port + route);
     assert.equal(response.status, 200);
     assert.match(await response.text(), /"excerpt":"  two"/u);
+    const tracked = trackerFor(activity).get('session');
+    assert.ok(tracked);
+    const local: typeof fetch = async url => Response.json({ ok: true, result: String(url).endsWith('/op') ? op : { sessionId: 'session' } });
+    for (const [root, owner, expected] of [
+      ['/other', fetch, false],
+      ['/store', local, false],
+      ['/store', fetch, true],
+    ] as const) {
+      const selected: typeof fetch = (url, init) => local(url, init);
+      cache.bindTarget(root, owner, selected);
+      trackerFor(activity).set('session', { ...tracked, studioId: 'public', selectedFetch: selected });
+      const reply = await fetch('http://127.0.0.1:' + addr.port + route);
+      assert.equal(reply.status, 200);
+      const body = (await reply.json()) as { result: { sessionId: string; citations: [{ excerpt?: string }] } };
+      assert.equal(body.result.sessionId, 'public');
+      assert.equal(body.result.citations[0].excerpt, expected ? '  two' : undefined);
+    }
   } finally {
     activity.closeAll();
     server.close();

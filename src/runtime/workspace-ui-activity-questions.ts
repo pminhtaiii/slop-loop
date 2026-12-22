@@ -246,7 +246,7 @@ async function handleGetSession(res: ServerResponse, rawId: string, scope: strin
   const ver = rec(s) ? posInt(s['sessionVersion'], t.ver) : t.ver;
   const turnId = rec(s) && 'turnId' in s ? (str(s['turnId']) ?? null) : (str(op['turnId']) ?? t.turnId);
   const snap = buildSnap(
-    t.studioId ?? sid,
+    sid,
     ver,
     expired,
     taskId,
@@ -254,10 +254,10 @@ async function handleGetSession(res: ServerResponse, rawId: string, scope: strin
     expired ? 'expired' : (str(op['status']) ?? 'running'),
     rec(op['result']) ? op['result'] : null,
     r.ctx.operatorToken,
-    t.selectedFetch ? undefined : r.ctx.excerpts,
+    t.selectedFetch && !r.ctx.excerpts?.accepts(t.selectedFetch) ? undefined : r.ctx.excerpts,
   );
   Object.assign(t, { ver, turnId, expired, clarId: snap.clarification?.clarificationId ?? null });
-  json(res, 200, { ok: true, result: { ...snap, activityId: t.activityId, submissionId: t.submissionId } });
+  json(res, 200, { ok: true, result: { ...snap, sessionId: t.studioId ?? sid, activityId: t.activityId, submissionId: t.submissionId } });
   return true;
 }
 

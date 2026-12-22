@@ -178,9 +178,9 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
   );
   const missingHost = Boolean(options.live) && !options.hostPath && !options.targetUrl;
   const repairTimeoutMs = options.proxyTimeoutMs ?? 90 * 60_000;
-  const excerpts = options.live ? createStudioExcerpts() : undefined;
+  const excerpts = options.live ? createStudioExcerpts({ root: repoRoot, owner: options.fetch ?? globalThis.fetch }) : undefined;
   const getUc02TargetUrl = () => (options.live ? uc02TargetUrl : (uc02TargetUrl ?? targetUrl));
-  const targets = options.studio?.targets ? createTargetRegistry(options.studio.targets, proxyToken, getUc02TargetUrl, targetUrl) : undefined;
+  const targets = options.studio?.targets ? createTargetRegistry(options.studio.targets, proxyToken, getUc02TargetUrl, targetUrl, excerpts) : undefined;
   const threadHistory = issueThreads(activityRegistry, req => studioScope(req, proxyToken));
   const issueHistory = issueActivity(activityRegistry);
   const issues = options.studio?.issues && createIssuePilot(options.studio.issues, (req, result) => issueHistory.record(studioScope(req, proxyToken), result), threadHistory);
