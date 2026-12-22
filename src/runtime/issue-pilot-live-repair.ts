@@ -60,7 +60,7 @@ export function createLiveRepair(input: LiveRepairOptions): ReturnType<typeof cr
       );
     },
     ...target,
-    ...(options.verifyDirection ? { permitsRevision: options.permitsText } : {}),
+    ...(options.verifyDirection ? { permitsRevision: options.permitsText, revisionAvailable: async (id: string) => (await owner?.revisionAvailable(id)) === true } : {}),
     source,
     provenance: 'real',
     timeoutMs: options.timeoutMs ?? 180000,

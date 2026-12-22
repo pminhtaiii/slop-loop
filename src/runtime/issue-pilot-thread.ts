@@ -114,7 +114,7 @@ export function issueThreads(
           const choices = result['actions'];
           // Only revision text is editable. Every other field must equal the issued capability.
           const offered = { ...action };
-          if (offered['choice'] === 'revise') {
+          if (offered['choice'] === 'revise' || (offered['choice'] === 'reject' && result['canRevise'] === true && 'feedback' in offered)) {
             if (!txt(offered['feedback'], 4096)) return fail();
             delete offered['feedback'];
           }

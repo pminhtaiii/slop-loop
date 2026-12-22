@@ -168,9 +168,9 @@ export const threadClient = String.raw`
     $('prompt').value = '';
     $('notice').textContent = '';
     latest();
-    if (t.planQuestion || (t.resultQuestion && !/https?:|github\.com|^(?:fix|repair|sửa)\b/iu.test(text) && /\?|diff|patch|check|test|files?|kiểm tra|tệp/iu.test(text))) {
+    const reply = t.planQuestion ? t.planQuestion(text) : t.resultQuestion?.(text);
+    if (reply) {
       append(t, el('p', text, 'msg'));
-      const reply = t.planQuestion ? t.planQuestion(text) : t.resultQuestion(text);
       append(t, typeof reply === 'string' ? el('p', reply, 'talk') : reply);
       render();
       return;

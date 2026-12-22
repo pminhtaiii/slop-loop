@@ -117,13 +117,19 @@ async function issueAction(t, action, reopened, actionFeedback) {
   }
   if (!reply.result || receipt.activityId !== reply.activityId) throw Error();
   const result = reply.result;
+  if (result.feedbackRefused) return 'feedback-refused';
   if (issue.badge && action.choice === 'approve' && result.actions?.some(x => x.action.choice === 'resume'))
     issue.badge.textContent = tr('Approved', 'Đã phê duyệt');
-  if (issue.badge && action.choice === 'reject')
-    issue.badge.textContent = result.uncertain ? tr('Unconfirmed', 'Chưa xác nhận') : actionFeedback ? tr('Changes requested', 'Đã yêu cầu sửa đổi') : tr('Declined', 'Đã từ chối');
-  if (result.actions && action.choice === 'reject' && actionFeedback && !recovered && t === current) {
+  if (issue.badge && action.choice === 'reject' && result.declined)
+    issue.badge.textContent = tr('Declined', 'Đã từ chối');
+  if (issue.badge && action.choice === 'revise' && result.scope && result.actions?.some(x => x.action.choice === 'reject'))
+    issue.badge.textContent = tr('Changes requested', 'Đã yêu cầu sửa đổi');
+  if (result.declined && result.actions && action.choice === 'reject' && actionFeedback && !recovered && t === current) {
     const next = result.actions.find(x => x.action.choice === 'revise' && x.action.key === issue.key);
-    if (next) return issueAction(t, { ...next.action, feedback: actionFeedback });
+    if (next) {
+      const response = await issueAction(t, { ...next.action, feedback: actionFeedback });
+      if (response !== 'feedback-refused') return;
+    }
   }
   if (result.actions && action.choice === 'approve' && !recovered && t === current) {
     const next = result.actions.find((x) => x.action.choice === 'resume');
@@ -187,16 +193,26 @@ async function issueAction(t, action, reopened, actionFeedback) {
       async function submitChoice(feedback) {
         if (t !== current || t.busy || issue.result !== result || t.controller.signal.aborted) return;
         t.busy = true;
+        const previous = [...buttons.children];
+        const question = t.planQuestion;
         delete t.planQuestion;
         buttons.replaceChildren();
-        if (issue.badge && ['approve','reject'].includes(choice)) issue.badge.textContent = tr('Checking…', 'Đang kiểm tra…');
+        const badge = ['approve','reject'].includes(choice) ? issue.badge : undefined;
+        const checking = tr('Checking…', 'Đang kiểm tra…');
+        if (badge) badge.textContent = checking;
         render();
         try {
-          await issueAction(t, choice === 'revise' ? { ...option.action, feedback } : option.action, undefined, feedback);
+          const response = await issueAction(t, feedback ? { ...option.action, feedback } : option.action, undefined, feedback);
+          if (response === 'feedback-refused') {
+            t.planQuestion = question;
+            if (badge) badge.textContent = tr('Awaiting approval', 'Chờ phê duyệt');
+            buttons.replaceChildren(...previous, el('small', tr('Feedback not accepted. Edit it and try again.', 'Phản hồi không hợp lệ. Hãy chỉnh sửa và thử lại.')));
+          }
         } catch {
           if (!t.controller.signal.aborted)
             append(t, el('p', tr('Check owner status before retrying.', 'Kiểm tra trạng thái trước khi thử lại.')));
         } finally {
+          if (badge?.textContent === checking) badge.textContent = tr('Unconfirmed', 'Chưa xác nhận');
           t.busy = false;
           if (t === current) render();
         }
@@ -210,7 +226,7 @@ async function issueAction(t, action, reopened, actionFeedback) {
         const send = el('button', tr('Send feedback', 'Gửi phản hồi'), 'primary');
         const cancel = el('button', tr('Cancel', 'Hủy'));
         send.disabled = true;
-        field.oninput = () => send.disabled = !field.value.trim();
+        field.oninput = () => send.disabled = !validFeedback(field.value);
         send.onclick = () => submitChoice(field.value.trim());
         cancel.onclick = () => buttons.replaceChildren(...previous);
         buttons.replaceChildren(field, send, cancel);

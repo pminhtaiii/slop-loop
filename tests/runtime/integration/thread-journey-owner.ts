@@ -14,8 +14,9 @@ function ownerFixture(mode: string, effects: string[]) {
     digest = '',
     ref = '';
   const identity = { id: 'experiment', taskId: 'task', runId: 'run' };
-  const config: Pick<RepairConfig, 'execute' | 'receipt' | 'confirmResume' | 'permitsRevision'> = {
-    permitsRevision: () => true,
+  const config: Pick<RepairConfig, 'execute' | 'receipt' | 'confirmResume' | 'permitsRevision' | 'revisionAvailable'> = {
+    revisionAvailable: async () => true,
+    permitsRevision: feedback => feedback !== 'blocked',
     async execute(c, _signal, observe) {
       effects.push(c.kind);
       const { kind, request } = c;

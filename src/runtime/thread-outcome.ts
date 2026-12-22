@@ -126,9 +126,12 @@ function displayOutcome(t, exp, prior) {
   if (hasEvidence) message.append(outcomeReview(evidence));
   if (confirmed) {
     t.resultQuestion = text => {
-      if (/diff|patch|file|change|tệp|thay đổi/iu.test(text)) return outcomeReview(evidence);
-      if (/test|check|verify|kiểm tra/iu.test(text)) return [checks, evidence.verification.summary, evidence.review.summary].filter(Boolean).join(' · ');
-      return message.querySelector('.talk').textContent;
+      const question = text.toLowerCase().replace(/[.?!]+$/, '').trim();
+      if (/^(?:(?:show|review|see)(?: me)? (?:the )?)?(?:diff|patch|changes|changed files|files changed)$|^(?:what changed|which files changed|xem thay đổi|tệp nào đã thay đổi)$/.test(question))
+        return outcomeReview(evidence);
+      if (/^(?:(?:which|what) )?(?:tests|checks)(?: passed| did you run| were run)?$|^(?:did (?:the )?(?:tests|checks) pass|kết quả kiểm tra)$/.test(question))
+        return [checks, evidence.verification.summary, evidence.review.summary].filter(Boolean).join(' · ');
+      if (/^(?:what did you fix|summarize the fix|tóm tắt bản sửa)$/.test(question)) return message.querySelector('.talk').textContent;
     };
   }
   append(t, message);

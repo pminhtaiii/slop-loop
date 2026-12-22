@@ -32,6 +32,7 @@ export interface ExperimentOptions extends Pick<RealTierDependencies, 'workspace
   readonly onStage?: RepairConfig['onStage'];
 }
 interface Owner {
+  revisionAvailable(id: string): Promise<boolean>;
   binding(id: string): { taskId: string; runId: string } | undefined;
   readonly deliveredDiff: (id: string) => string | undefined;
   readonly receipt: RepairConfig['receipt'];
@@ -141,6 +142,7 @@ export function openLiveExperiment(options: ExperimentOptions): Owner {
   const bind = customRoute.bindCase;
   if (!bind) throw Error('Pilot owner binding unavailable');
   const completed = new Map<string, { taskId: string; runId: string; workspaceId: string; patch: string | undefined }>();
+  const revisionChecks = new Map<string, () => Promise<boolean>>();
   const bindings = new Map<string, { taskId: string; runId: string }>();
   const graph = createUC03EvaluationGraph({
     // The catalog supplies a trusted bug template. Only benchmark runs own graded routes.
@@ -157,6 +159,11 @@ export function openLiveExperiment(options: ExperimentOptions): Owner {
         if (!matchesTariff(free, bound.task)) return { ok: false, reasonCode: 'PILOT_TASK_TARIFF_MISMATCH' };
         const state = await bound.ports.statePort.loadTask(bound.task.taskId);
         if (state?.taskId === bound.task.taskId && state.repositoryId === options.repositoryId) bindings.set(input.experimentId, { taskId: state.taskId, runId: state.runId });
+        if (options.verifyDirection)
+          revisionChecks.set(input.experimentId, async () => {
+            const current = await bound.ports.statePort.loadTask(bound.task.taskId);
+            return !!current && current.taskId === bound.task.taskId && current.runId === state?.runId && current.node === 'AwaitFeedback';
+          });
         options.onStage?.('bound');
         const resolve = bound.config.completionContextFor;
         if (!resolve) return { ok: false, reasonCode: 'COMPLETION_OWNER_REQUIRED' };
@@ -212,6 +219,7 @@ export function openLiveExperiment(options: ExperimentOptions): Owner {
     return { experimentDigest: computeCanonicalSha256(view), requiredApprovals: 'approved', targeted: 'pass', requiredRegressions: 'pass', review: 'accepted' };
   };
   return {
+    revisionAvailable: async id => (await revisionChecks.get(id)?.()) === true,
     binding: id => bindings.get(id),
     profileId: profile.profileId,
     service,

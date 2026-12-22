@@ -53,6 +53,7 @@ try {
       if (mode === 'permission') {
         await button('Approve action').waitFor();
         assert.equal(await button('Approve plan').count(), 0);
+        assert.equal(await button('Request changes').count(), 0);
         assert.deepEqual(f.decisions, []);
         console.log(mode, 'passed');
         continue;
@@ -91,10 +92,18 @@ try {
       assert.deepEqual(actions, []);
       if (mode === 'feedback') {
         await button('Request changes').click();
+        await feed.getByRole('textbox').fill('ệ'.repeat(1500));
+        assert.ok(await button('Send feedback').isDisabled());
+        await feed.getByRole('textbox').fill('blocked');
+        await button('Send feedback').click();
+        await feed.getByText(/Feedback not accepted/).waitFor();
+        assert.equal(await feed.locator('.plan [role=status]').innerText(), 'Awaiting approval');
+        assert.equal(f.decisions.length, 0);
         await feed.getByRole('textbox').fill('Remove duplicate handler');
         await button('Send feedback').click();
         await feed.getByText('Revised plan · v2').waitFor();
-        assert.deepEqual(actions, ['reject', 'revise']);
+        assert.deepEqual(actions, ['reject', 'reject', 'revise']);
+        assert.equal(await feed.locator('.plan [role=status]').first().innerText(), 'Changes requested');
         assert.equal(f.decisions[1].feedback, 'Remove duplicate handler');
         assert.equal(await button('Approve plan').count(), 1);
         console.log(mode, 'passed');
@@ -133,6 +142,9 @@ try {
         await p.fill('#prompt', 'Which tests passed?');
         await p.press('#prompt', 'Enter');
         await feed.locator('.talk').filter({ hasText: 'All verification checks passed' }).waitFor();
+        await p.fill('#prompt', 'Where is authentication configured?');
+        await p.press('#prompt', 'Enter');
+        await feed.getByText(/Select the registered GitHub project/).waitFor();
       }
       await feed.getByText('Review changes', { exact: true }).press('Enter');
       await feed

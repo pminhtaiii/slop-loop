@@ -1,4 +1,7 @@
 export const threadApproval = String.raw`
+function validFeedback(value) {
+  return !!value.trim() && new TextEncoder().encode(value.trim()).length <= 4096;
+}
 function approvalActions(t, r, owner, view) {
   const signal = t.controller.signal;
   const { status, actions } = view;
@@ -35,7 +38,7 @@ function approvalActions(t, r, owner, view) {
       actions.append(field);
       const send = choice(tr('Send feedback', 'Gửi phản hồi'), () => decide('reject', field.value.trim()), true);
       field.oninput = () => {
-        send.disabled = !field.value.trim();
+        send.disabled = !validFeedback(field.value);
       };
       send.disabled = true;
       choice(tr('Cancel', 'Hủy'), async () => (attempted ? rejected() : present()));
