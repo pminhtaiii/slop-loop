@@ -49,7 +49,7 @@ function explanation(exp: OwnerView, lookup: Lookup, digest: string): string {
       case 'replan_triggered':
         approved = baseline && ok && m['kind'] === 'plan_approved';
         patched = verified = reviewed = delivered = false;
-        if (baseline) reason = approved ? 'Plan approved. Inspect patch evidence.' : 'Defect reproduced. Inspect plan approval.';
+        if (baseline) reason = approved ? 'Plan approved. No patch confirmed. Check the repair host before retrying.' : 'Defect reproduced. Inspect plan approval.';
         break;
       case 'patch_applied':
         patched = approved && ok;

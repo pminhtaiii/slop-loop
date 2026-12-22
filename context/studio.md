@@ -4,7 +4,7 @@ The opt-in [project thread](../src/runtime/thread-page.ts) at /conversation/thre
 
 [Thread activity](../src/runtime/thread-stream.ts) follows authenticated SSE from the last contiguous event. A gap means partial history. Switching views detaches the reader. Stop requires an owner control. System identifies confirmed assignments. Only admitted public text can appear provisionally, and drafts never enter replay.
 
-[Approve and continue](../src/runtime/thread-approval.ts) checks the decision before sending a separate resume. Unknown receipts hold work for reconciliation. Material revisions require a new decision. [Review](../src/runtime/thread-outcome.ts) exposes local evidence in the thread. Local delivery requires confirmed checks and acceptance. Independent replay needs its own evidence.
+[Approve and continue](../src/runtime/thread-approval.ts) checks the decision before sending a separate resume. Unknown receipts hold work for reconciliation. Material revisions require a new decision. [Review](../src/runtime/thread-outcome.ts) exposes local evidence in the thread. Local delivery requires confirmed checks and acceptance. If an approved pilot stops before confirming a patch, check the repair host before retrying. Independent replay needs its own evidence.
 
 At /conversation/questions, [UC-02 chat](../src/runtime/studio-rag-chat.ts) keeps 20 conversations and feedback in tab memory until reload or operator change. Enter sends, Shift+Enter adds a line and Auto requires submission. Numbered links match claim evidence IDs and ranges. Authenticated [previews](../src/runtime/studio-question-excerpts.ts) slice cited lines from up to 128 admitted spans per server without browser paths or provider calls. Missing excerpts retain file and range.
 
