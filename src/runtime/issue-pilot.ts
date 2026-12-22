@@ -1,3 +1,4 @@
+import { bindIssueProject } from './issue-live-control.ts';
 import type { issueThreads, IssueObservation } from './issue-pilot-thread.ts';
 import type { createTargetRegistry } from './studio-targets.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -26,6 +27,7 @@ export function threadIssueTarget(
   const eligible = async (selection: unknown) => {
     if (!store || !targets) return false;
     const target = (await targets.resolve(req, selection))?.target;
+    if (target) bindIssueProject(req, target);
     return target?.root === store.source && (target.revision === store.revision || target.revision === store.commit) && (!target.repair || target.repair.repositoryId === store.repositoryId);
   };
   return {
@@ -59,6 +61,8 @@ export function createIssuePilot(
     if (req.method !== 'POST') return sendJson(res, 405, { status: 'blocked' });
     const body = await readBody(req);
     if (Array.isArray(body)) return sendJson(res, body[0], { status: 'blocked' });
+    if (threads && req.headers['x-studio-thread'] === '1' && body['recovery'] !== undefined && req.headers['x-studio-action'] === undefined && req.headers['x-studio-read'] === undefined)
+      return threads.recover(req, res, body);
     const { url, action, digest } = body;
     if (
       typeof url !== 'string' ||

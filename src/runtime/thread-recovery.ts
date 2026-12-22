@@ -1,3 +1,4 @@
+import { threadLiveControl } from './thread-live-control.ts';
 import { taskActivityScript } from './studio-task-activity.ts';
 
 /** Controls belong to the local task store. Never infer a task from a chat, project or experiment ID. */
@@ -8,6 +9,7 @@ const taskInput = $('recovery-id');
 const facts = $('recovery-facts');
 const controls = $('recovery-controls');
 const feedback = $('recovery-status');
+${threadLiveControl}
 let activeRecovery;
 function clearRecovery() {
   activeRecovery?.abort();
@@ -30,10 +32,11 @@ function recoveryLabels() {
 $('recover').onclick = () => {
   if (small.matches) dismiss();
   panel.showModal();
+  refreshLive();
   taskInput.focus();
 };
 $('recovery-close').onclick = () => panel.close();
-panel.onclose = clearRecovery;
+panel.onclose = () => { stopLiveRecovery(); clearRecovery(); };
 taskInput.oninput = clearRecovery;
 $('recovery-form').onsubmit = (e) => {
   e.preventDefault();

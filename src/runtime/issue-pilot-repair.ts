@@ -101,11 +101,13 @@ export function createRepairLane(config: RepairConfig): NonNullable<IssuePilotCo
     async function step(choice: string, signal: AbortSignal, observer?: IssueObservation): Promise<Result> {
       if (!matchesStore(config.source, config.revision)) return refused;
       if (choice === 'start') {
+        if (registration) observer?.control?.begin('assessment', signal);
         observer?.stage('assessment');
         if (!(await assessed(config.assess, report, taskId, config.provenance, signal))) return refused;
         const grant = config.preauthorized;
         if (grant !== registration) return refused;
         if (grant) {
+          await observer?.control?.settle(signal);
           if (!(await currentGrant(signal))) return refused;
           return step('consent', signal, observer);
         }
@@ -119,11 +121,13 @@ export function createRepairLane(config: RepairConfig): NonNullable<IssuePilotCo
       if (choice === 'cancel') return { message: 'Repair cancelled.' };
       let command: Command;
       if (choice === 'consent') {
+        if (registration) observer?.control?.begin('admission', signal);
         observer?.stage('admission');
         const granted = await config.admit(report, taskId, signal);
         if (!granted || granted.taskId !== taskId || !matches(config, granted) || granted.checkSetId !== config.checkSetId) return refused;
         const request = parseStart({ ...granted.request, idempotencyKey: taskId });
         if (!request || request.source['kind'] !== 'bug' || request.source['repositoryId'] !== config.repositoryId || request.source['checkSetId'] !== config.checkSetId) return refused;
+        if (registration) await observer?.control?.settle(signal);
         if (registration && !(await currentGrant(signal))) return refused;
         command = { kind: 'start', report, taskId, request };
       } else {

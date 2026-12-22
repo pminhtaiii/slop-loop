@@ -45,6 +45,11 @@ textarea{width:100%;outline:none;resize:none;font-size:15px;padding:5px}
 #notice{color:#ffc681;margin-bottom:7px}
 footer{font-size:12px;text-align:center;padding:9px 0 12px}
 #close{display:none;margin-left:auto}
+#live-repairs:not(:empty){margin:15px 0}
+#live-repairs section{background:var(--bg);border-radius:12px;padding:16px;margin-bottom:12px}
+#live-repairs strong{color:var(--green)}
+#live-repairs p{margin:6px 0}
+#live-repairs button{margin-top:8px;padding:9px 14px}
 #recovery{color:var(--ink);background:var(--soft);border:1px solid #525252;border-radius:18px;width:min(510px,94vw);padding:24px;box-shadow:0 22px 80px #0007;overflow-wrap:anywhere}
 #recovery::backdrop{background:#0008}
 .recovery-heading,#recovery-controls,#recovery-form{display:flex;gap:10px;align-items:center;flex-wrap:wrap}

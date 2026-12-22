@@ -27,6 +27,7 @@ export const threadPage = `<!doctype html>
 </main>
 <dialog id="recovery" aria-labelledby="recovery-title">
 <div class="recovery-heading"><h2 id="recovery-title"></h2><button id="recovery-close" type="button">×</button></div>
+<div id="live-repairs" role="status"></div>
 <p id="recovery-scope"></p>
 <form id="recovery-form">
 <label id="recovery-id-label" for="recovery-id"></label>
