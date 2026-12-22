@@ -19,7 +19,7 @@ new features: /to-spec -> /to-tickets -> validator -> two review lanes -> plan a
 
 For new features, [/implement-spec](../.agents/skills/implement-spec/SKILL.md) owns ticket-frontier dispatch, merger verification and branch-wide review. `/build-spec` owns implementation and convergence for features 001-009. Planning is targeted to a genuine approved-contract gap or user request. The selected integrated batch receives one post-implementation review unless the user opts out.
 
-Ticket files are always published as paired GitHub issues through [/to-tickets step 6](../.agents/skills/to-tickets/SKILL.md); repository files remain the source of truth. Rerun publication with the same stable prefix after every ticket Status change.
+For explicit GitHub issue requests within agreed scope, [carry the request through decomposition](../.agents/skills/to-tickets/SKILL.md#4-check-breakdown-authority) without a separate breakdown vote. After validation, both independent reviews and recorded plan approval, publish paired issues in the same run through [/to-tickets step 6](../.agents/skills/to-tickets/SKILL.md#6-publish-to-github). Respect local-only, draft and review checkpoints. Repository files govern. Republish with the same prefix after each ticket Status change.
 
 For campaign relay and run preparation, read [campaign relay](../docs/agents/campaign-relay.md) and [campaign run](../docs/agents/campaign-run.md); for paired merge and merger briefs, use `node scripts/agents/merge-pair.mjs --pr <number> --authorized-pr <same-number> [--root <checkout>]` and `node scripts/agents/merger-brief.mjs --checkout <path> --base <ref> --criteria <file> --output <file>`.
 

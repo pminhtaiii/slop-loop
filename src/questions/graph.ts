@@ -13,8 +13,7 @@ import { validateQuestionBudgetProfile, validateQuestionIdentity, validateSource
 import { containsProtectedContent } from '../foundation/docker-workspace-policy.ts';
 import type { QuestionRepositoryOperationControl } from '../foundation/repository-types.ts';
 import { createQuestionEvidenceRegistry } from './evidence.ts';
-import { createQuestionModelPort, type QuestionModelOutcomeV1 } from './model.ts';
-import { withRetrievalControl } from './retrieval-control.ts';
+import { createQuestionModelPort } from './model.ts';
 import { sameBinding } from './retrieval-admission.ts';
 import { createQuestionConversationNodes, hasValidStaticAbsenceConfig } from './graph-outcomes.ts';
 import {
@@ -29,15 +28,18 @@ import {
 } from './graph-investigation.ts';
 import type { QuestionInvestigationConfiguration, QuestionInvestigationCreation, QuestionInvestigationOptions, QuestionInvestigationRun } from './graph-types.ts';
 import { createQuestionNavigation } from './graph-navigation.ts';
-import { composeQuestionModelText, prepareQuestionContinuation, readQuestionContinuation, retainQuestionSourceReferences } from './graph-continuation.ts';
+import { prepareQuestionContinuation, retainQuestionSourceReferences } from './graph-continuation.ts';
+import { createQuestionRunTelemetry } from './graph-telemetry.ts';
 import { hasQuestionControlCharacters } from './question-text.ts';
 import { QUESTION_MODEL_QUESTION_MAX_BYTES } from './model-compiler.ts';
 
 export type { QuestionInvestigation, QuestionInvestigationCreation, QuestionInvestigationOptions, QuestionInvestigationRun } from './graph-types.ts';
 
 const InvestigationState = Annotation.Root({
+  resolvedQuery: Annotation<string | null>(),
   evidence: Annotation<readonly AdmittedSpanV1[]>(),
   observations: Annotation<readonly string[]>(),
+  requiredObservation: Annotation<string | null>(),
   decision: Annotation<QuestionModelDecisionV1 | null>(),
   visibleEvidenceIds: Annotation<readonly string[]>(),
   usage: Annotation<QuestionUsageV1>(),
@@ -119,7 +121,12 @@ export function createQuestionInvestigation(options: QuestionInvestigationOption
     )
       return failed(questionStop('invalid-decision'));
     if (containsProtectedContent(question)) return failed(questionStop('protected-content'));
-    const modelQuestion = composeQuestionModelText(question, continuation.context);
+    const memory = {
+      question,
+      constraints: continuation.context?.constraints ?? [],
+      conversation: continuation.context?.conversation ?? [],
+      ...(continuation.context?.pendingClarification ? { pendingClarification: continuation.context.pendingClarification } : {}),
+    };
     const stop = (preferred?: QuestionClosedOutcomeV1): QuestionClosedOutcomeV1 | undefined => {
       if (control.signal.aborted) config.budget.cancel();
       if (Date.now() >= control.deadlineEpochMs) return questionStop('deadline');
@@ -131,10 +138,10 @@ export function createQuestionInvestigation(options: QuestionInvestigationOption
       if (budget.remainingElapsedMs <= 0) return questionStop('elapsed-deadline');
       return undefined;
     };
-    if (Buffer.byteLength(modelQuestion) > QUESTION_MODEL_QUESTION_MAX_BYTES) return failed(stop() ?? questionStop('context-limit'));
     const close = (outcome: QuestionClosedOutcomeV1, state: State) => ({ result: closedResult(outcome, state.usage) });
     const conversation = createQuestionConversationNodes(config, evidenceRegistry, source, control, stop);
     const navigation = createQuestionNavigation(config);
+    const telemetry = createQuestionRunTelemetry();
     const app = new StateGraph(InvestigationState)
       .addNode('Admit', async (state: State) => {
         const before = stop();
@@ -143,8 +150,26 @@ export function createQuestionInvestigation(options: QuestionInvestigationOption
         const afterBinding = stop(bindingFailure);
         if (afterBinding) return close(afterBinding, state);
         if (bindingFailure) return close(bindingFailure, state);
+        if (continuation.context) {
+          const response = await telemetry.invoke(modelPort.rewrite, memory, control);
+          const usage = response.usage;
+          const afterRewrite = stop(response.status === 'stopped' ? questionStop(response.reasonCode) : undefined);
+          if (response.status === 'stopped') return { result: closedResult(questionStop(response.reasonCode), usage), usage };
+          if (afterRewrite) return { result: closedResult(afterRewrite, usage), usage };
+          if (config.budget.exhaustIfModelLimitReached()) return { result: closedResult(questionStop('model-limit'), usage), usage };
+          if (response.decision.kind === 'clarification') {
+            return { ...(await conversation.clarify({ ...state, usage, decision: { ...response.decision, kind: 'clarify' } })), usage };
+          }
+          state = { ...state, usage, resolvedQuery: response.decision.kind === 'rewritten' ? response.decision.query : null };
+        }
         const observation = await source.rank(
-          { schemaVersion: 'question-retrieval/1', identity: config.identity, generationId: config.generationId, queryText: question, limits: config.profile.retrieval },
+          {
+            schemaVersion: 'question-retrieval/1',
+            identity: config.identity,
+            generationId: config.generationId,
+            queryText: state.resolvedQuery ?? question,
+            limits: config.profile.retrieval,
+          },
           control,
           'bounded-prefix',
         );
@@ -183,37 +208,25 @@ export function createQuestionInvestigation(options: QuestionInvestigationOption
             linkedDefinitions.set(chunk.chunkId, chunk);
           }
         }
-        const reuseFailure = await readQuestionContinuation(continuation.references, config.snapshot, evidenceRegistry, evidence, control, stop);
-        if (reuseFailure) return { ...close(reuseFailure, state), retrieval: observation };
         for (const chunk of linkedDefinitions.values()) {
           const hint = definitionHint(chunk, evidence, config.profile.repository.maxSpanLines);
           if (hint) observations.push(hint);
         }
-        return { retrieval: observation, evidence: Object.freeze(evidence), observations: Object.freeze(observations) };
+        return { usage: state.usage, resolvedQuery: state.resolvedQuery, retrieval: observation, evidence: Object.freeze(evidence), observations: Object.freeze(observations) };
       })
       .addNode('Decide', async (state: State) => {
         const before = stop();
         if (before) return close(before, state);
-        const response = await withRetrievalControl<QuestionModelOutcomeV1>(
+        const response = await telemetry.invoke(
+          modelPort.decide,
+          {
+            ...memory,
+            ...(state.resolvedQuery ? { resolvedQuery: state.resolvedQuery } : {}),
+            evidence: state.evidence,
+            observations: state.observations,
+            ...(state.requiredObservation === null ? {} : { requiredObservation: state.requiredObservation }),
+          },
           control,
-          bounded =>
-            modelPort.decide(
-              {
-                question: modelQuestion,
-                constraints: continuation.context?.constraints ?? [],
-                ...(continuation.context?.pendingClarification ? { pendingClarification: continuation.context.pendingClarification } : {}),
-                conversation: continuation.context?.conversation ?? [],
-                evidence: state.evidence,
-                observations: state.observations,
-              },
-              bounded.signal,
-              bounded.deadlineEpochMs,
-            ),
-          failure => ({
-            status: 'stopped',
-            reasonCode: failure.reasonCode === 'deadline' ? 'elapsed-deadline' : 'cancelled',
-            usage: { status: 'unknown', reasonCode: failure.reasonCode === 'deadline' ? 'timeout' : 'cancelled' },
-          }),
         );
         const after = stop(response.status === 'stopped' ? questionStop(response.reasonCode) : undefined);
         if (response.status !== 'ok' && !control.signal.aborted && Date.now() < control.deadlineEpochMs)
@@ -227,6 +240,7 @@ export function createQuestionInvestigation(options: QuestionInvestigationOption
         if (before) return close(before, state);
         const decision = state.decision;
         if (!decision || !['answer', 'read', 'search', 'list', 'clarify', 'insufficient', 'absence'].includes(decision.kind)) return close(questionStop('invalid-decision'), state);
+        if (['clarify', 'read', 'search', 'list'].includes(decision.kind) && config.budget.exhaustIfModelLimitReached()) return close(questionStop('model-limit'), state);
         if (
           (decision.kind === 'answer' || decision.kind === 'insufficient') &&
           decision.claims?.some(claim => claim.evidence.some(reference => !state.visibleEvidenceIds.includes(reference.evidenceId)))
@@ -236,7 +250,7 @@ export function createQuestionInvestigation(options: QuestionInvestigationOption
       })
       .addNode('Clarify', conversation.clarify)
       .addNode('Insufficient', conversation.insufficient)
-      .addNode('Absence', conversation.absence)
+      .addNode('Absence', (state: State) => (state.resolvedQuery ? close(questionStop('invalid-decision'), state) : conversation.absence(state)))
       .addNode('Read', async (state: State) => {
         const before = stop();
         if (before) return close(before, state);
@@ -252,7 +266,12 @@ export function createQuestionInvestigation(options: QuestionInvestigationOption
           return hint ? [hint] : [];
         });
         const previous = state.observations.filter(item => (JSON.parse(item) as { kind: string }).kind !== 'definition-continuation');
-        return { evidence, observations: Object.freeze([...previous, ...(result.observation === undefined ? [] : [result.observation]), ...hints]), decision: null };
+        return {
+          evidence,
+          observations: Object.freeze([...previous, ...(result.observation === undefined ? [] : [result.observation]), ...hints]),
+          requiredObservation: state.decision.kind === 'list' || state.decision.kind === 'search' ? (result.observation ?? null) : null,
+          decision: null,
+        };
       })
       .addNode('Deliver', async (state: State) => {
         const before = stop();
@@ -297,14 +316,20 @@ export function createQuestionInvestigation(options: QuestionInvestigationOption
       .compile();
     try {
       const final = await app.invoke(
-        { evidence: [], observations: [], decision: null, visibleEvidenceIds: [], usage: initialUsage, result: null, retrieval: null },
+        { resolvedQuery: null, evidence: [], observations: [], requiredObservation: null, decision: null, visibleEvidenceIds: [], usage: initialUsage, result: null, retrieval: null },
         { recursionLimit: Math.min(100000, config.profile.runtime.maxModelCalls * 4 + 8) },
       );
       const result = final.result ?? closedResult(questionStop('invalid-decision'), final.usage);
       const reusable = result.kind === 'answered' || result.kind === 'awaiting-clarification' || result.kind === 'insufficient-evidence';
-      return Object.freeze({ result, retrieval: final.retrieval, sourceReferences: reusable ? retainQuestionSourceReferences(final.evidence, config.profile) : [] });
+      return Object.freeze({
+        result,
+        retrieval: final.retrieval,
+        sourceReferences: reusable ? retainQuestionSourceReferences(final.evidence, config.profile) : [],
+        ...telemetry.project(),
+      });
     } catch {
-      return failed(stop() ?? questionStop('unavailable'));
+      telemetry.recordIncomplete();
+      return Object.freeze({ ...failed(stop() ?? questionStop('unavailable')), ...telemetry.project() });
     } finally {
       navigation.close();
       source.close();

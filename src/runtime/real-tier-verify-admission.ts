@@ -1,3 +1,4 @@
+import { isRepairCheck } from '../foundation/docker-operation-timing.ts';
 /**
  * The approved-plan (`Verify`) check admission for the real tier.
  *
@@ -9,12 +10,12 @@
  */
 import { evaluatePolicyV02, type PolicyFactsV02 } from '../approvals/policy.ts';
 import { computeActionDigest, computeCanonicalSha256 } from '../contracts/foundation/uc03.ts';
-import type { ActionDecisionReceiptV02, BugTask, FixPlan, RunCommandAction, TaskState, VerificationApprovalContextV02 } from '../contracts/foundation/uc03.ts';
+import type { ActionDecisionReceiptV02, BugTask, FixPlan, RunCommandAction, TaskState } from '../contracts/foundation/uc03.ts';
 import { admissionCommandView } from '../foundation/repository-admission.ts';
 import type { IssuedCommandView } from '../foundation/docker-view-builder.ts';
 import type { DurableStatePortV02 } from '../persistence/adapters/state-port-v02.ts';
 import type { TrustedHostExpectedContext } from '../uc03/investigation-types.ts';
-import { currentAuthority, pinnedTestPath, policyFacts } from './real-tier-admissions.ts';
+import { type currentAuthority, pinnedTestPath, buildRoleAdmission, approvedRolePlanFacts } from './real-tier-role-admission.ts';
 import type { RealTierAssembly } from './real-tier-assembly.ts';
 import { executionProfileOf } from './real-tier-execution-profile.ts';
 
@@ -24,21 +25,7 @@ type CheckAdmission = Awaited<ReturnType<NonNullable<TrustedHostExpectedContext[
 /** Default working directory used when a pinned check omits workingDirectory, matching uc03 verification-checks.ts. */
 export const DEFAULT_CHECK_WORKING_DIRECTORY = 'tests';
 
-/** The plan binding digest `graph-validation.ts` and the UC-05 evaluator both compute for this plan. */
-export function approvedPlanBindingDigest(task: BugTask, state: TaskState, decisionRef: string): string | undefined {
-  const plan = state.plan;
-  if (!plan || plan.decisionRef !== decisionRef) return undefined;
-  return computeCanonicalSha256({
-    taskId: state.taskId,
-    planVersion: plan.planVersion,
-    strategyDigest: plan.strategyDigest,
-    baselineRef: plan.baselineRef,
-    evidenceRefs: plan.evidenceRefs,
-    criteriaDigest: computeCanonicalSha256(task.acceptanceCriteria),
-    checkSetDigest: plan.checkSetDigest,
-    decisionRef,
-  });
-}
+export { approvedPlanBindingDigest, approvedPlanApprovalContext } from './real-tier-role-admission.ts';
 
 export interface ExecutorIdentitySummary {
   readonly adapterIdentity: string;
@@ -70,61 +57,8 @@ export function approvedPlanFacts(
   planBindingDigest: string,
   action: RunCommandAction,
 ): PolicyFactsV02 {
-  const ownerIdentity = owner.policyIdentity;
-  const criteriaDigest = computeCanonicalSha256(task.acceptanceCriteria);
-  const binding = {
-    decisionId: decisionRef,
-    actionKind: 'fix_plan' as const,
-    normalizedActionDigest: computeCanonicalSha256({
-      actionId: decisionRef,
-      kind: 'approve_fix_plan',
-      planVersion: plan.planVersion,
-      strategyDigest: plan.strategyDigest,
-      diagnosisEvidenceRefs: plan.evidenceRefs,
-      checkSetDigest: plan.checkSetDigest,
-    }),
-    taskId: state.taskId,
-    workspaceId: state.workspaceId,
-    repositoryRevisionDigest: state.repositoryRevisionDigest,
-    policyId: ownerIdentity.policyId,
-    policyVersion: ownerIdentity.policyVersion,
-    planVersion: plan.planVersion,
-    strategyDigest: plan.strategyDigest,
-    baselineRef: plan.baselineRef,
-    evidenceRefs: [...plan.evidenceRefs],
-    criteriaDigest,
-    checkSetDigest: plan.checkSetDigest,
-    status: 'approved' as const,
-  };
   return {
-    ...policyFacts(task, state, owner, action.purpose ?? 'reproduction'),
-    registeredActionDigest: computeActionDigest(action),
-    plan: {
-      binding,
-      context: {
-        currentTaskId: state.taskId,
-        currentWorkspaceId: state.workspaceId,
-        currentRepositoryRevisionDigest: state.repositoryRevisionDigest,
-        currentPolicyId: ownerIdentity.policyId,
-        currentPolicyVersion: ownerIdentity.policyVersion,
-        currentNormalizedActionDigest: binding.normalizedActionDigest,
-        currentPlanVersion: plan.planVersion,
-        currentStrategyDigest: plan.strategyDigest,
-        currentBaselineRef: plan.baselineRef,
-        currentEvidenceRefs: [...plan.evidenceRefs],
-        currentCriteriaDigest: criteriaDigest,
-        currentCheckSetDigest: plan.checkSetDigest,
-      },
-      materialChange: false,
-      replanSlot: null,
-    },
-    planApplicability: 'approved-plan',
-    diagnosticPurpose: null,
-    taskCriteriaDigest: null,
-    planBindingDigest,
-    planDecisionRef: decisionRef,
-    testPath: null,
-    checkId: null,
+    ...approvedRolePlanFacts(task, state, plan, decisionRef, owner, planBindingDigest, action.purpose ?? 'reproduction', computeActionDigest(action)),
     command: {
       executableRef: action.executable,
       resolvedExecutable: action.executable,
@@ -135,27 +69,29 @@ export function approvedPlanFacts(
   };
 }
 
-export async function admitCommandView(assembly: RealTierAssembly, state: TaskState, testPath: string): Promise<AdmittedCommandView | undefined> {
+export async function admitCommandView(
+  assembly: RealTierAssembly,
+  state: TaskState,
+  testPath: string,
+  owner?: NonNullable<Awaited<ReturnType<typeof currentAuthority>>>,
+): Promise<AdmittedCommandView | undefined> {
   const manager = assembly.workspaceManager;
   const executor = executorIdentityOf(assembly);
   if (!executor.adapterIdentity || !executor.processIncarnation) return undefined;
   const fencingGeneration = await manager.within(state.workspaceId, 'admission-metadata', undefined, async () => manager.getFencingGeneration(state.workspaceId));
   if (executor.fencingGeneration !== fencingGeneration) return undefined;
   const isolationProfileRef = assembly.profile.image.label;
-  const { view } = await manager.admitMeasuredCommandView({ workspaceId: state.workspaceId, expectedRevisionDigest: state.repositoryRevisionDigest, requiredFiles: [testPath] });
+  const reuseBinding =
+    owner && isRepairCheck()
+      ? computeCanonicalSha256([state.runId, state.taskId, state.repositoryId, owner.epoch, owner.policyIdentity, owner.decisionAuthorityGeneration, executor, isolationProfileRef])
+      : undefined;
+  const request = { workspaceId: state.workspaceId, expectedRevisionDigest: state.repositoryRevisionDigest, requiredFiles: [testPath] };
+  const measurement = await manager.measureCommandView(request);
   const issued = await manager.admitMeasuredCommandView({
-    workspaceId: state.workspaceId,
-    expectedRevisionDigest: state.repositoryRevisionDigest,
-    requiredFiles: [testPath],
+    ...request,
+    reuseBinding,
     trustedIsolationProfileRef: isolationProfileRef,
-    ownerView: {
-      canonicalRevision: view.canonicalRevisionDigest,
-      exclusionsPolicyVersion: view.exclusionsPolicyVersion,
-      scratchIdentity: view.scratchIdentity,
-      admittedFiles: view.admittedFiles,
-      mountedReadOnly: true,
-      isolationProfileRef,
-    },
+    ownerView: { ...measurement, isolationProfileRef },
   });
   return issued.measured ? { executor, isolationProfileRef, view: issued.view, measured: issued.measured } : undefined;
 }
@@ -170,43 +106,6 @@ export interface EvaluationBody {
   readonly configVersion: string;
   readonly decisionAuthorityGeneration: number;
   readonly result: 'ALLOWED' | 'APPROVAL_REQUIRED' | 'FORBIDDEN';
-}
-
-/** Builds the canonical UC-05 verification approval context for an approved fix plan. */
-export function approvedPlanApprovalContext(
-  task: BugTask,
-  state: TaskState,
-  owner: Pick<NonNullable<Awaited<ReturnType<typeof currentAuthority>>>, 'policyIdentity' | 'decisionAuthorityGeneration'>,
-  plan: FixPlan,
-  decisionRef: string,
-): VerificationApprovalContextV02 {
-  const ownerIdentity = owner.policyIdentity;
-  return {
-    purpose: 'current-verification',
-    expectedIssuerKeyRef: ownerIdentity.issuerKeyRef,
-    expectedDecisionAuthorityGeneration: owner.decisionAuthorityGeneration,
-    approvalContext: {
-      currentTaskId: state.taskId,
-      currentWorkspaceId: state.workspaceId,
-      currentRepositoryRevisionDigest: state.repositoryRevisionDigest,
-      currentPolicyId: ownerIdentity.policyId,
-      currentPolicyVersion: ownerIdentity.policyVersion,
-      currentNormalizedActionDigest: computeCanonicalSha256({
-        actionId: decisionRef,
-        kind: 'approve_fix_plan',
-        planVersion: plan.planVersion,
-        strategyDigest: plan.strategyDigest,
-        diagnosisEvidenceRefs: plan.evidenceRefs,
-        checkSetDigest: plan.checkSetDigest,
-      }),
-      currentPlanVersion: plan.planVersion,
-      currentStrategyDigest: plan.strategyDigest,
-      currentBaselineRef: plan.baselineRef,
-      currentEvidenceRefs: [...plan.evidenceRefs],
-      currentCriteriaDigest: computeCanonicalSha256(task.acceptanceCriteria),
-      currentCheckSetDigest: plan.checkSetDigest,
-    },
-  };
 }
 
 /** Foundation's receipt wire shape omits UC-05's schema tag and hashes that exact body. */
@@ -293,10 +192,9 @@ export async function verifyCheckAdmission(
   { check, action, currentState: state }: CheckRequest,
 ): Promise<CheckAdmission> {
   if (state.taskId !== task.taskId || (state.node !== 'Verify' && state.node !== 'Repair') || action.kind !== 'run_command') return undefined;
-  const plan = state.plan;
-  const decisionRef = plan?.decisionRef;
-  const planBindingDigest = decisionRef === undefined ? undefined : approvedPlanBindingDigest(task, state, decisionRef);
-  if (!plan || !decisionRef || !planBindingDigest) return undefined;
+  const admission = await buildRoleAdmission(task, port, { role: 'verify', state });
+  if (!admission.ok) return undefined;
+  const { plan, decisionRef, planBindingDigest, owner } = admission;
   const pinned = task.requiredChecks.find(candidate => computeCanonicalSha256(candidate) === computeCanonicalSha256(check));
   const testPath = pinned && pinnedTestPath(pinned.argv);
   if (
@@ -308,10 +206,8 @@ export async function verifyCheckAdmission(
     computeCanonicalSha256(action.argv) !== computeCanonicalSha256(pinned.argv)
   )
     return undefined;
-  const owner = await currentAuthority(port, state);
-  if (!owner) return undefined;
   const executor = executorIdentityOf(assembly);
-  const view = await admitCommandView(assembly, state, testPath);
+  const view = await admitCommandView(assembly, state, testPath, owner);
   if (!view) return undefined;
   const facts = approvedPlanFacts(task, state, plan, decisionRef, owner, planBindingDigest, action);
   const result = evaluatePolicyV02(policyFor(facts), action, facts, {
@@ -320,12 +216,7 @@ export async function verifyCheckAdmission(
     planBindingDigest,
     planDecisionRef: decisionRef,
   });
-  if (
-    !result.ok ||
-    result.receipt.result !== 'ALLOWED' ||
-    computeCanonicalSha256((await currentAuthority(port, state)) ?? null) !== computeCanonicalSha256(owner) ||
-    computeCanonicalSha256(executorIdentityOf(assembly)) !== computeCanonicalSha256(executor)
-  )
+  if (!result.ok || result.receipt.result !== 'ALLOWED' || !(await admission.isCurrent()) || computeCanonicalSha256(executorIdentityOf(assembly)) !== computeCanonicalSha256(executor))
     return undefined;
   return buildCommandAdmissionContext({
     task,

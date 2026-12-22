@@ -83,6 +83,12 @@ export function createRealConsoleControl(sessions: ReadonlyMap<string, RealConso
 /** Builds the shared `ConsoleApprovalPort` routing approval presentation and decisions to active sessions. */
 export function createRealConsoleApproval(sessions: ReadonlyMap<string, RealConsoleSession>): ConsoleApprovalPort {
   return {
+    async waitingVersion(experimentId) {
+      const session = sessions.get(experimentId);
+      if (!session || session.terminal) return undefined;
+      const { control } = await session.approvalService.list(session.task.taskId);
+      return !session.terminal && sessions.get(experimentId) === session && control.mode === 'waiting' ? control.version : undefined;
+    },
     presentation(experimentId) {
       const session = sessions.get(experimentId);
       return session ? session.approvalConsole.presentation(experimentId) : { ok: false, status: 'not-found', reasonCode: 'UNKNOWN_EXPERIMENT' };

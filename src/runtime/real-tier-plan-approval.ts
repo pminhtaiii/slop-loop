@@ -95,7 +95,7 @@ export function realTierPlanApproval(owners: RealTierBoundOwners): ApprovalPort 
           action: plan.strategy,
           necessity: plan.diagnosis,
           targets: plan.scopedChanges,
-          consequences: 'Approval permits the scoped repair plan',
+          consequences: 'Risk: HIGH. Approval permits the scoped repair plan',
           verificationStatus: 'Baseline reproduced; repair verification pending',
         },
       });

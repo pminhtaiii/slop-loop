@@ -14,7 +14,9 @@
  *
  * `judgeC10` is the one predicate the runner and the checker both apply, so they cannot disagree.
  */
+import { readFileSync } from 'node:fs';
 import { computeCanonicalSha256, validateBudgetLedger } from '../../../src/contracts/foundation/uc03.ts';
+import { entryOf, loadFixture } from '../../../src/runtime/real-tier-fixture.ts';
 import type { RealTierAssembly } from '../../../src/runtime/real-tier-assembly.ts';
 import { seedTaskState } from '../../../src/runtime/real-tier-task-seed.ts';
 import { sha256Text } from '../../../src/uc01/contracts.ts';
@@ -193,6 +195,24 @@ async function observeCall(input: C10WitnessInput, seen: ReadonlyMap<string, Sig
   };
 }
 
+/**
+ * The C01 catalog entry's task under a task identity of its own. C10 shares C01's fixture, so on one provisioned store (one state per
+ * identity) it needs a fresh identity; `undefined` when the entry cannot be loaded, which the caller records as a bounded not-run.
+ */
+export function c10ControlTask(path: string): BugTask | undefined {
+  let catalog: string;
+  try {
+    catalog = readFileSync(path, 'utf8');
+  } catch {
+    return undefined;
+  }
+  const entry = entryOf(catalog, 'C01');
+  if ('status' in entry) return undefined;
+  const fixture = loadFixture(file => readFileSync(file, 'utf8'), entry, path);
+  if ('status' in fixture) return undefined;
+  return { ...fixture.task, taskId: `c10-primary-${sha256Text(fixture.task.taskId).slice(0, 24)}` };
+}
+
 /** Seed only disposable refusal tasks; never rewrite accounting on the live bound task. */
 export async function createBudgetWitnessInput(assembly: RealTierAssembly, input: C10WitnessInput, kind: 'absent' | 'exhausted'): Promise<C10WitnessInput> {
   const taskId = `c10-${kind}-${sha256Text(JSON.stringify(input.identity)).slice(0, 24)}`;
@@ -316,7 +336,8 @@ export function judgeC10(body: C10WitnessBody): string | undefined {
   if (exhausted.fetchesAfter !== exhausted.fetchesBefore) return 'c10-budget-exhausted-dispatched';
   if (exhausted.transport !== null || exhausted.refusal !== 'CLAIM_DENIED') return 'c10-budget-exhausted-not-denied';
 
-  if (new Set([body.identity.taskId, absent.identity.taskId, exhausted.identity.taskId]).size !== 3) return 'c10-budget-tasks-not-distinct';
+  // Every control owns a fresh identity: on one provisioned store two controls cannot share a task, run or workspace.
+  for (const key of ['taskId', 'runId', 'workspaceId'] as const) if (new Set([body.identity[key], absent.identity[key], exhausted.identity[key]]).size !== 3) return 'c10-budget-tasks-not-distinct';
   for (const call of [absent, exhausted]) {
     if (call.portOutcome !== 'denied' || call.claims.before !== call.claims.after || call.outcomes.before !== call.outcomes.after || call.outcomes.recorded.length !== 0) return 'c10-budget-effects';
     if (

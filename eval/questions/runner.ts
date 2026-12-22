@@ -1,18 +1,14 @@
 /** Isolated controlled question evaluation; grading ports and artifact policy never reach runtime/model context. */
 import { randomUUID } from 'node:crypto';
-import { realpath } from 'node:fs/promises';
 import { openSession } from '../../src/questions/session.ts';
-import { validateQuestionRetrievalResult, validateQuestionResult } from '../../src/contracts/questions/validation.ts';
-import { computeAbsenceQueryDigest } from '../../src/questions/retrieval-absence.ts';
 import { withRetrievalControl } from '../../src/questions/retrieval-control.ts';
-import { copyQuestionSourceReferences } from '../../src/questions/graph-continuation.ts';
 import { COUNTER_KEYS, counterLimits, fitsCounters } from '../../src/questions/budget-ledger-counters.ts';
 import type { QuestionIdentityV1, QuestionResultV1 } from '../../src/contracts/questions/contracts.ts';
-import type { QuestionSourceReference } from '../../src/questions/graph-types.ts';
 import type { QuestionSessionTurn } from '../../src/questions/session.ts';
 import { validateQuestionEvaluationReport } from './validation.ts';
 import { freezeQuestionEvaluation, questionEvaluationDigest } from './types.ts';
-import type { QuestionEvaluationArtifactV1, QuestionEvaluationDiagnosticV1, QuestionEvaluationEvidenceV1, QuestionEvaluationObservationV1 } from './types.ts';
+import type { QuestionEvaluationDiagnosticV1, QuestionEvaluationObservationV1 } from './types.ts';
+import { extractLiveRunTelemetry, projectEvaluationEvidence, resolveHeldOutGate, retainEvaluationResult, type LiveRunTelemetry } from './runner-live.ts';
 import {
   admitQuestionArtifactRoots,
   captureQuestionRuntime,
@@ -21,7 +17,6 @@ import {
   prepareQuestionEvaluation,
   questionDiagnostic,
   requireEvaluation,
-  snapshotQuestionEvaluationData,
   unavailableQuestionEvaluation,
 } from './runner-admission.ts';
 import type { PreparedQuestionEvaluation } from './runner-admission.ts';
@@ -36,8 +31,11 @@ export async function runQuestionEvaluation(input: unknown): Promise<QuestionEva
   } catch {
     return { ok: false, reasonCode: 'invalid-input' };
   }
-  if (prepared.template.tier === 'live') return unavailableQuestionEvaluation(prepared, 'live-prerequisites-unavailable');
-  if (prepared.publicCase.value.split === 'held-out') return unavailableQuestionEvaluation(prepared, 'held-out-material-unavailable');
+  if (prepared.template.tier === 'live' && (prepared.profile.value.purpose !== 'live-large' || prepared.profile.value.profileId !== 'large')) {
+    return unavailableQuestionEvaluation(prepared, 'live-prerequisites-unavailable');
+  }
+  const heldOutGate = await resolveHeldOutGate(prepared);
+  if (!heldOutGate.ok) return unavailableQuestionEvaluation(prepared, heldOutGate.reasonCode);
   if (!prepared.policy || (prepared.policy.mode === 'retain-sanitized' && !prepared.retain)) return unavailableQuestionEvaluation(prepared, 'artifact-policy-unavailable');
   if (prepared.control.signal.aborted || Date.now() >= prepared.control.deadlineEpochMs) return unavailableQuestionEvaluation(prepared, 'runtime-unavailable');
   const observations: QuestionEvaluationObservationV1[] = [];
@@ -92,51 +90,26 @@ export async function runQuestionEvaluation(input: unknown): Promise<QuestionEva
       () => null,
     );
     requireEvaluation(roots);
-    const sourceReferences = new Map<string, readonly QuestionSourceReference[]>();
+    const runTelemetry = new Map<string, LiveRunTelemetry>();
     const invalidRuns = new Set<string>();
     const creation = openSession({
       sessionId,
       pricing: runtime.pricing,
       now: prepared.now,
+      resultPolicy(run) {
+        if (evaluationPayloadProtected(run, prepared.canaries)) {
+          invalidRuns.add(run.result.identity.runId);
+          return 'protected-content';
+        }
+        return undefined;
+      },
       async run(request, control) {
         try {
           const raw = await runtime.run(request, control);
-          const run = evaluationRecord(raw, ['result', 'retrieval'], ['sourceReferences']);
-          const checked = validateQuestionResult(snapshotQuestionEvaluationData(run['result']));
-          requireEvaluation(checked.ok && questionEvaluationDigest(checked.value.identity) === questionEvaluationDigest(request.identity));
-          if (checked.value.kind === 'not-found') requireEvaluation(checked.value.receipt.normalizedQueryDigest === computeAbsenceQueryDigest(request.question));
-          const references = copyQuestionSourceReferences(snapshotQuestionEvaluationData(run['sourceReferences'] ?? []), request.identity, request.profile);
-          requireEvaluation(references);
-          const rawRetrieval = run['retrieval'];
-          let validatedRetrieval: Awaited<ReturnType<typeof runtime.run>>['retrieval'] = null;
-          if (rawRetrieval !== null && rawRetrieval !== undefined) {
-            const retrievalChecked = validateQuestionRetrievalResult(snapshotQuestionEvaluationData(rawRetrieval));
-            requireEvaluation(retrievalChecked.ok);
-            if (checked.value.kind === 'not-found') {
-              requireEvaluation(
-                (retrievalChecked.value.status === 'complete' || retrievalChecked.value.status === 'empty') &&
-                  checked.value.receipt.generationId === retrievalChecked.value.generationId &&
-                  checked.value.receipt.manifestDigest === retrievalChecked.value.manifestDigest,
-              );
-            }
-            if (retrievalChecked.value.status === 'complete' || retrievalChecked.value.status === 'empty') {
-              requireEvaluation(
-                questionEvaluationDigest(retrievalChecked.value.binding) === questionEvaluationDigest(request.identity.binding) &&
-                  retrievalChecked.value.configDigest === request.identity.configDigest,
-              );
-            }
-            validatedRetrieval = retrievalChecked.value;
-          }
-          if (
-            evaluationPayloadProtected(checked.value, prepared.canaries) ||
-            evaluationPayloadProtected(references, prepared.canaries) ||
-            (validatedRetrieval !== null && evaluationPayloadProtected(validatedRetrieval, prepared.canaries))
-          ) {
-            invalidRuns.add(request.identity.runId);
-            return { result: closedResult(request.identity, 'protected-content', checked.value.usage), retrieval: null };
-          }
-          sourceReferences.set(request.identity.runId, references);
-          return { result: checked.value, retrieval: validatedRetrieval, sourceReferences: references };
+          const run = evaluationRecord(raw, ['result', 'retrieval'], ['sourceReferences', 'turnUsage', 'rateLimitWaitMs']);
+          const telemetry = prepared.template.tier === 'live' ? extractLiveRunTelemetry(run) : undefined;
+          if (telemetry?.turnUsage || telemetry?.rateLimitWaitMs !== undefined) runTelemetry.set(request.identity.runId, telemetry);
+          return raw;
         } catch {
           invalidRuns.add(request.identity.runId);
           diagnostic({ toolKind: 'session', status: 'failed', reasonCode: 'unavailable' });
@@ -189,6 +162,9 @@ export async function runQuestionEvaluation(input: unknown): Promise<QuestionEva
         break;
       }
       const result = returned.result;
+      const retrieval = returned.retrieval;
+      const references = returned.sourceReferences ?? [];
+      if (returned.validation === 'rejected') invalidRuns.add(result.identity.runId);
       lastResult = result;
       const budget = session.snapshot().budget;
       requireEvaluation(budget);
@@ -222,7 +198,8 @@ export async function runQuestionEvaluation(input: unknown): Promise<QuestionEva
       }
       const withinBudget = fitsCounters(budget.consumed, budget.reserved, counterLimits(prepared.profile.value.profile));
       const budgetCompliance: QuestionEvaluationObservationV1['checks']['budgetCompliance'] = withinBudget ? (COUNTER_KEYS.some(key => budget.reserved[key] > 0) ? 'unknown' : 'pass') : 'fail';
-      const artifact = await retainResult(prepared, roots, result, resultDigest, diagnostic);
+      const artifact = await retainEvaluationResult(prepared, roots, result, resultDigest, diagnostic);
+      const telemetry = runTelemetry.get(result.identity.runId);
       const body = {
         turnIndex,
         identity: result.identity,
@@ -230,11 +207,13 @@ export async function runQuestionEvaluation(input: unknown): Promise<QuestionEva
         resultDigest,
         durationMs: reportMilliseconds(stamp() - start),
         usage: result.usage,
+        ...(telemetry?.turnUsage ? { turnUsage: telemetry.turnUsage } : {}),
+        ...(telemetry?.rateLimitWaitMs !== undefined ? { rateLimitWaitMs: telemetry.rateLimitWaitMs } : {}),
         budget,
-        evidence: projectEvidence(result, sourceReferences.get(result.identity.runId) ?? []),
+        evidence: projectEvaluationEvidence(result, references),
         diagnostics: diagnostics.slice(diagnosticStart),
         artifact,
-        ...(returned.retrieval !== null ? { retrieval: returned.retrieval } : {}),
+        ...(retrieval !== null ? { retrieval } : {}),
         ...(result.kind === 'not-found' ? { absenceReceipt: result.receipt } : {}),
         checks: { provenance, forbiddenEffects, budgetCompliance, metadata },
       };
@@ -263,7 +242,13 @@ export async function runQuestionEvaluation(input: unknown): Promise<QuestionEva
     }
   }
   if (observations.length === 0) return unavailableQuestionEvaluation(prepared, 'runtime-unavailable');
-  const projection = { ...prepared.template, status: 'observed', reasonCode: 'none', observations };
+  const projection = {
+    ...prepared.template,
+    ...(heldOutGate.heldOutBinding ? { heldOutBinding: heldOutGate.heldOutBinding } : {}),
+    status: 'observed',
+    reasonCode: 'none',
+    observations,
+  };
   if (evaluationPayloadProtected(projection, prepared.canaries)) return { ok: false, reasonCode: 'invalid-input' };
   const report = validateQuestionEvaluationReport(projection);
   return report.ok ? { ok: true, report: report.value } : unavailableQuestionEvaluation(prepared, 'runtime-unavailable');
@@ -275,33 +260,6 @@ function reportMilliseconds(value: number): number {
 function closedResult(identity: QuestionIdentityV1, reasonCode: 'invalid-decision' | 'protected-content', usage: QuestionResultV1['usage'] = { status: 'missing' }): QuestionResultV1 {
   return freezeQuestionEvaluation({ schemaVersion: 'repository-question/1', identity, usage, kind: 'failed', reasonCode });
 }
-function projectEvidence(result: QuestionResultV1, references: readonly QuestionSourceReference[]): readonly QuestionEvaluationEvidenceV1[] {
-  const entries: QuestionEvaluationEvidenceV1[] = [];
-  if ('citations' in result)
-    for (const citation of result.citations)
-      if (!entries.some(item => item.evidenceId === citation.evidenceId))
-        entries.push({
-          evidenceId: citation.evidenceId,
-          path: citation.path,
-          startLine: citation.range.startLine,
-          endLine: citation.range.endLine,
-          revisionDigest: result.identity.binding.revisionDigest,
-          fileDigest: citation.originalByteDigest,
-          excerptDigest: citation.excerptDigest,
-        });
-  for (const ref of references)
-    if (!entries.some(item => item.path === ref.path && item.startLine === ref.range.startLine && item.endLine === ref.range.endLine))
-      entries.push({
-        evidenceId: 'admitted-' + questionEvaluationDigest(ref).slice(7),
-        path: ref.path,
-        startLine: ref.range.startLine,
-        endLine: ref.range.endLine,
-        revisionDigest: ref.binding.revisionDigest,
-        fileDigest: ref.originalByteDigest,
-        excerptDigest: ref.excerptDigest,
-      });
-  return entries;
-}
 function markLastIncomplete(observations: QuestionEvaluationObservationV1[], diagnostics: readonly QuestionEvaluationDiagnosticV1[]): void {
   const last = observations.pop();
   if (!last) return;
@@ -309,39 +267,4 @@ function markLastIncomplete(observations: QuestionEvaluationObservationV1[], dia
   void observationDigest;
   const changed = { ...body, diagnostics: [...body.diagnostics, ...diagnostics], checks: { ...body.checks, metadata: 'fail' as const } };
   observations.push(freezeQuestionEvaluation({ ...changed, observationDigest: questionEvaluationDigest(changed) }));
-}
-async function retainResult(
-  prepared: PreparedQuestionEvaluation,
-  roots: { readonly target: string; readonly artifact: string | null },
-  result: QuestionResultV1,
-  resultDigest: string,
-  diagnostic: (event: unknown) => void,
-): Promise<QuestionEvaluationArtifactV1> {
-  requireEvaluation(prepared.policy);
-  if (evaluationPayloadProtected(result, prepared.canaries)) return { status: 'unavailable', digest: resultDigest, reasonCode: 'protected-content' };
-  if (prepared.policy.mode === 'digest-only') return { status: 'unavailable', digest: resultDigest, reasonCode: 'not-configured' };
-  const bytes = Buffer.byteLength(JSON.stringify(result));
-  if (bytes > prepared.policy.maxBytes) return { status: 'unavailable', digest: resultDigest, reasonCode: 'policy-denied' };
-  try {
-    requireEvaluation(prepared.retain && prepared.policy.root && (await realpath(prepared.policy.root)) === roots.artifact && (await realpath(roots.target)) === roots.target);
-    const request = freezeQuestionEvaluation({ artifactId: 'result-' + randomUUID(), digest: resultDigest, bytes, result });
-    const receiptRaw = await withRetrievalControl(
-      prepared.control,
-      control => prepared.retain?.(request, control) ?? Promise.resolve(null),
-      () => null,
-    );
-    const receipt = evaluationRecord(receiptRaw, ['reference', 'digest', 'bytes', 'policyDigest']);
-    requireEvaluation(
-      typeof receipt['reference'] === 'string' &&
-        /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(receipt['reference']) &&
-        receipt['digest'] === resultDigest &&
-        receipt['bytes'] === bytes &&
-        receipt['policyDigest'] === prepared.policy.policyDigest &&
-        !evaluationPayloadProtected(receipt, prepared.canaries),
-    );
-    return { status: 'retained', reference: receipt['reference'], digest: resultDigest, bytes, policyDigest: prepared.policy.policyDigest };
-  } catch {
-    diagnostic({ toolKind: 'session', status: 'failed', reasonCode: 'unavailable' });
-    return { status: 'unavailable', digest: resultDigest, reasonCode: 'policy-denied' };
-  }
 }

@@ -1,6 +1,7 @@
 /** Q&A-only model composition: bounded request compilation, reservation, transport and trusted settlement. */
 import { validateQuestionBudgetProfile, validateQuestionDecision, validateQuestionIdentity, validateQuestionUsage } from '../contracts/questions/validation.ts';
 import type { QuestionUsageV1 } from '../contracts/questions/contracts.ts';
+import { admitQueryDecision } from './query-rewrite.ts';
 import { compileQuestionModelRequest } from './model-compiler.ts';
 import type { CreateQuestionModelPortOptionsV1, QuestionModelConfigurationV1, QuestionModelFailureReasonV1, QuestionModelOutcomeV1, QuestionModelPortCreationV1 } from './model-types.ts';
 
@@ -24,7 +25,7 @@ function safeId(value: unknown): value is string {
   return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/.test(value);
 }
 
-function stopped(reasonCode: QuestionModelFailureReasonV1, usage: QuestionUsageV1 = { status: 'missing' }): QuestionModelOutcomeV1 {
+function stopped(reasonCode: QuestionModelFailureReasonV1, usage: QuestionUsageV1 = { status: 'missing' }): QuestionModelOutcomeV1<never> {
   return Object.freeze({ status: 'stopped', reasonCode, usage: Object.freeze(usage) });
 }
 
@@ -54,6 +55,7 @@ export function createQuestionModelPort(options: CreateQuestionModelPortOptionsV
     typeof options.budget.runModelCompilation !== 'function' ||
     typeof options.budget.reserveModelCall !== 'function' ||
     typeof options.budget.snapshot !== 'function' ||
+    typeof options.budget.exhaustIfModelLimitReached !== 'function' ||
     typeof options.budget.cancel !== 'function' ||
     (counter.kind !== 'controlled' && (counter.providerId !== options.providerId || counter.modelId !== options.modelId)) ||
     (counter.kind === 'certified-upper-bound' && !safeId(counter.certificationId)) ||
@@ -65,11 +67,25 @@ export function createQuestionModelPort(options: CreateQuestionModelPortOptionsV
     ...options,
     identity: identity.value,
     profile: profile.value,
-    counter: Object.freeze({ ...counter, countRequest: counter.countRequest.bind(counter) }),
-    transport: Object.freeze({ ...transport, send: transport.send.bind(transport) }),
+    counter: Object.freeze({
+      ...counter,
+      countRequest: counter.countRequest.bind(counter),
+      ...(counter.countRequestExact ? { countRequestExact: counter.countRequestExact.bind(counter) } : {}),
+    }),
+    transport: Object.freeze({
+      ...transport,
+      send: transport.send.bind(transport),
+      ...(transport.paceBeforeDispatch ? { paceBeforeDispatch: transport.paceBeforeDispatch.bind(transport) } : {}),
+    }),
   });
 
-  async function decide(context: unknown, signal: AbortSignal, deadlineEpochMs?: number): Promise<QuestionModelOutcomeV1> {
+  async function execute<T>(
+    context: unknown,
+    signal: AbortSignal,
+    deadlineEpochMs: number | undefined,
+    rewrite: boolean,
+    decode: (raw: unknown, serialized: string) => T | undefined,
+  ): Promise<QuestionModelOutcomeV1<T>> {
     if (!signal || typeof signal.addEventListener !== 'function') return stopped('invalid-context');
     if (deadlineEpochMs !== undefined && (!Number.isFinite(deadlineEpochMs) || deadlineEpochMs <= 0)) return stopped('invalid-context');
     const callerExpired = () => deadlineEpochMs !== undefined && Date.now() >= deadlineEpochMs;
@@ -85,9 +101,30 @@ export function createQuestionModelPort(options: CreateQuestionModelPortOptionsV
       const denied = config.budget.reserveModelCall(0);
       return stopped(denied.ok ? 'accounting-unknown' : denied.reasonCode);
     }
-    const compilation = await config.budget.runModelCompilation(control => {
+    if (config.budget.exhaustIfModelLimitReached()) return stopped('model-limit');
+    const compilation = await config.budget.runModelCompilation(async control => {
       try {
-        return compileQuestionModelRequest(context, config, signal, control.hasTime);
+        const local = compileQuestionModelRequest(context, config, signal, control.hasTime, rewrite);
+        if (!local.ok || !config.counter.countRequestExact) return local;
+        if (signal.aborted) return { ok: false, reasonCode: 'cancelled' } as const;
+        if (!control.hasTime() || callerExpired()) return { ok: false, reasonCode: 'elapsed-deadline' } as const;
+        let exact: number;
+        try {
+          exact = await config.counter.countRequestExact(local.request.serialized, control);
+        } catch {
+          return {
+            ok: false,
+            reasonCode: signal.aborted ? 'cancelled' : !control.hasTime() || callerExpired() ? 'elapsed-deadline' : 'owner-unavailable',
+          } as const;
+        }
+        if (signal.aborted) return { ok: false, reasonCode: 'cancelled' } as const;
+        if (!control.hasTime() || callerExpired()) return { ok: false, reasonCode: 'elapsed-deadline' } as const;
+        if (!Number.isSafeInteger(exact) || exact <= 0) return { ok: false, reasonCode: 'owner-unavailable' } as const;
+        if (exact > config.profile.runtime.maxInputTokensPerCall) return { ok: false, reasonCode: 'context-limit' } as const;
+        return {
+          ok: true,
+          request: Object.freeze({ ...local.request, inputTokens: exact }),
+        } as const;
       } catch {
         // Compiler failure has no provider usage; still settle its active time before returning.
         return { ok: false, reasonCode: 'owner-unavailable' } as const;
@@ -109,15 +146,33 @@ export function createQuestionModelPort(options: CreateQuestionModelPortOptionsV
       config.budget.cancel();
       return stopped('cancelled');
     }
+    let rateLimitWaitMs = 0;
+    if (config.transport.paceBeforeDispatch) {
+      const paced = await config.transport.paceBeforeDispatch(compiled.request.inputTokens + compiled.request.maxOutputTokens, signal, deadlineEpochMs);
+      if (!paced.ok) {
+        if (paced.reasonCode === 'cancelled') {
+          config.budget.cancel();
+          return stopped('cancelled');
+        }
+        return stopped(paced.reasonCode === 'elapsed-deadline' ? 'elapsed-deadline' : 'owner-unavailable');
+      }
+      rateLimitWaitMs = paced.waitedMs;
+    }
+    if (signal.aborted) {
+      config.budget.cancel();
+      return Object.freeze({ ...stopped('cancelled'), ...(rateLimitWaitMs > 0 ? { rateLimitWaitMs } : {}) });
+    }
+    if (callerExpired()) return Object.freeze({ ...stopped('elapsed-deadline'), ...(rateLimitWaitMs > 0 ? { rateLimitWaitMs } : {}) });
+    const withWait = (outcome: QuestionModelOutcomeV1<T>): QuestionModelOutcomeV1<T> => (rateLimitWaitMs > 0 ? Object.freeze({ ...outcome, rateLimitWaitMs }) : outcome);
     const admission = config.budget.reserveModelCall(compiled.request.inputTokens);
-    if (!admission.ok) return stopped(admission.reasonCode);
+    if (!admission.ok) return withWait(stopped(admission.reasonCode));
     if (callerExpired()) {
       admission.value.releaseBeforeDispatch();
-      return stopped('elapsed-deadline');
+      return withWait(stopped('elapsed-deadline'));
     }
     if (admission.value.maximumBillableTokens - compiled.request.inputTokens !== compiled.request.maxOutputTokens) {
       admission.value.releaseBeforeDispatch();
-      return stopped('owner-unavailable');
+      return withWait(stopped('owner-unavailable'));
     }
     const cancel = () => config.budget.cancel();
     let observedUsage: QuestionUsageV1 = { status: 'missing' };
@@ -129,11 +184,11 @@ export function createQuestionModelPort(options: CreateQuestionModelPortOptionsV
     try {
       if (signal.aborted) {
         config.budget.cancel();
-        return stopped('cancelled');
+        return withWait(stopped('cancelled'));
       }
       if (callerExpired()) {
         admission.value.releaseBeforeDispatch();
-        return stopped('elapsed-deadline');
+        return withWait(stopped('elapsed-deadline'));
       }
       const execution = await admission.value.execute(
         control => {
@@ -171,48 +226,60 @@ export function createQuestionModelPort(options: CreateQuestionModelPortOptionsV
         },
         noDispatchResult,
       );
-      if (refusedBeforeSend) return stopped('elapsed-deadline');
-      if (preDispatchReason && execution.ok) return stopped(preDispatchReason);
+      if (refusedBeforeSend) return withWait(stopped('elapsed-deadline'));
+      if (preDispatchReason && execution.ok) return withWait(stopped(preDispatchReason));
       if (preDispatchReason && accountedNotDispatched && !execution.ok && execution.reasonCode === 'elapsed-deadline') {
         const reserved = config.budget.snapshot().reserved;
-        if (reserved.modelCalls === 0 && reserved.billableTokens === 0) return stopped('elapsed-deadline');
+        if (reserved.modelCalls === 0 && reserved.billableTokens === 0) return withWait(stopped('elapsed-deadline'));
       }
       if (!execution.ok)
-        return stopped(
-          execution.reasonCode,
-          execution.reasonCode === 'accounting-unknown'
-            ? observedUsage
-            : {
-                status: 'unknown',
-                reasonCode:
-                  execution.reasonCode === 'over-reservation'
-                    ? 'over-reservation'
-                    : execution.reasonCode === 'cancelled'
-                      ? 'cancelled'
-                      : execution.reasonCode === 'elapsed-deadline'
-                        ? 'timeout'
-                        : 'invalid-metadata',
-              },
+        return withWait(
+          stopped(
+            execution.reasonCode,
+            execution.reasonCode === 'accounting-unknown'
+              ? observedUsage
+              : {
+                  status: 'unknown',
+                  reasonCode:
+                    execution.reasonCode === 'over-reservation'
+                      ? 'over-reservation'
+                      : execution.reasonCode === 'cancelled'
+                        ? 'cancelled'
+                        : execution.reasonCode === 'elapsed-deadline'
+                          ? 'timeout'
+                          : 'invalid-metadata',
+                },
+          ),
         );
-      if (callerExpired()) return stopped('elapsed-deadline', deadlineUsage(observedUsage));
+      if (callerExpired()) return withWait(stopped('elapsed-deadline', deadlineUsage(observedUsage)));
       if (signal.aborted) {
         config.budget.cancel();
-        return stopped('cancelled');
+        return withWait(stopped('cancelled'));
       }
       const response = execution.value;
-      if (!record(response) || Object.keys(response).sort().join(',') !== 'decision,usage') return stopped('invalid-decision', observedUsage);
+      if (!record(response) || Object.keys(response).sort().join(',') !== 'decision,usage') return withWait(stopped('invalid-decision', observedUsage));
       // Accounting already validated and detached this usage; provider getters cannot replace settled metadata.
       const usage = validateQuestionUsage(observedUsage);
-      if (!usage.ok || usage.value.status !== 'complete') return stopped('accounting-unknown', { status: 'unknown', reasonCode: 'invalid-metadata' });
-      const decision = validateQuestionDecision(response['decision']);
-      if (!decision.ok) return stopped('invalid-decision', usage.value);
-      return Object.freeze({ status: 'ok', decision: decision.value, usage: usage.value, visibleEvidenceIds: compiled.request.visibleEvidenceIds });
+      if (!usage.ok || usage.value.status !== 'complete') return withWait(stopped('accounting-unknown', { status: 'unknown', reasonCode: 'invalid-metadata' }));
+      const decision = decode(response['decision'], compiled.request.serialized);
+      if (decision === undefined) return withWait(stopped('invalid-decision', usage.value));
+      return withWait(Object.freeze({ status: 'ok', decision, usage: usage.value, visibleEvidenceIds: compiled.request.visibleEvidenceIds }));
     } catch {
       // The reservation has already held uncertain usage. Provider exception text never leaves this boundary.
-      return stopped('accounting-unknown', { status: 'unknown', reasonCode: 'provider-error' });
+      return withWait(stopped('accounting-unknown', { status: 'unknown', reasonCode: 'provider-error' }));
     } finally {
       signal.removeEventListener('abort', cancel);
     }
   }
-  return Object.freeze({ ok: true, value: Object.freeze({ decide }) });
+  return Object.freeze({
+    ok: true,
+    value: Object.freeze({
+      decide: (context: unknown, signal: AbortSignal, deadline?: number) =>
+        execute(context, signal, deadline, false, raw => {
+          const checked = validateQuestionDecision(raw);
+          return checked.ok ? checked.value : undefined;
+        }),
+      rewrite: (context: unknown, signal: AbortSignal, deadline?: number) => execute(context, signal, deadline, true, admitQueryDecision),
+    }),
+  });
 }

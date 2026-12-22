@@ -1,7 +1,15 @@
 import type { WorkspaceEffectScope } from './docker-workspace-types.ts';
+import {
+  consequentialForAdmission,
+  openConsequentialExecution,
+  closeConsequentialExecution,
+  spendConsequential,
+  verifyConsequentialEffect,
+  settleConsequential,
+  linkConsequentialOutcome,
+} from './consequential-command-registry.ts';
 import { withinRepositoryWorkspace } from './repository-read.ts';
 import type { CheckDefinition, CheckResult } from '../contracts/foundation/uc03.ts';
-import { isApprovedPlanPatchV02, validateAttemptReceiptV02 } from '../contracts/foundation/uc03/v02/attempt.ts';
 import type {
   RepositoryCommandResultV02,
   RepositoryExecutionReceiptV02,
@@ -15,14 +23,12 @@ import type {
 import type { ControlledRepositoryToolsOptions, RepositoryAttemptStartRecoveryResultV02 } from './repository-types.ts';
 import type { ExecutionLimits, RunCommandAction } from '../contracts/foundation/uc03/v01/types.ts';
 import { dockerCommandView } from './repository-admission.ts';
-import { assertCurrentCommandFenceV02, matchesRepositoryAttemptV02, matchesRepositoryIdentityV02, validateRepositoryClaimV02 } from './repository-claim-lifecycle.ts';
+import { beginRepositoryAttemptWithClaim, assertCurrentCommandFenceV02, matchesRepositoryIdentityV02 } from './repository-claim-lifecycle.ts';
 import type { DockerWorkspaceManager, StructuredCommandExecutor, StructuredExecutionResult } from './docker-workspace.ts';
 import { bindCheckToAdmission, bindCommandToAdmission, commandExecutionLimits, snapshotRepositoryAdmission } from './repository-admission.ts';
 import { ClaimClosurePendingError, RepositoryAttemptStartPendingError, RepositoryClaimLifecycleV02 } from './repository-claim-lifecycle.ts';
 import { createCommandOutcomeReceipt, normalizeCommandResult, RepositoryOutcomeRecoveryV02 } from './repository-command-outcome.ts';
 import { RepositoryAttemptStartRecoveryV02 } from './repository-attempt-start-recovery.ts';
-
-const noopCallback = (): void => undefined;
 
 export class CommandOutcomePendingError extends Error {
   readonly attemptId: string;
@@ -34,45 +40,7 @@ export class CommandOutcomePendingError extends Error {
   }
 }
 
-export async function beginRepositoryAttempt(
-  statePort: StatePortV02,
-  context: RepositoryAdmissionContextV02,
-  executorIdentity: ExecutorIdentityV02,
-  _isRepairPatch: boolean,
-  beforeBeginAttempt: () => void,
-): Promise<AttemptReceiptV02> {
-  return (await beginRepositoryAttemptWithClaim(statePort, context, executorIdentity, _isRepairPatch, beforeBeginAttempt)).attempt;
-}
-
-/** The admission defines progression; retain the legacy flag. */
-export async function beginRepositoryAttemptWithClaim(
-  statePort: StatePortV02,
-  context: RepositoryAdmissionContextV02,
-  executorIdentity: ExecutorIdentityV02,
-  _isRepairPatch: boolean,
-  beforeBeginAttempt: () => void,
-  onClaim: (claim: ClaimReceiptV02) => void | Promise<void> = noopCallback,
-  onBeginAttempt: () => void = noopCallback,
-): Promise<{ readonly claim: ClaimReceiptV02; readonly attempt: AttemptReceiptV02 }> {
-  const claimInput: unknown = await statePort.claim(context);
-  const claim = validateRepositoryClaimV02(claimInput, context);
-  if (!claim) throw new Error('CLAIM_DENIED: StatePort returned a mismatched repository claim');
-
-  await onClaim(claim);
-  beforeBeginAttempt();
-  onBeginAttempt();
-  const attemptInput: unknown = await statePort.beginAttempt(claim.claimId, executorIdentity);
-  const result = validateAttemptReceiptV02(attemptInput, {
-    expectedTaskId: context.taskId,
-    expectedClaimId: claim.claimId,
-    isRepairPatch: isApprovedPlanPatchV02(context),
-  });
-  if (!result.ok || !matchesRepositoryAttemptV02(result.value, claim, executorIdentity)) {
-    throw new Error('BEGIN_ATTEMPT_DENIED: StatePort returned a mismatched attempt receipt');
-  }
-  return { claim, attempt: attemptInput as AttemptReceiptV02 };
-}
-
+export { beginRepositoryAttempt, beginRepositoryAttemptWithClaim } from './repository-claim-lifecycle.ts';
 export { assertCurrentPatchFence } from './docker-workspace-activity.ts';
 
 export { isPatchReceiverResult, type PatchReceiverResult } from './repository-patch-result.ts';
@@ -97,12 +65,19 @@ export function executeAdmittedCommand(options: AdmittedCommandOptions): Promise
 }
 async function executeWithin(options: AdmittedCommandOptions, operation?: WorkspaceEffectScope): Promise<StructuredExecutionResult & { readonly executionReceipt: RepositoryExecutionReceiptV02 }> {
   const { manager, commandExecutor, statePort, context, action } = options;
-  const lease = await manager.acquireReadLease(context.workspaceId, context.canonicalRevision, operation);
+  const capability = consequentialForAdmission(manager, context);
+  const lease = await (capability
+    ? manager.acquireWriteLease(context.workspaceId, context.canonicalRevision, operation)
+    : manager.acquireReadLease(context.workspaceId, context.canonicalRevision, operation));
+  const borrower = capability ? manager.borrowExclusiveLease(lease, context.actionDigest, operation) : undefined;
+  if (capability && borrower) openConsequentialExecution(capability, borrower, operation);
+  const consequential = capability && borrower ? { capability, borrower, scope: operation, context } : undefined;
   let current: { readonly claim: ClaimReceiptV02; readonly attempt: AttemptReceiptV02 } | undefined;
   let claimed: ClaimReceiptV02 | undefined;
   let executorIdentity: ExecutorIdentityV02 | undefined;
   let attemptBeginStarted = false;
   let keepLease = false;
+  let canonicalSettled = false;
   try {
     const identity: ExecutorIdentityV02 = {
       adapterIdentity: commandExecutor.getAdapterIdentity(),
@@ -111,7 +86,7 @@ async function executeWithin(options: AdmittedCommandOptions, operation?: Worksp
       payloadDigest: context.actionDigest,
     };
     executorIdentity = identity;
-    assertCurrentCommandFenceV02(manager, commandExecutor, lease, context.workspaceId, identity, options.adapterIdentity, options.processIncarnation, options.fencingGeneration);
+    assertCurrentCommandFenceV02(manager, commandExecutor, lease, context.workspaceId, identity, options.adapterIdentity, options.processIncarnation, options.fencingGeneration, consequential);
 
     const activeView = manager.getActiveCommandView(context.workspaceId);
     // Compare views in the manager's v0.1 representation.
@@ -133,7 +108,7 @@ async function executeWithin(options: AdmittedCommandOptions, operation?: Worksp
       context,
       identity,
       false,
-      () => assertCurrentCommandFenceV02(manager, commandExecutor, lease, context.workspaceId, identity, options.adapterIdentity, options.processIncarnation, options.fencingGeneration),
+      () => assertCurrentCommandFenceV02(manager, commandExecutor, lease, context.workspaceId, identity, options.adapterIdentity, options.processIncarnation, options.fencingGeneration, consequential),
       claim => {
         claimed = claim;
       },
@@ -154,7 +129,11 @@ async function executeWithin(options: AdmittedCommandOptions, operation?: Worksp
         })
       : undefined;
     try {
-      assertCurrentCommandFenceV02(manager, commandExecutor, lease, context.workspaceId, identity, options.adapterIdentity, options.processIncarnation, options.fencingGeneration);
+      assertCurrentCommandFenceV02(manager, commandExecutor, lease, context.workspaceId, identity, options.adapterIdentity, options.processIncarnation, options.fencingGeneration, consequential);
+      if (capability && borrower) {
+        manager.bindBorrowedAttempt(borrower, current.attempt.attemptId);
+        await spendConsequential(capability, context, current.claim, current.attempt);
+      }
       const result = await commandExecutor.execute({
         workspaceId: context.workspaceId,
         operation,
@@ -163,18 +142,33 @@ async function executeWithin(options: AdmittedCommandOptions, operation?: Worksp
         view: dockerCommandView(context),
         attempt: current.attempt,
         context,
+        consequentialCapability: capability,
+        borrowedExclusiveLease: borrower,
         ...(abortController ? { signal: abortController.signal } : {}),
         ...(options.onExecutionStarted ? { onExecutionStarted: options.onExecutionStarted } : {}),
       });
       const normalized = normalizeCommandResult(result);
-      const outcome = createCommandOutcomeReceipt(current.claim, current.attempt, context, normalized ? 'observed' : 'uncertain', normalized ?? undefined);
+      if (capability) {
+        if (!normalized || result.exitCode !== 0 || result.timedOut || result.outcome !== 'success' || abortController?.signal.aborted) throw new Error('CONSEQUENTIAL_OUTCOME_UNCERTAIN');
+        await verifyConsequentialEffect(capability, current.attempt.attemptId);
+      }
+      const diagnostic = createCommandOutcomeReceipt(current.claim, current.attempt, context, normalized ? 'observed' : 'uncertain', normalized ?? undefined);
+      const outcome = capability ? linkConsequentialOutcome(capability, diagnostic) : diagnostic;
       const recorded = await options.outcomeRecovery.record(lease, context, current.claim, current.attempt, outcome);
-      if (outcome.outcome === 'observed' && recorded.outcome === 'settled')
-        return { ...result, executionReceipt: { claim: current.claim, attempt: current.attempt, outcome, settlement: recorded as typeof recorded & { readonly outcome: 'settled' } } };
+      if (outcome.outcome === 'observed' && recorded.outcome === 'settled') {
+        canonicalSettled = true;
+        const executionReceipt = { claim: current.claim, attempt: current.attempt, outcome, settlement: recorded as typeof recorded & { readonly outcome: 'settled' } };
+        if (capability) await settleConsequential(capability, executionReceipt);
+        return { ...result, executionReceipt };
+      }
       keepLease = true;
       throw new CommandOutcomePendingError(current.attempt.attemptId);
     } catch (error: unknown) {
-      if (abortController?.signal.aborted && error instanceof Error && error.message.startsWith('COMMAND_CANCELLED:')) {
+      if (capability && canonicalSettled) {
+        keepLease = true;
+        throw new CommandOutcomePendingError(current.attempt.attemptId);
+      }
+      if (!capability && abortController?.signal.aborted && error instanceof Error && error.message.startsWith('COMMAND_CANCELLED:')) {
         throw error;
       }
       if (options.outcomeRecovery.hasPending(current.attempt.attemptId)) {
@@ -214,6 +208,8 @@ async function executeWithin(options: AdmittedCommandOptions, operation?: Worksp
     }
     throw error;
   } finally {
+    if (borrower) manager.closeBorrowedExclusiveLease(borrower);
+    if (capability) closeConsequentialExecution(capability);
     if (!keepLease && (!claimed || !options.claimLifecycle.hasPending(claimed.claimId)) && (!current || !options.outcomeRecovery.hasPending(current.attempt.attemptId))) await lease.release();
   }
 }

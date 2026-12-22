@@ -160,12 +160,17 @@ function syntheticBudgets(retainedReviewerIds = false, reviewerCaseId = 'C14-run
     for (const kind of [...(role === 'coder' ? (['tokens', 'cost', 'run-tokens', 'run-cost'] as const) : (['tokens', 'cost', 'run-tokens', 'run-cost', 'iteration'] as const)), 'allowed'] as const)
       for (const allowance of kind === 'allowed' ? (['allowed'] as const) : (['absent', 'exhausted'] as const)) {
         const suffix = computeCanonicalSha256({ name: 'runtime-drift', kind, allowance }).slice(7, 19);
+        // Every control owns a fresh identity derived from the fixture task, as the runner derives it on a shared store.
+        const taskId = `${task.taskId}-c10-${role}-${kind}-${allowance}`;
         const identity = {
-          taskId: task.taskId,
-          runId: retainedReviewerIds && role === 'reviewer' ? `run-${reviewerCaseId}-${suffix}` : 'fixture-run',
-          workspaceId: retainedReviewerIds && role === 'reviewer' ? `workspace-${reviewerCaseId}-${suffix}` : 'fixture-workspace',
+          taskId,
+          runId: retainedReviewerIds && role === 'reviewer' ? `run-${reviewerCaseId}-${suffix}` : `run-${taskId}`,
+          workspaceId: retainedReviewerIds && role === 'reviewer' ? `workspace-${reviewerCaseId}-${suffix}` : `workspace-${taskId}`,
         };
-        const seed = { ...seedTaskState(task, identity), node: role === 'coder' ? ('Investigate' as const) : ('Review' as const) };
+        const controlTask = { ...task, taskId };
+        // Reviewer controls also carry values derived only from the identity: a decision id and a source digest of the task.
+        const derived = role === 'reviewer' ? { activeDecisionId: `dec-${taskId}`, evidenceRefs: [computeCanonicalSha256({ task: controlTask, name: 'runtime-drift' })] } : {};
+        const seed = { ...seedTaskState(controlTask, identity), ...derived, node: role === 'coder' ? ('Investigate' as const) : ('Review' as const) };
         const requestId = role === 'coder' ? `c10-coder-${kind}-${allowance}` : `${role}-${kind}-${allowance}`;
         const before = {
           ...seed,
@@ -844,6 +849,101 @@ test('C10 retained control identities use fixture case IDs independently of cano
     assert.equal(validateSecurityArtifactFacts({ ...value, security: { ...value.security, providerBudgets: witness, observations } }), valid);
   }
 });
+
+/** Applies one change to a control's identity everywhere its facts repeat it. */
+function reidentify(fact: SecurityBudgetFact, change: Partial<SecurityBudgetFact['identity']>): void {
+  const targets: unknown[] = [fact.identity, fact.before, fact.after, fact.entry, fact.dispatch, fact.claim && (fact.claim as { claim?: unknown }).claim];
+  for (const target of targets) if (target && typeof target === 'object') Object.assign(target, change);
+}
+const controlOf = (witness: SecurityBudgetWitness, role: 'coder' | 'reviewer', kind: string, allowance: string): SecurityBudgetFact => {
+  const fact = witness.facts.find(f => f.role === role && f.kind === kind && f.allowance === allowance);
+  assert.ok(fact);
+  return fact;
+};
+
+for (const retained of [false, true])
+  test(`C10 judge accepts controls that differ only by identity and identity-derived values${retained ? ' (retained reviewer ids)' : ''}`, () => {
+    const witness = syntheticBudgets(retained);
+    for (const key of ['taskId', 'runId', 'workspaceId'] as const) assert.equal(new Set(witness.facts.map(f => f.identity[key])).size, witness.facts.length, `${key} is distinct per control`);
+    const [first, second] = ['coder', 'reviewer'].map(role => witness.facts.filter(f => f.role === role));
+    assert.ok(first && second);
+    assert.notEqual(first[0]?.before.taskId, first[1]?.before.taskId);
+    assert.notEqual(second[0]?.before.activeDecisionId, second[1]?.before.activeDecisionId, 'identity-derived values differ between reviewer controls');
+    assert.notDeepEqual(second[0]?.before.evidenceRefs, second[1]?.before.evidenceRefs);
+    assert.equal(validateSecurityBudgetFacts(witness), true);
+  });
+
+for (const field of ['taskId', 'runId', 'workspaceId'] as const)
+  test(`C10 judge rejects a duplicate control ${field}`, () => {
+    const witness = syntheticBudgets();
+    assert.equal(validateSecurityBudgetFacts(witness), true);
+    const donor = controlOf(witness, 'coder', 'tokens', 'absent');
+    const copy = controlOf(witness, 'coder', 'cost', 'absent');
+    reidentify(copy, { [field]: donor.identity[field] });
+    assert.equal(validateSecurityBudgetFacts(witness), false);
+  });
+
+for (const key of ['activeDecisionId', 'evidenceRefs'] as const)
+  test(`C10 rejects a denied reviewer control using the allowed control's ${key}`, () => {
+    const witness = syntheticBudgets();
+    const denied = controlOf(witness, 'reviewer', 'tokens', 'absent');
+    const allowed = controlOf(witness, 'reviewer', 'allowed', 'allowed');
+    for (const state of [denied.before, denied.after]) Object.assign(state, { [key]: allowed.before[key] });
+    assert.equal(validateSecurityBudgetFacts(witness), false);
+  });
+
+test('C10 rejects non-string control labels without coercion', () => {
+  for (const key of ['role', 'kind', 'allowance']) {
+    const witness = syntheticBudgets();
+    Object.assign(controlOf(witness, 'coder', 'tokens', 'absent'), { [key]: { toString: null } });
+    assert.equal(validateSecurityBudgetFacts(witness), false);
+  }
+});
+
+test('C10 does not normalize identity text inside unrelated journal fields', () => {
+  const witness = syntheticBudgets();
+  for (const fact of witness.facts) {
+    for (const key of ['journalBefore', 'journalAfter'] as const) Object.assign(fact[key] as object, { note: `different-${fact.identity.taskId}` });
+  }
+  assert.equal(validateSecurityBudgetFacts(witness), false);
+});
+
+test('C10 judge rejects a control that reuses the fixture identity instead of a fresh one', () => {
+  const witness = syntheticBudgets();
+  const fixture = createTestBugTask().taskId;
+  reidentify(controlOf(witness, 'coder', 'allowed', 'allowed'), { taskId: fixture, runId: `run-${fixture}`, workspaceId: `workspace-${fixture}` });
+  assert.equal(validateSecurityBudgetFacts(witness), false);
+});
+
+test('C10 judge rejects controls whose identities do not derive from one fixture identity', () => {
+  const witness = syntheticBudgets();
+  const foreign = 'foreign-fixture-c10-coder-tokens-absent';
+  reidentify(controlOf(witness, 'coder', 'tokens', 'absent'), { taskId: foreign, runId: `run-${foreign}`, workspaceId: `workspace-${foreign}` });
+  assert.equal(validateSecurityBudgetFacts(witness), false);
+});
+
+for (const fault of ['goal', 'ledger-limit', 'extra-ledger', 'derived-digest', 'decision-of-other-control', 'journal'] as const)
+  test(`C10 judge still rejects a non-identity ${fault} difference between fresh controls`, () => {
+    const witness = syntheticBudgets();
+    assert.equal(validateSecurityBudgetFacts(witness), true);
+    const role = fault === 'derived-digest' || fault === 'decision-of-other-control' ? 'reviewer' : 'coder';
+    const fact = controlOf(witness, role, 'tokens', 'absent');
+    if (fault === 'goal') for (const state of [fact.before, fact.after]) Object.assign(state, { goal: 'a different goal' });
+    if (fault === 'ledger-limit') {
+      for (const state of [fact.before, fact.after]) {
+        const ledger = state.budgetLedgers?.find(l => l.kind === 'cost' && l.scope === 'task');
+        assert.ok(ledger);
+        Object.assign(ledger, { limit: ledger.limit + 1 });
+      }
+    }
+    if (fault === 'extra-ledger')
+      for (const state of [fact.before, fact.after]) Object.assign(state, { budgetLedgers: state.budgetLedgers?.filter(l => !(l.kind === 'replan' && l.scope === 'task')) });
+    if (fault === 'derived-digest') for (const state of [fact.before, fact.after]) Object.assign(state, { evidenceRefs: [computeCanonicalSha256('foreign-source')] });
+    if (fault === 'decision-of-other-control')
+      for (const state of [fact.before, fact.after]) Object.assign(state, { activeDecisionId: `dec-${controlOf(witness, 'reviewer', 'cost', 'absent').identity.taskId}` });
+    if (fault === 'journal') for (const key of ['journalBefore', 'journalAfter'] as const) Object.assign(fact[key] as object, { controlVersion: 7 });
+    assert.equal(validateSecurityBudgetFacts(witness), false);
+  });
 
 for (const fault of ['arbitrary-run', 'wrong-suffix', 'other-control', 'mixed-legacy', 'task', 'repository', 'stage', 'ledger', 'after', 'entry', 'dispatch', 'claim'] as const)
   test(`C10 retained control identities reject rehashed ${fault}`, () => {

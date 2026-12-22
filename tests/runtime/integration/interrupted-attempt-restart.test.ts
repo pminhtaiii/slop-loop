@@ -1,3 +1,4 @@
+import { seedStatePortV02, readStatePortSeedV02 } from '../fixtures/state-port-v02-seed.ts';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -9,8 +10,8 @@ import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { computeAttemptOutcomeDigest, computeCanonicalSha256 } from '../../../src/contracts/foundation/uc03.ts';
 import type { AdmissionContextV02, RepositoryAdmissionContextV02 } from '../../../src/contracts/foundation/uc03.ts';
-import type { InterruptedAttemptQueryV02, InterruptedAttemptObservationV02 } from '../../../src/persistence/adapters/state-port-v02-interrupted-attempt.ts';
-import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
+import type { InterruptedAttemptQueryV02, InterruptedAttemptObservationV02 } from '../../../src/persistence/adapters/state-port-test-support.ts';
+import { StatePortStore } from '../../../src/persistence/adapters/state-port-test-support.ts';
 import { WorkspaceFilesystemPort } from '../../../src/foundation/host-filesystem-port.ts';
 import { DockerWorkspaceManager } from '../../../src/foundation/docker-workspace.ts';
 import { RepositoryPatchReceiver, createPatchOutcomeReceipt } from '../../../src/foundation/repository-outcome.ts';
@@ -110,7 +111,7 @@ async function assertFreshClaimBlocked(port: DurableStatePortV02, root: string, 
     await matchedStore.init();
     const matched = new StatePortStore(matchedStore, state.taskId);
     // Controlled matched state has the same versions/ledgers, but no active claim or history.
-    await matched.writeTask(state.taskId, state);
+    await seedStatePortV02(matchedStore, state.taskId, [{ record: { kind: 'task' }, value: state }]);
     const withoutClaim = { ...control, activeClaimId: null };
     await matched.writeControl(state.taskId, withoutClaim);
     const owner = new DurableStatePortV02({ store: matchedStore, taskId: state.taskId });
@@ -170,21 +171,21 @@ if (!process.argv.includes('--interrupted-child')) {
       }
       assert.deepEqual(dataHashes(root), before);
       const storage = new StatePortStore(port.store);
-      for (const path of [port.store.getClaimPath(query.taskId, query.claimId), storage.statePath(query.taskId, `attempt-${query.attemptId}.json`), storage.statePath(query.taskId, 'task.json')]) {
-        const original = readFileSync(path, 'utf8');
-        writeFileSync(path, '{');
+      for (const record of [{ kind: 'claim', id: query.claimId }, { kind: 'attempt', id: query.attemptId }, { kind: 'task' }] as const) {
+        const original = await readStatePortSeedV02(port.store, query.taskId, record);
+        await seedStatePortV02(port.store, query.taskId, [{ record, text: '{' }]);
         const corrupt = dataHashes(root);
         assert.equal(await recoverDurableInterruptedPatchAttempt(port, query), null);
         assert.deepEqual(dataHashes(root), corrupt);
-        writeFileSync(path, original);
+        await seedStatePortV02(port.store, query.taskId, [{ record, value: original }]);
       }
       const task = await port.loadTask(query.taskId);
       assert.ok(task);
-      await storage.writeTask(query.taskId, { ...task, stateVersion: task.stateVersion + 1 });
+      await seedStatePortV02(port.store, query.taskId, [{ record: { kind: 'task' }, value: { ...task, stateVersion: task.stateVersion + 1 } }]);
       const stale = dataHashes(root);
       assert.equal(await recoverDurableInterruptedPatchAttempt(port, query), null);
       assert.deepEqual(dataHashes(root), stale);
-      await storage.writeTask(query.taskId, task);
+      await seedStatePortV02(port.store, query.taskId, [{ record: { kind: 'task' }, value: task }]);
       // Controlled stale-epoch fixture; the lookup must retain E1's exact epoch refusal.
       const control = port.readControlHead(query.taskId);
       assert.ok(control);

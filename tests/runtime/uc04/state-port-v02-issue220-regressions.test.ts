@@ -1,3 +1,4 @@
+import { seedStatePortV02, withStatePortWriteFaultV02 } from '../fixtures/state-port-v02-seed.ts';
 /**
  * Regression tests for GitHub issue #220 (state-port and verification-authority failure windows):
  * - Item 1: deriving trusted plan approval is read-only; binding is persisted only on accepted AwaitPlan->Patch transition
@@ -13,8 +14,8 @@ import type { ApprovalBinding, PolicyAuthorityRefV02, RecordVerificationApproval
 import type { TrustedOperatorIdentity } from '../../../src/contracts/approvals/contracts.ts';
 import { DurableStore } from '../../../src/persistence/store.ts';
 import { DurableStatePortV02 } from '../../../src/persistence/adapters/state-port-v02.ts';
-import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
-import { DECISION_BINDINGS_FILE } from '../../../src/persistence/adapters/state-port-v02-verification-records.ts';
+import { StatePortStore } from '../../../src/persistence/adapters/state-port-test-support.ts';
+import { DECISION_BINDINGS_FILE } from '../../../src/persistence/adapters/state-port-test-support.ts';
 import { seedTaskState, type SeededTaskIds } from '../../../src/runtime/real-tier-task-seed.ts';
 import { createTestBugTask } from '../support/uc03/state-fixtures.ts';
 import { decisionDir, taskDir } from '../../../src/persistence/adapters/approval-types.ts';
@@ -181,7 +182,7 @@ async function fixture(state: TaskState = awaitPlanState()): Promise<Fixture> {
     initialControl: { controlVersion: 2, epoch: 1, mode: 'runnable', activeAuthorityRef: POLICY },
   });
   const stateStore = new StatePortStore(store);
-  await stateStore.writeTask(TASK.taskId, state);
+  await seedStatePortV02(store, TASK.taskId, [{ record: { kind: 'task' }, value: state }]);
   await stateStore.writeControl(TASK.taskId, {
     controlVersion: 2,
     epoch: 1,
@@ -373,24 +374,21 @@ test('Item 1: failure during writeTask rolls back the persisted decision binding
     const current = await f.port.loadTask(TASK.taskId);
     assert.ok(current);
 
-    // Simulate writeTask failure after binding write
-    const origWriteTask = StatePortStore.prototype.writeTask;
-    StatePortStore.prototype.writeTask = async function (this: StatePortStore, taskId: string, task: TaskState) {
-      if (task.node === 'Patch') throw new Error('SIMULATED_TASK_WRITE_FAILURE');
-      return origWriteTask.call(this, taskId, task);
-    };
-
     const candidate: TaskState = {
       ...current,
       stateVersion: current.stateVersion + 1,
       node: 'Patch',
       nextAction: 'apply-patch',
     };
-    try {
-      await assert.rejects(() => f.port.transition(candidate, current.stateVersion), /SIMULATED_TASK_WRITE_FAILURE/);
-    } finally {
-      StatePortStore.prototype.writeTask = origWriteTask;
-    }
+    await withStatePortWriteFaultV02(
+      f.port,
+      (_taskId, task) => {
+        if (task.node === 'Patch') throw new Error('SIMULATED_TASK_WRITE_FAILURE');
+      },
+      async () => {
+        await assert.rejects(() => f.port.transition(candidate, current.stateVersion), /SIMULATED_TASK_WRITE_FAILURE/);
+      },
+    );
 
     // Binding must be rolled back!
     const bindingsPath = f.stateStore.statePath(TASK.taskId, DECISION_BINDINGS_FILE);

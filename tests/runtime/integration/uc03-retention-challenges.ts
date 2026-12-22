@@ -19,7 +19,7 @@ export function challengePreservation(value: PreservationEvidence): void {
       },
     ],
     ['foreign workspace', v => Object.assign(v.after.ids, { workspaceId: 'foreign' })],
-    ['changed W1 root', v => Object.assign(v.after.mapping.copy, { inode: v.after.mapping.copy.inode + 1 })],
+    ['changed W1 root', v => Object.assign(v.after.mapping.copy, { inode: v.after.mapping.copy.inode === 1 ? 2 : 1 })],
     ['changed owner', v => Object.assign(v.after.owner, { preparation: 'sha256:' + '0'.repeat(64) })],
     ['changed file bytes', v => Object.assign(v.after.files[0] ?? {}, { digest: 'sha256:' + '0'.repeat(64) })],
     ['missing file', v => Object.assign(v.after, { files: [] })],

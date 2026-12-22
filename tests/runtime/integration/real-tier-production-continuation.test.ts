@@ -3,6 +3,8 @@ import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { DurableStore } from '../../../src/persistence/store.ts';
+import { readStatePortSeedV02 } from '../fixtures/state-port-v02-seed.ts';
 
 import { issueRealExecutionAdmission } from '../../../eval/shared-admission.ts';
 import { runEvaluation } from '../../../eval/uc03/runner.ts';
@@ -62,31 +64,32 @@ function createDriverSetup(scenario: Awaited<ReturnType<typeof setupProductionSc
   return { queue, harness, driver: produced.driver, realAdmission: produced.realAdmission, caseContext };
 }
 
-function readTaskRecords(stateRoot: string): readonly {
-  readonly runDir: string;
-  readonly taskId: string;
-  readonly runId: string;
-  readonly workspaceId: string;
-  readonly node: string;
-  readonly settledPatchClaims: number;
-}[] {
+async function readTaskRecords(stateRoot: string): Promise<
+  readonly {
+    readonly runDir: string;
+    readonly taskId: string;
+    readonly runId: string;
+    readonly workspaceId: string;
+    readonly node: string;
+    readonly settledPatchClaims: number;
+  }[]
+> {
   const records: { runDir: string; taskId: string; runId: string; workspaceId: string; node: string; settledPatchClaims: number }[] = [];
   for (const runDir of readdirSync(stateRoot)) {
-    const claimsRoot = join(stateRoot, runDir, 'store', 'claims');
+    const store = new DurableStore(join(stateRoot, runDir, 'store'));
+    const claimsRoot = store.claimDir;
     if (!existsSync(claimsRoot)) continue;
     for (const taskDir of readdirSync(claimsRoot)) {
-      const taskFile = join(claimsRoot, taskDir, 'v02', 'task.json');
-      if (!existsSync(taskFile)) continue;
-      const parsed = JSON.parse(readFileSync(taskFile, 'utf8')) as { taskId?: string; runId?: string; workspaceId?: string; node?: string };
-      if (!parsed.taskId || !parsed.runId || !parsed.workspaceId || !parsed.node) continue;
+      const parsed = await readStatePortSeedV02<{ taskId?: string; runId?: string; workspaceId?: string; node?: string }>(store, taskDir, { kind: 'task' });
+      if (!parsed?.taskId || !parsed.runId || !parsed.workspaceId || !parsed.node) continue;
       let settledPatchClaims = 0;
       for (const entry of readdirSync(join(claimsRoot, taskDir))) {
         if (!entry.endsWith('.json')) continue;
-        const claim = JSON.parse(readFileSync(join(claimsRoot, taskDir, entry), 'utf8')) as {
+        const claim = await readStatePortSeedV02<{
           status?: string;
           context?: { subjectKind?: string; action?: { kind?: string } };
-        };
-        if (claim.status === 'settled' && claim.context?.subjectKind === 'repository-action' && claim.context?.action?.kind === 'apply_patch') settledPatchClaims += 1;
+        }>(store, taskDir, { kind: 'claim', id: entry.slice(0, -'.json'.length) });
+        if (claim?.status === 'settled' && claim.context?.subjectKind === 'repository-action' && claim.context?.action?.kind === 'apply_patch') settledPatchClaims += 1;
       }
       records.push({ runDir, taskId: parsed.taskId, runId: parsed.runId, workspaceId: parsed.workspaceId, node: parsed.node, settledPatchClaims });
     }
@@ -131,7 +134,7 @@ test('same-driver continuation pauses after patch and resumes with identical ide
     const pausedRepoRoot = repoCopyInside(pausedCopyRoot);
     assert.ok(readFileSync(join(pausedRepoRoot, 'src', 'calculator.py'), 'utf8').includes('raise CalculationError'));
 
-    const recordsAtPause = readTaskRecords(setup.harness.stateRoot);
+    const recordsAtPause = await readTaskRecords(setup.harness.stateRoot);
     assert.equal(recordsAtPause.length, 1);
     const pausedRecord = recordsAtPause[0];
     assert.ok(pausedRecord !== undefined);
@@ -158,7 +161,7 @@ test('same-driver continuation pauses after patch and resumes with identical ide
     assert.equal(doneCase.taskId, pausedRecord.taskId);
     assert.equal(doneCase.runId, pausedRecord.runId);
 
-    const recordsAfterDone = readTaskRecords(setup.harness.stateRoot);
+    const recordsAfterDone = await readTaskRecords(setup.harness.stateRoot);
     assert.equal(recordsAfterDone.length, 1);
     assert.equal(recordsAfterDone[0]?.runDir, pausedRecord.runDir);
     assert.equal(recordsAfterDone[0]?.workspaceId, pausedRecord.workspaceId);

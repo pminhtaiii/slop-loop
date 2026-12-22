@@ -24,9 +24,9 @@ import type { ApprovalBinding, ApprovalBindingContext, AdmissionContextV02, Poli
 import { isProductionJournal } from '../../../src/foundation/production-journal-registry.ts';
 import { DurableApprovalStore } from '../../../src/persistence/adapters/approval-store-adapter.ts';
 import { DEFAULT_POLICY_PROFILE } from '../../../src/persistence/adapters/approval-types.ts';
-import type { StoredClaimV02 } from '../../../src/persistence/adapters/state-port-v02-types.ts';
+import type { StoredClaimV02 } from '../../../src/persistence/adapters/state-port-test-support.ts';
 import { DurableStatePortV02 } from '../../../src/persistence/adapters/state-port-v02.ts';
-import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
+import { seedStatePortV02 } from '../fixtures/state-port-v02-seed.ts';
 import { DurableStore } from '../../../src/persistence/store.ts';
 import {
   createTestAdmissionTaskStateV02,
@@ -71,7 +71,6 @@ function openJournal(baseDir: string, provenance?: 'mock' | 'real'): DurableStat
  * remain runnable at the fixture version for continuation to claim.
  */
 async function seedRetainedAdmission(store: DurableStore, admission: ReturnType<typeof createTestRepositoryAdmissionContextV02> = context): Promise<void> {
-  const state = new StatePortStore(store);
   const unsigned = {
     claimId: 'claim-retained-admission-001',
     claimDigest: '',
@@ -94,7 +93,7 @@ async function seedRetainedAdmission(store: DurableStore, admission: ReturnType<
     trustedAdmissionContext: createTestRepositoryAdmissionTrustedContextV02(admission),
     status: 'closed',
   };
-  await state.writeClaim(admission.taskId, claim);
+  await seedStatePortV02(store, admission.taskId, [{ record: { kind: 'claim', id: claim.receipt.claimId }, value: claim }]);
 }
 
 /** The approval context the host observes: the fixture action, with a risky patch so policy asks. */

@@ -1,16 +1,14 @@
 # Contributor Testing Guidance
 
-This document describes current contributor testing guidance and the helper tests present in this repository. It is not the complete verification specification for the planned slop-loop runtime; see [the target verification matrices](../docs/progress-checker-matrices.md).
+Use the commands here, in AGENTS.md and in the feature plan. See the [target matrices](../docs/progress-checker-matrices.md) for planned coverage. Keep dated results and gaps in the [status ledger](progress_checker.md). Results apply only to the tested revision.
 
-Recorded run results — dates, revisions, pass counts and remaining gaps — belong in the [implementation status ledger](progress_checker.md). This page states what to test and which command exercises it; it is not a log. A result recorded here or there describes the revision it was pinned to and does not establish current readiness.
-
-Use the repository's established test and quality commands. Read `AGENTS.md`, project documentation, and the feature plan for applicable requirements; do not assume a test framework or invent project-wide commands.
+For [Studio E2E](../docs/studio-e2e.md), run `pnpm test:e2e:smoke` locally. GitHub runs both tiers on relevant PRs. See [test safeguards](../docs/agents/e2e.md).
 
 UC-02 evaluation harness:
 
-UC-02 runtime integration: run `node --test "tests/runtime/integration/question*.test.ts" tests/runtime/unit/question-config.test.ts` and fresh emitted counterparts. Controlled host/HTTP/recovery checks cover admission, replay, lifecycle, accounting and all 46 shared cases. Canonicalize Windows TEMP; omit live credentials. Keep native pending/not-run grades and five-dataset gates. See [evidence](../specs/008-retrieval-augmented-generation/checklists/implementation-evidence.md).
+UC-02: `node --test "tests/runtime/integration/question*.test.ts" tests/runtime/unit/question-{config,rate-limiter,result-display}.test.ts`, fresh `dist/` and offline `eval/ragas/.venv/Scripts/pytest.exe eval/ragas`. T041 accepted with exceptions. Verify repeated IDs against one admitted span and reject gaps, stale digests and ambiguous spans. Unset API keys for controlled checks; no new Live/Ragas without release. [Acceptance](../specs/008-retrieval-augmented-generation/checklists/live-quality-acceptance.md) separates scores, provenance correction, AI-assisted assessment and indexing latency.
 
-Run `node --test tests/runtime/contract/questions.test.ts tests/runtime/integration/question-{evaluation,comparison}.test.ts tests/runtime/unit/question-{grade,recall,recall-v2,markdown-chunks,lexical-fts,retrieval-hybrid,recall-extension}.test.ts` and fresh `dist/` counterparts. Verify 36 V1 cases, finite profiles, separate rubrics, zero-effect admission, isolated sessions, canary suppression, protected-content refusal, stale adjudication, safety precedence, ledger totals, pricing/counter invariants, compaction deltas, clarification failures, cancellation cleanup, bounded discovery, missing-cell comparisons, frozen V1/V2 `eval/questions/{recall,recall-v2}.ts` Option-B gates (`768`d/`1200000`ms), real-repo loaders, hierarchical Markdown chunks, 5-lane path/symbol ranking, contentless FTS5 secret scrubbing and 18-case Extension V2.1 (no live quality or production defaults).
+Run `node --test tests/runtime/contract/questions.test.ts tests/runtime/integration/question-{runtime,protocol-recovery,structured-output}.test.ts tests/runtime/unit/question*.test.ts` and fresh emitted tests. Check bounds, captured inputs, required navigation, source labels/citations, deadlines and settlement. Navigation must expose entries before cursors and reject forged continuations. Both providers retain strict decisions, explicit recovery and usage; no automatic retries. Cover all decision variants, required/optional fields, closed schemas, count/generate parity, stale config refusal and Gemini projection without array maxima. Host byte/path/range/array/authority checks remain strict. Preserve cancellation, clarification and canary isolation. Controlled checks cannot certify Live grammar acceptance or model quality; partial coverage cannot prove absence.
 
 UC-02 active-session follow-ups:
 
@@ -22,7 +20,7 @@ Run `node --test tests/runtime/contract/questions.test.ts tests/runtime/integrat
 
 UC-06 contract validation:
 
-Use the source and fresh emitted safety, review-repair, grading, evaluation, evidence-store and workspace sets in [UC-06 quickstart](../specs/009-reviewer-agent/quickstart.md); include shared-ingress regressions when changed. Optional live smoke needs `UC06_RUN_CONTROLLED_LIVE_SMOKE=1` plus credentials and uses controlled owners, not real T011 acceptance. Grader calibration is not real quality; evidence-store SIGKILL is partial T013. G-QUALITY stays open; see [tasks](../specs/009-reviewer-agent/tasks.md). UC-04 recovery, restart and benchmark commands (run source, rebuild, then emitted; these tests do not close full T012–T014/T018):
+Run source and emitted suites in [UC-06 quickstart](../specs/009-reviewer-agent/quickstart.md); include shared-ingress regressions when changed. Opt-in real T011/T012 require `UC06_RUN_REAL_INTEGRATION=1` / `UC06_RUN_REAL_QUALITY=1`, Docker (`uc03-pytest:real-tier`, `docker:29-dind`), `UC03_REAL_TIER_PROFILE` (`openai/gpt-oss-120b`), and `ANTHROPIC_API_KEY`; see [tasks](../specs/009-reviewer-agent/tasks.md). UC-04 recovery/restart/benchmark (run source, rebuild, emitted):
 
 ```powershell
 node --test tests/runtime/uc04/recovery.test.ts tests/runtime/uc04/restart.test.ts tests/runtime/uc04/eval.test.ts
@@ -108,6 +106,7 @@ UC-05 shared evaluation registers 104 vectors for controlled grading/admission c
   - UC-05 complete real+restart catalog (Docker/Linux PTY required): `node tests/runtime/approvals/full-integration.ts --out <report.json>` and `node dist/tests/runtime/approvals/full-integration.js --out <report.json>` (plus `real-integration.{ts,js}` for the 82 `real` subset). Passes all 104 `C01`–`C24` vectors across two runs (`fullAcceptance: true`); excluded from default CI globs.
   - Real success campaign runner: `node dist/tests/runtime/integration/uc03-success-real-run.js --campaign`
   - Real success evidence checker: `node dist/tests/runtime/integration/uc03-success-real-evidence.js --evidence <dir>`
+  - UC-03 [Groq](../src/foundation/groq.ts) uses `GROQ_API_KEY`. GPT-OSS uses strict coder schemas. Scan mixed history with both keys. Public pins belong in source only.
   - Real-tier leak scanner: `node dist/src/cli/real-tier-scan.js --dir <evidence-dir>` (also `--staged`, `--all`, `--range <base>`)
   - Operator local console (real-ready catalog-only, custom-bug deferred): `node dist/src/cli/evaluate.js serve --host <host.json>` (real-route browser evidence is local operator/T3-browser driven, not CI).
   CI never runs these commands because runner file names end in `-run`, `-probe`, or `-evidence` (e.g., `uc03-real-containment-probe.ts`, `uc03-approvals-real-probe.ts`, `uc03-success-real-run.ts`, `uc03-success-real-evidence.ts`), so the CI test globs (`tests/runtime/**/*.test.*` and `dist/tests/runtime/**/*.test.js`) skip them; `serve` is an operator command, not a test.

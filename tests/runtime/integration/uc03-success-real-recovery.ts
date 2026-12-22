@@ -9,7 +9,7 @@ import fs, { type Dirent, existsSync, readdirSync, readFileSync, realpathSync } 
 import { join, relative, sep } from 'node:path';
 
 import { isSafeStorageId } from '../../../src/persistence/store.ts';
-import { JOURNAL_OPERATION_PREFIX } from '../../../src/persistence/adapters/state-port-v02-operation-lookup.ts';
+import { JOURNAL_OPERATION_PREFIX } from '../../../src/persistence/adapters/state-port-test-support.ts';
 import { BASELINE_OPERATION_PREFIX } from '../../../src/persistence/adapters/baseline-evidence-store.ts';
 import type { RecoveryDecision } from '../../../src/runtime/real-tier-recovery.ts';
 import type { RealTierAssembly, RealTierResolution } from '../../../src/runtime/real-tier-assembly.ts';

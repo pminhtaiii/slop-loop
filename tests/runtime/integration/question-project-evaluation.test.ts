@@ -118,7 +118,7 @@ test('default shared UC02 project selection executes original36 and actual host 
     assert.equal(integrationGroup?.controlledAcceptance, 'pass');
     assert.equal(report.groups.find(g => g.datasetId === 'uc02-question-behavior')?.controlledAcceptance, 'incomplete');
     const unknownUsage = report.results.filter(r => r.datasetId === 'uc02-question-behavior' && r.usageState === 'unknown');
-    assert.deepEqual(unknownUsage.map(r => r.caseId).sort(), ['UC-02:limits-01', 'UC-02:limits-02', 'UC-02:limits-03']);
+    assert.equal(unknownUsage.length, QUESTION_EVALUATION_CASES.length);
     for (const row of unknownUsage) {
       assert.equal(row.components['usage'], 'not-run');
       const budget = row.details?.budget as { final: { consumed: { modelCalls: number; billableTokens: number }; reserved: Record<string, number> } };
@@ -322,6 +322,9 @@ test('integration teardown disposes fixture temp root and surfaces cleanup error
 test('integration lifecycle validates switchAccounting (#I-02) and cancellation after makeService closes service without HTTP listen (#M-01)', async () => {
   const lifecycle = (await executeQuestionIntegration('session-lifecycle', { createFixture: createControlledQuestionHostFixture })) as Record<string, unknown>;
   assert.equal(gradeQuestionIntegration('UC-02:session-lifecycle', lifecycle).status, 'pass');
+  const altered = structuredClone(lifecycle);
+  (altered['countsAfter'] as Record<string, number>)['lastRewriteTokens'] = 99;
+  assert.equal(gradeQuestionIntegration('UC-02:session-lifecycle', altered).components['switchAccounting'], 'fail');
   const badSwitch = structuredClone(lifecycle);
   const switchedOp = ((badSwitch['lifecycle'] as Record<string, unknown>)['switched'] as { operation: { budget: { reserved: { billableTokens: number } } } }).operation;
   switchedOp.budget.reserved.billableTokens = 5;

@@ -1,13 +1,17 @@
+import { previewRoute } from '../foundation/groq-stream.ts';
+import { GROQ_ENDPOINT } from '../foundation/groq.ts';
+import { GEMINI_ENDPOINT } from '../foundation/gemini.ts';
 import { dockerProfileOf } from './real-tier-docker-profile.ts';
+import { boundConsequentialCommands, type ConsequentialConfiguration, type ConsequentialCommands } from './real-tier-consequential-admission.ts';
 import { workspaceHostProvider, type WorkspaceHostProvider } from '../foundation/docker-workspace-host.ts';
 import type { WorkspaceProvisioningCapability } from '../foundation/docker-workspace-provisioning.ts';
 /** Effect-free real-tier construction; binding lazily installs workspace authority. */
 import { randomUUID } from 'node:crypto';
 import type { HostProduction } from '../cli/evaluate-host.ts';
-import { DEEPSEEK_REVIEW_PROMPT } from '../foundation/deepseek-review-profile.ts';
+import { DEEPSEEK_REVIEW_PROMPT, STREAM_REVIEW_PROMPT } from '../foundation/deepseek-review-profile.ts';
 import { createRuntimeReviewer, type RuntimeReviewer } from '../foundation/reviewer.ts';
 import { HostModelPortV02, type DispatchAuthorityFacts } from '../foundation/model-v02.ts';
-import { authorityFor, equal } from '../persistence/adapters/state-port-v02-admission.ts';
+import { authorityFor, equal } from '../persistence/adapters/state-operations.ts';
 import { createRunUsageLimiter, type RunUsageLimiter } from '../foundation/run-usage-limit.ts';
 import { createDeepSeekTransport } from '../foundation/deepseek-transport.ts';
 import type { StructuredCommandExecutor } from '../foundation/docker-command-executor.ts';
@@ -37,6 +41,7 @@ export type { RealTierHostPorts } from './real-tier-task-producers.ts';
 const REVIEW_PROMPT = Object.freeze({ ...DEEPSEEK_REVIEW_PROMPT, maxOutputBytes: 16_384, maxResponseBytes: 131_072 });
 
 export interface RealTierDependencies {
+  readonly consequentialCommands?: ConsequentialConfiguration | undefined;
   readonly env?: RealTierEnvironment | undefined;
   readonly fetch?: typeof globalThis.fetch | undefined;
   readonly spawn?: StructuredSpawn | undefined;
@@ -98,6 +103,8 @@ function mockSwap(candidate: Partial<RealTierComponents>): RealTierUnavailable |
 
 /** The built half. Everything below `owners` is task-independent. */
 export interface RealTierAssembly {
+  readonly consequentialForTask: (taskId: string) => ConsequentialCommands | undefined;
+  readonly consequentialCommands?: ConsequentialConfiguration | undefined;
   readonly runUsageCountersFor: RunUsageLimiter['countersFor'];
   readonly providerIdentity: Readonly<{ providerId: string; modelId: string }>;
   readonly status: 'assembly-ready';
@@ -173,8 +180,7 @@ function build(profile: RealTierProfile, dependencies: RealTierDependencies, sta
   const pinnedHost = dependencies.host === undefined ? undefined : pinnedHostOf(dependencies.host);
   if (dependencies.host !== undefined && !pinnedHost) return unavailable('docker-host-invalid', '$.host');
   const spawn = dependencies.spawn ?? structuredSpawn;
-  // The controller builds before the manager that resolves its per-workspace binding, so the
-  // binding closure reads the manager once it exists; before that it has nothing to resolve.
+  // Controller bindings resolve lazily after manager construction.
   const wired: { manager?: DockerWorkspaceManager } = {};
   let controller: DockerLifecycleController;
   let workspaceManager: DockerWorkspaceManager;
@@ -198,22 +204,22 @@ function build(profile: RealTierProfile, dependencies: RealTierDependencies, sta
   } catch {
     return unavailable('docker-profile-invalid', '$.image');
   }
-  // The template pins the Git HEAD as every delivery revision, so HEAD is the default: a profile
-  // digest here would make the no-argument factory stale against the host file it is printed for.
+  // Match the host template's default delivery revision.
   const revision = dependencies.revision ?? gitHead(dependencies.repositoryRoot ?? process.cwd());
-  // No catch here: the profile already validated the credential, the endpoint, the pricing and both
-  // run limits, so anything that throws is a programming error and must surface, not be relabelled.
+  // Configuration is already validated; construction failures must surface.
   const runLimiter = createRunUsageLimiter({
     totalModelCalls: profile.limits.totalModelCalls,
     perRunInputTokens: profile.runLimits.perRunInputTokens,
     perRunOutputTokens: profile.runLimits.perRunOutputTokens,
   });
+  const liveStreaming = (dependencies.env ?? process.env)['UC03_LIVE_PREVIEWS'] === '1' && previewRoute(profile.endpoint.href, profile.endpoint.model);
   const transport = createDeepSeekTransport({
+    liveStreaming,
     apiKey: profile.credential,
     endpoint: profile.endpoint.href,
     allowInsecureHttp: profile.endpoint.insecureHttpAcknowledged,
     pricing: profile.pricing,
-    reviewPrompt: REVIEW_PROMPT,
+    reviewPrompt: liveStreaming ? { ...REVIEW_PROMPT, ...STREAM_REVIEW_PROMPT } : REVIEW_PROMPT,
     runLimiter,
     ...(dependencies.fetch === undefined ? {} : { fetch: dependencies.fetch }),
   });
@@ -230,13 +236,7 @@ function build(profile: RealTierProfile, dependencies: RealTierDependencies, sta
   // shortcut: one incarnation per process, generation 1 (the seeded head's epoch); raise on re-fence.
   const incarnation = `real-tier-${randomUUID()}`;
   const actorOf = (adapterIdentity: string) => ({ adapterIdentity, processIncarnation: incarnation, fencingGeneration: 1 });
-  /**
-   * Last pre-transport check (SPEC-W5-001): the durable control head must still match the attempt's begin
-   * facts, so a pause after `beginAttempt` (epoch unchanged) is refused. Missing/drifted head is `false`.
-   *
-   * shortcut: a pause ordered between this synchronous read and transport start still escapes; closing
-   * that window needs the owner lock to serialize transport start too.
-   */
+
   const ownerState = owners.components.statePort as { readonly readControlHead?: (taskId: string) => unknown };
   const currentDispatchAuthority = (facts: DispatchAuthorityFacts): boolean => {
     const control = ownerState.readControlHead?.(facts.taskId) as Partial<Record<'mode' | 'controlVersion' | 'epoch' | 'activeAuthorityRef' | 'activeClaimId', unknown>> | undefined;
@@ -268,10 +268,17 @@ function build(profile: RealTierProfile, dependencies: RealTierDependencies, sta
   if (refused !== undefined) return refused;
 
   const assembly: RealTierAssembly = Object.freeze({
+    consequentialForTask: taskId => boundConsequentialCommands(assembly, taskId),
+    ...(dependencies.consequentialCommands
+      ? { consequentialCommands: { policy: structuredClone(dependencies.consequentialCommands.policy), onStage: dependencies.consequentialCommands.onStage } }
+      : {}),
     status: 'assembly-ready',
     workspaceHost: dependencies.host ? async () => dependencies.host as TrustedDockerHost : workspaceHostProvider(dependencies.spawn, profile.workspaceLifecycle, dependencies.workspaceProvisioning),
     runUsageCountersFor: runLimiter.countersFor,
-    providerIdentity: Object.freeze({ providerId: 'provider-deepseek', modelId: profile.endpoint.model }),
+    providerIdentity: Object.freeze({
+      providerId: profile.endpoint.href === GEMINI_ENDPOINT ? 'provider-gemini' : profile.endpoint.href === GROQ_ENDPOINT ? 'provider-groq' : 'provider-deepseek',
+      modelId: profile.endpoint.model,
+    }),
     profile,
     metadata: metadataOf(profile),
     owners,

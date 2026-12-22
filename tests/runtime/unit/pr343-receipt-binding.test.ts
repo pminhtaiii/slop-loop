@@ -1,3 +1,4 @@
+import { seedStatePortV02 } from '../fixtures/state-port-v02-seed.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -22,9 +23,9 @@ import {
 } from '../../../src/foundation/docker-workspace.ts';
 import { admissionCommandView } from '../../../src/foundation/repository-admission.ts';
 import { DurableStatePortV02 } from '../../../src/persistence/adapters/state-port-v02.ts';
-import { createJournalOperationLookup, journalOperationRef } from '../../../src/persistence/adapters/state-port-v02-operation-lookup.ts';
-import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
-import type { ControlRecordV02, RecoveryEvidenceV02, StoredClaimV02 } from '../../../src/persistence/adapters/state-port-v02-types.ts';
+import { createJournalOperationLookup, journalOperationRef } from '../../../src/persistence/adapters/state-port-test-support.ts';
+import { StatePortStore } from '../../../src/persistence/adapters/state-port-test-support.ts';
+import type { ControlRecordV02, RecoveryEvidenceV02, StoredClaimV02 } from '../../../src/persistence/adapters/state-port-test-support.ts';
 import { DurableStore } from '../../../src/persistence/store.ts';
 import {
   createTestAdmissionTaskStateV02,
@@ -218,7 +219,7 @@ test('R4-BINDING: uncertain patch binds exact receipt ID+digest before writeTask
       const evidence = makePatchEvidence(outcome.receiptId, settledRev);
       assert.equal(await port.publishRecoveryEvidence(ctx.taskId, evidence), true);
 
-      const preTask = await faultStore.readTask(ctx.taskId);
+      const preTask = await port.loadTask(ctx.taskId);
       assert.ok(preTask);
       const preCtrl = await faultStore.readControl(ctx.taskId, port.controlSeed);
       const r1 = createTestUncertainReconciliationReceiptV02(outcome, claim, attempt, ctx, {
@@ -284,7 +285,7 @@ test('R4-BINDING: uncertain patch binds exact receipt ID+digest before writeTask
 
       // Exact original receipt resumes and completes once.
       assert.deepEqual(await port.reconcileUncertain(r1, true), { outcome: 'settled', receiptId: r1.reconciliationId, observedRevisionDigest: settledRev });
-      const finalTask = await faultStore.readTask(ctx.taskId);
+      const finalTask = await port.loadTask(ctx.taskId);
       const finalClaim = await faultStore.readClaim(ctx.taskId, claim.claimId);
       const finalCtrl = await faultStore.readControl(ctx.taskId, port.controlSeed);
       assert.equal(finalTask?.stateVersion, preTask.stateVersion + 1);
@@ -335,7 +336,7 @@ test('R4-BINDING: uncertain command and provider paths bind exact receipt before
             accountingEvidenceRefs: [{ reference: 'acc-cmd-b', digest: computeCanonicalSha256('acc-cmd-b') }],
           };
           await port.publishRecoveryEvidence(ctx.taskId, evidence);
-          const preTask = await faultStore.readTask(ctx.taskId);
+          const preTask = await port.loadTask(ctx.taskId);
           const preCtrl = await faultStore.readControl(ctx.taskId, port.controlSeed);
           assert.ok(preTask);
           const r1 = createTestUncertainReconciliationReceiptV02(outcome, claim, attempt, ctx, {
@@ -353,7 +354,7 @@ test('R4-BINDING: uncertain command and provider paths bind exact receipt before
           assert.equal((await port.reconcileUncertain(resign(r1, { reconciliationId: 'recon-hijack-cmd' }), false)).outcome, 'conflict');
           assert.equal(faultStore.writes, 0);
           assert.deepEqual(await port.reconcileUncertain(r1, false), { outcome: 'settled', receiptId: r1.reconciliationId });
-          const timeoutLedger = (await faultStore.readTask(ctx.taskId))?.budgetLedgers?.find(l => l.kind === 'timeoutMs');
+          const timeoutLedger = (await port.loadTask(ctx.taskId))?.budgetLedgers?.find(l => l.kind === 'timeoutMs');
           assert.equal(timeoutLedger?.consumed, 30_000);
           assert.deepEqual(timeoutLedger?.reservations, []);
         } else {
@@ -386,7 +387,7 @@ test('R4-BINDING: uncertain command and provider paths bind exact receipt before
           await port.setTaskControl(provCtx.taskId, 'paused', 'pause-prov-bind');
           const fence = await port.fenceAttemptRecipient(claim.claimId, executor);
           assert.ok(fence);
-          const preTask = await faultStore.readTask(provCtx.taskId);
+          const preTask = await port.loadTask(provCtx.taskId);
           const preCtrl = await faultStore.readControl(provCtx.taskId, port.controlSeed);
           assert.ok(preTask);
           const r1 = createTestUncertainReconciliationReceiptV02(outcome, claim, attempt, provCtx, {
@@ -406,7 +407,7 @@ test('R4-BINDING: uncertain command and provider paths bind exact receipt before
           assert.equal((await port.reconcileUncertain(resign(r1, { reconciliationId: 'recon-hijack-prov' }))).outcome, 'conflict');
           assert.equal(faultStore.writes, 0);
           assert.deepEqual(await port.reconcileUncertain(r1), { outcome: 'settled', receiptId: r1.reconciliationId });
-          const finalTask = await faultStore.readTask(provCtx.taskId);
+          const finalTask = await port.loadTask(provCtx.taskId);
           assert.equal(finalTask?.budgetLedgers?.find(l => l.scope === 'task' && l.kind === 'iteration')?.consumed, 1);
           assert.deepEqual(finalTask?.budgetLedgers?.find(l => l.scope === 'task' && l.kind === 'tokens')?.reservations, []);
         }
@@ -434,13 +435,13 @@ test('R4-BINDING: observed-unsettled binds exact receipt before task/recon effec
       await port.transition(createTestAdmissionTaskStateV02(ctx), 0);
       const claim = await port.claim(ctx);
       const attempt = await port.beginAttempt(claim.claimId, createTestExecutorIdentityV02({ payloadDigest: ctx.actionDigest }));
-      const postBeginTask = await faultStore.readTask(ctx.taskId);
+      const postBeginTask = await port.loadTask(ctx.taskId);
       assert.ok(postBeginTask);
-      await faultStore.writeTask(ctx.taskId, { ...postBeginTask, node: 'Repair' });
+      await seedStatePortV02(port.store, ctx.taskId, [{ record: { kind: 'task' }, value: { ...postBeginTask, node: 'Repair' } }]);
       const observed = createTestRepositoryOutcomeReceiptV02(claim, attempt, ctx, { outcome: 'observed' });
       assert.deepEqual(await port.recordOutcome(observed), { outcome: 'recorded-unsettled', receiptId: observed.receiptId });
       assert.ok(observed.observedResultRevisionDigest);
-      await faultStore.writeTask(ctx.taskId, { ...postBeginTask, node: 'Patch', repositoryRevisionDigest: observed.observedResultRevisionDigest });
+      await seedStatePortV02(port.store, ctx.taskId, [{ record: { kind: 'task' }, value: { ...postBeginTask, node: 'Patch', repositoryRevisionDigest: observed.observedResultRevisionDigest } }]);
       const preCtrl = await faultStore.readControl(ctx.taskId, port.controlSeed);
       const r1 = createTestObservedReconciliationReceiptV02(observed, claim, attempt, ctx, {
         expectedCurrentTaskStateVersion: postBeginTask.stateVersion,
@@ -525,7 +526,7 @@ test('R4-BINDING: legacy journals without pendingSettlement recover safely, and 
     await port.fenceAttemptRecipient(claim.claimId, executor);
     const evidence = makePatchEvidence(outcome.receiptId, settledRev);
     await port.publishRecoveryEvidence(ctx.taskId, evidence);
-    const preTask = await rawStore.readTask(ctx.taskId);
+    const preTask = await port.loadTask(ctx.taskId);
     const preCtrl = await rawStore.readControl(ctx.taskId, port.controlSeed);
     assert.ok(preTask);
     const r1 = createTestUncertainReconciliationReceiptV02(outcome, claim, attempt, ctx, {
@@ -605,7 +606,7 @@ test('R4-PROVIDER: uncertain stage path rejects same-version wrong repositoryRev
           : undefined;
       if (evidence) await port.publishRecoveryEvidence(provCtx.taskId, evidence);
 
-      const preTask = await spyStore.readTask(provCtx.taskId);
+      const preTask = await port.loadTask(provCtx.taskId);
       const preCtrl = await spyStore.readControl(provCtx.taskId, port.controlSeed);
       assert.ok(preTask);
       const recon = createTestUncertainReconciliationReceiptV02(outcome, claim, attempt, provCtx, {
@@ -630,15 +631,15 @@ test('R4-PROVIDER: uncertain stage path rejects same-version wrong repositoryRev
 
       // Same stateVersion and postBeginLedgers, wrong repositoryRevisionDigest: stage path must conflict with 0 writes.
       const driftedTask: TaskState = { ...preTask, repositoryRevisionDigest: computeCanonicalSha256('wrong-repo-rev-for-provider') };
-      await spyStore.writeTask(provCtx.taskId, driftedTask);
+      await seedStatePortV02(port.store, provCtx.taskId, [{ record: { kind: 'task' }, value: driftedTask }]);
       spyStore.writes = 0;
       assert.deepEqual(await port.reconcileUncertain(recon), { outcome: 'conflict', receiptId: recon.reconciliationId });
       assert.equal(spyStore.writes, 0, `${role} provider drift must perform 0 writes`);
       assert.equal((await spyStore.readClaim(provCtx.taskId, claim.claimId))?.pendingSettlement, undefined);
-      assert.deepEqual(await spyStore.readTask(provCtx.taskId), driftedTask);
+      assert.deepEqual(await port.loadTask(provCtx.taskId), driftedTask);
 
       // Restore matching revision: settles cleanly.
-      await spyStore.writeTask(provCtx.taskId, preTask);
+      await seedStatePortV02(port.store, provCtx.taskId, [{ record: { kind: 'task' }, value: preTask }]);
       assert.deepEqual(await port.reconcileUncertain(recon), { outcome: 'settled', receiptId: recon.reconciliationId });
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -673,7 +674,7 @@ test('R4-PROVIDER: uncertain stage path rejects same-version wrong repositoryRev
       accountingEvidenceRefs: [{ reference: 'acc-cmd-blk', digest: computeCanonicalSha256('acc-cmd-blk') }],
     };
     await port.publishRecoveryEvidence(ctx.taskId, evidence);
-    const preTask = await spyStore.readTask(ctx.taskId);
+    const preTask = await port.loadTask(ctx.taskId);
     const preCtrl = await spyStore.readControl(ctx.taskId, port.controlSeed);
     assert.ok(preTask);
     const recon = createTestUncertainReconciliationReceiptV02(outcome, claim, attempt, ctx, {
@@ -685,7 +686,7 @@ test('R4-PROVIDER: uncertain stage path rejects same-version wrong repositoryRev
       expectedCurrentControlVersion: preCtrl.controlVersion,
     });
 
-    await spyStore.writeTask(ctx.taskId, { ...preTask, repositoryRevisionDigest: computeCanonicalSha256('drifted-repo-rev') });
+    await seedStatePortV02(port.store, ctx.taskId, [{ record: { kind: 'task' }, value: { ...preTask, repositoryRevisionDigest: computeCanonicalSha256('drifted-repo-rev') } }]);
     spyStore.writes = 0;
     assert.deepEqual(await port.reconcileUncertain(recon), { outcome: 'blocked', receiptId: recon.reconciliationId });
     assert.equal(spyStore.writes, 0);

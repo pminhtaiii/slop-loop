@@ -1,4 +1,6 @@
-import { createOwnedLifecycleContainer, mutateLifecycleJournal, applyLifecycleVolumeEffect, createLifecycleClosure } from './docker-lifecycle-records.ts';
+import { timeDocker } from './docker-operation-timing.ts';
+import { createOwnedLifecycleContainer, applyLifecycleVolumeEffect } from './docker-lifecycle-records.ts';
+import { type DockerLifecycleJournal, LifecycleJournalWriteError } from './docker-lifecycle-journal.ts';
 import { prepareDockerLifecycle, verifyDockerLifecycleAnchor } from './docker-workspace-recovery.ts';
 import {
   assertWorkspaceActivity,
@@ -14,7 +16,6 @@ import {
  */
 import { randomUUID } from 'node:crypto';
 import { computeCanonicalSha256 } from '../contracts/foundation/uc03.ts';
-import { StatePortStore } from '../persistence/adapters/state-port-v02-storage.ts';
 import {
   beginWorkspaceOperation,
   endWorkspaceOperation,
@@ -33,7 +34,6 @@ import {
   type LifecycleScopeState,
   inspectOnlyVolume,
   lifecycleSettled,
-  openLifecycleJournal,
   type DockerProfile,
   type LifecycleContainerEntry,
   type LifecycleContainerKind,
@@ -42,7 +42,6 @@ import {
   type WorkspaceEffectScope,
 } from './docker-workspace-types.ts';
 
-const JOURNAL = 'docker-lifecycle.json';
 const OP: StructuredSpawnOptions = Object.freeze({ timeoutMs: 30_000, maxOutputBytes: 64 * 1024 });
 export type LifecycleRunSpec = Omit<RunArgumentSpec, 'name'>;
 
@@ -60,8 +59,8 @@ export type { CreateLifecycleOptions } from './docker-workspace-types.ts';
 export async function createDockerOwnedLifecycle(options: CreateLifecycleOptions): Promise<DockerOwnedLifecycle | WorkspaceLifecycleRefusal> {
   const prepared = await prepareDockerLifecycle(options);
   if ('status' in prepared) return prepared;
-  const { host, store, binding, recipient, bound, profile } = prepared;
-  const lifecycle = new DockerOwnedLifecycle(host, store, structuredClone(binding), recipient, bound, profile, prepared.origin === 'initial');
+  const { host, store, binding, recipient, journal, profile } = prepared;
+  const lifecycle = new DockerOwnedLifecycle(host, store, structuredClone(binding), recipient, journal, profile, prepared.origin === 'initial');
   const unverified = await lifecycle.verifyDaemon();
   if (unverified) return { status: 'refused', reason: unverified };
   lifecycles.add(lifecycle);
@@ -91,7 +90,7 @@ export class DockerOwnedLifecycle {
   readonly volumes: Readonly<{ repo: string; scratch: string }>;
   readonly #host: PinnedDockerHost;
   readonly #store: DurableStore;
-  readonly #storage: StatePortStore;
+  readonly #journal: DockerLifecycleJournal;
   readonly #binding: WorkspaceAuthorityBinding;
   readonly #recipient: WorkspaceRecipientHandle;
   readonly #bound: string;
@@ -105,15 +104,23 @@ export class DockerOwnedLifecycle {
     liveActivityScope(lifecycles.has(this), this.#held, this.#active, this.#active ? scopes.get(this.#active) : undefined, this, this.#recipient.generation),
   );
 
-  constructor(host: PinnedDockerHost, store: DurableStore, binding: WorkspaceAuthorityBinding, recipient: WorkspaceRecipientHandle, bound: string, profile: DockerProfile, initial: boolean) {
+  constructor(
+    host: PinnedDockerHost,
+    store: DurableStore,
+    binding: WorkspaceAuthorityBinding,
+    recipient: WorkspaceRecipientHandle,
+    journal: DockerLifecycleJournal,
+    profile: DockerProfile,
+    initial: boolean,
+  ) {
     this.#host = host;
     this.#store = store;
     this.#binding = structuredClone(binding);
     this.#recipient = recipient;
-    this.#bound = bound;
+    this.#journal = journal;
+    this.#bound = journal.bindingDigest;
     this.#initial = initial;
     this.#profile = snapshotDockerProfile(profile) ?? fail('INVALID_LAUNCH_PROFILE');
-    this.#storage = new StatePortStore(store, binding.taskId);
     this.workspaceId = binding.workspaceId;
     this.taskId = binding.taskId;
     const { repoVolumeId: repo, scratchVolumeId: scratch } = binding.resources as Readonly<Record<string, string>>;
@@ -154,7 +161,6 @@ export class DockerOwnedLifecycle {
     return this.#activity.run(() => this.#operate(kind, fn));
   }
 
-  /** Metadata grants no scope. */
   observeActivity<T>(read: () => T): Promise<T | null> {
     const observe = (): T => {
       const operation = this.#active ? scopes.get(this.#active)?.operation : undefined;
@@ -187,7 +193,7 @@ export class DockerOwnedLifecycle {
     const state: LifecycleScopeState = { lifecycle: this, host: this.#host, operation, open: true, retained: 0, admission: new WorkspaceEffectAdmission() };
     scopes.set(scope, state);
     this.#active = scope;
-    const closure = createLifecycleClosure(this.#storage, this.taskId, () => this.#read(), this.#bound, this.#host.tier, operation.operationId);
+    const closure = this.#journal.createClosure(operation.operationId, { initializeMissing: true });
     return finishAdmittedWorkspaceActivity(
       state.admission,
       () => fn(scope),
@@ -231,7 +237,7 @@ export class DockerOwnedLifecycle {
 
   /** Journalled create → inspect → persist ID → start/wait → exact-ID removal. */
   run(scope: WorkspaceEffectScope, kind: 'helper' | 'execution', spec: LifecycleRunSpec, options: StructuredSpawnOptions, onName?: (name: string) => void): Promise<StructuredSpawnResult> {
-    return this.#admit(scope, () => this.#run(scope, kind, spec, options, onName));
+    return timeDocker(kind, () => this.#admit(scope, () => this.#run(scope, kind, spec, options, onName)));
   }
 
   async #run(scope: WorkspaceEffectScope, kind: 'helper' | 'execution', spec: LifecycleRunSpec, options: StructuredSpawnOptions, onName?: (name: string) => void): Promise<StructuredSpawnResult> {
@@ -251,12 +257,12 @@ export class DockerOwnedLifecycle {
     }
     await this.#mutate(j => this.#set(j, name, { state: 'start-intent' }));
     const result = await startAndWaitPinned(this.#host, id, spec.stdin === true, options, scope);
-    await this.#remove(name, id, result.exitCode);
+    await timeDocker('cleanup', () => this.#remove(name, id, result.exitCode));
     if (result.exitCode === null || result.timedOut || result.cancelled === true) this.hold('launch-outcome-unknown');
     return result;
   }
 
-  /** Retains original volumes read-only/no-copy in a never-started anchor. */
+  /** Anchor original volumes without starting a container. */
   createAnchor(scope: WorkspaceEffectScope): Promise<void> {
     return this.#admit(scope, () => this.#createAnchor(scope));
   }
@@ -278,7 +284,7 @@ export class DockerOwnedLifecycle {
 
   /** Refuses unexplained existing volumes. */
   createVolume(scope: WorkspaceEffectScope, volumeId: string): Promise<void> {
-    return this.#admit(scope, () => this.#createVolume(scope, volumeId));
+    return timeDocker('volume', () => this.#admit(scope, () => this.#createVolume(scope, volumeId)));
   }
 
   async #createVolume(scope: WorkspaceEffectScope, volumeId: string): Promise<void> {
@@ -422,20 +428,18 @@ export class DockerOwnedLifecycle {
   }
 
   async #read(): Promise<LifecycleJournal> {
-    const raw = await this.#storage.readText(this.#storage.statePath(this.taskId, JOURNAL));
-    if (raw === null) return { volumes: {}, containers: {}, anchor: null };
-    return openLifecycleJournal(raw, this.#bound, this.#host.tier, { ...this.volumes, workspaceId: this.workspaceId }) ?? this.#hold('lifecycle journal corrupt or foreign');
+    const read = await this.#journal.read();
+    if (read.status === 'missing') return { volumes: {}, containers: {}, anchor: null };
+    return read.status === 'observed' ? read.journal : this.#hold('lifecycle journal corrupt or foreign');
   }
 
   async #mutate(change: (journal: LifecycleJournal) => void): Promise<void> {
-    return mutateLifecycleJournal(
-      this.#storage,
-      this.taskId,
-      () => this.#read(),
-      change,
-      this.#bound,
-      this.#host.tier,
-      () => this.#hold('lifecycle journal write outcome unknown'),
-    );
+    try {
+      await this.#journal.mutate(change, { initializeMissing: true });
+    } catch (error) {
+      if (error instanceof LifecycleJournalWriteError) this.#hold('lifecycle journal write outcome unknown');
+      if (error instanceof Error && error.message === 'LIFECYCLE_JOURNAL_INVALID') this.#hold('lifecycle journal corrupt or foreign');
+      throw error;
+    }
   }
 }

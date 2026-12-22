@@ -1,4 +1,6 @@
 import path from 'node:path';
+import { markConsequentialPlan, validateConsequentialInvocation } from './consequential-command-registry.ts';
+import { CONSEQUENTIAL_ENV } from './consequential-command-scripts.ts';
 import { validateExecutionLimits, validateNormalizedAction } from '../contracts/foundation/uc03.ts';
 import type { ExecutionLimits, RunCommandAction, CommandView } from '../contracts/foundation/uc03.ts';
 import {
@@ -18,6 +20,7 @@ export function createDockerCommandPlan(
   trustedProfile: DockerProfile,
   activeView: CommandView,
   allowedEnvKeys: ReadonlySet<string>,
+  isolatedScratch = false,
 ): { readonly action: RunCommandAction; readonly limits: ExecutionLimits; readonly plan: DockerContainerPlan } {
   // Resolve action
   let action: RunCommandAction;
@@ -76,7 +79,9 @@ export function createDockerCommandPlan(
   }
 
   // Check allowlisted executable
-  if (!PRIVATE_ALLOWED_EXECUTABLES.has(action.executable)) {
+  const consequential = params.consequentialCapability;
+  if (consequential) validateConsequentialInvocation(consequential, action, params.operation, params.attempt?.attemptId);
+  if (!PRIVATE_ALLOWED_EXECUTABLES.has(action.executable) && !consequential) {
     throw new Error(`DISALLOWED_EXECUTABLE: Executable '${action.executable}' is not in allowed executable set (${Array.from(PRIVATE_ALLOWED_EXECUTABLES).join(', ')})`);
   }
 
@@ -95,7 +100,8 @@ export function createDockerCommandPlan(
   }
 
   // Minimal configured environment; zero provider/host inheritance
-  const mergedEnv: Record<string, string> = { ...PRIVATE_DEFAULT_CONTAINER_ENV };
+  const mergedEnv: Record<string, string> = { ...(consequential ? CONSEQUENTIAL_ENV : PRIVATE_DEFAULT_CONTAINER_ENV) };
+  if (consequential && params.env !== undefined) throw new Error('CONSEQUENTIAL_ENV_OVERRIDE_FORBIDDEN');
   if (params.env) {
     if (typeof params.env !== 'object' || Array.isArray(params.env)) {
       throw new Error('INVALID_ENVIRONMENT: env must be an object');
@@ -130,6 +136,7 @@ export function createDockerCommandPlan(
     },
     {
       source: activeView.scratchIdentity,
+      ...(isolatedScratch ? { ephemeralScratch: true as const } : {}),
       target: '/workspace/scratch',
       readOnly: false,
     },
@@ -151,5 +158,6 @@ export function createDockerCommandPlan(
     limits,
   };
 
+  if (consequential) markConsequentialPlan(consequential, plan, action, params.operation);
   return { action, limits, plan };
 }

@@ -42,7 +42,7 @@ import {
   type PendingArtifact,
   type StageRecord,
 } from './uc03-success-real-record.ts';
-import { assembleCase, bindOriginalStore } from '../support/uc03/original-case-store.ts';
+import { assembleCase, bindOriginalStore, sequentialCases } from '../support/uc03/original-case-store.ts';
 import { createOperatorDecisionSource, type OperatorIo } from './uc03-success-real-operator.ts';
 import { pinnedGraderOf, type GraderCapability } from './uc03-success-real-grader.ts';
 import { PINNED_MODEL, PINNED_RETURNED_MODEL } from './uc03-success-real-provider.ts';
@@ -283,7 +283,7 @@ export async function runCampaign(options: CampaignOptions): Promise<CampaignRes
     scheme: resolved.metadata.endpointScheme,
   };
 
-  // One real case per provisioned store. Execution and recovery share one effective root: the campaign's own state
+  // One store, cases run sequentially. Execution and recovery share one effective root: the campaign's own state
   // root must be the original store's parent, so the case store and the recovery scan agree. Refused before any case, recovery or IO.
   if (options.workspaceProvisioning !== undefined) {
     const original = await bindOriginalStore(options.workspaceProvisioning);
@@ -360,17 +360,18 @@ export async function runCampaign(options: CampaignOptions): Promise<CampaignRes
     ...(options.mode === 'campaign' ? { clarificationHold: (id: string) => id === 'C02' } : {}),
   };
   const baseStateRoot = options.stateRoot ?? resolved.profile?.stateRoot;
+  // The stage awaits each case before requesting the next, so a provisioned store runs them one at a time.
   const runCases =
     options.runCases ??
-    ((_: RealTierAssembly, stageOpts: CaseStageOptions) =>
-      defaultCaseStage(
-        (caseId?: string) =>
-          assembleCase(
-            assemble,
-            dependenciesOf(caseId === undefined || baseStateRoot === undefined ? options : { ...options, stateRoot: join(baseStateRoot, campaignId, caseId) }, candidateSha, countedFetch),
-          ),
-        stageOpts,
-      ));
+    ((_: RealTierAssembly, stageOpts: CaseStageOptions) => {
+      const cases = sequentialCases((caseId?: string) =>
+        assembleCase(
+          assemble,
+          dependenciesOf(caseId === undefined || baseStateRoot === undefined ? options : { ...options, stateRoot: join(baseStateRoot, campaignId, caseId) }, candidateSha, countedFetch),
+        ),
+      );
+      return defaultCaseStage(cases.assemble, stageOpts).finally(cases.finish);
+    });
   const cases = await runCases(resolved, stageOptions);
   const records = cases.map(entry => entry.record);
   const artifacts = artifactsOf(cases);

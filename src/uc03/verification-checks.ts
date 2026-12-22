@@ -1,3 +1,6 @@
+import { inDockerCheck } from '../foundation/docker-operation-timing.ts';
+import { beginCheck } from '../runtime/repair-progress.ts';
+import { traceAgentCall } from '../runtime/langsmith-tracing.ts';
 import { computeCanonicalSha256, computeCheckSetDigest, validateTaskState, validateVerificationResult } from '../contracts/foundation/uc03.ts';
 import { validateRepositoryAdmissionV02 as validateRepositoryAdmissionRecordV02 } from '../contracts/foundation/uc03/v02/admission/repository.ts';
 import type { BugTask, RepositoryAdmissionContextV02, RepositoryPort, RepositoryPortV02, StatePortV02, TaskState, VerificationResult } from '../contracts/foundation/uc03.ts';
@@ -143,8 +146,12 @@ export async function executeVerificationChecks(task: BugTask, repository: Repos
   }
 
   const results: VerificationResult[] = [];
+  const checks: ReturnType<typeof beginCheck>[] = [];
 
-  for (const check of task.requiredChecks) {
+  for (const [index, check] of task.requiredChecks.entries()) {
+    const timed = <T>(run: () => T | Promise<T>) => inDockerCheck('verify', index + 1, run);
+    const finishCheck = beginCheck('verification');
+    checks.push(finishCheck);
     const phase = check.purpose === 'reproduction' ? 'focused' : check.purpose;
     const prefix = context.actionIdPrefix ?? 'action-verify';
     const actionId = `${prefix}-${check.checkId}`;
@@ -174,7 +181,7 @@ export async function executeVerificationChecks(task: BugTask, repository: Repos
             outcome = 'error';
             diagnosticRefs = ['authoritative-state-unavailable'];
           } else {
-            const suppliedAdmission = admissionContextForCheck ? await admissionContextForCheck({ check, action: expectedAction, currentState }) : admission;
+            const suppliedAdmission = admissionContextForCheck ? await timed(() => admissionContextForCheck({ check, action: expectedAction, currentState })) : admission;
             if (!suppliedAdmission || typeof suppliedAdmission !== 'object') {
               outcome = 'error';
               diagnosticRefs = ['missing-admission-context'];
@@ -203,7 +210,8 @@ export async function executeVerificationChecks(task: BugTask, repository: Repos
                   outcome = 'error';
                   diagnosticRefs = ['admission-context-mismatch'];
                 } else {
-                  const guardResult = await context.executionGuard.validateAndExecute(checkCtx.action, currentState, checkCtx);
+                  const guard = context.executionGuard;
+                  const guardResult = await timed(() => guard.validateAndExecute(checkCtx.action, currentState, checkCtx));
                   diagnosticRefs = [`execution-guard:${guardResult.outcome}`];
                   if (guardResult.outcome === 'success' && guardResult.result && typeof guardResult.result === 'object') {
                     const commandResult = guardResult.result as Record<string, unknown>;
@@ -222,7 +230,7 @@ export async function executeVerificationChecks(task: BugTask, repository: Repos
           }
         }
       } else {
-        checkResult = await (repository as RepositoryPort).runTests(check);
+        checkResult = await traceAgentCall('run-check', () => (repository as RepositoryPort).runTests(check));
         if (
           checkResult &&
           typeof checkResult === 'object' &&
@@ -257,10 +265,12 @@ export async function executeVerificationChecks(task: BugTask, repository: Repos
 
     const validRes = validateVerificationResult(verificationResult);
     if (!validRes.ok) {
+      checks.forEach(finish => finish?.('error'));
       throw new Error(`INVALID_VERIFICATION_RESULT: ${validRes.errors.map(e => e.message).join('; ')}`);
     }
 
     results.push(validRes.value);
+    if (isV02) finishCheck?.('validating');
   }
 
   let finalResults = results;
@@ -282,6 +292,7 @@ export async function executeVerificationChecks(task: BugTask, repository: Repos
       }));
     }
   }
+  finalResults.forEach((result, index) => checks[index]?.(result.outcome));
   return Object.freeze(finalResults);
 }
 

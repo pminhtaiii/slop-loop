@@ -1,0 +1,39 @@
+name: Studio intake
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/studio-intake.yml'
+      - 'src/cli/workspace-ui.ts'
+      - 'src/runtime/studio-*.ts'
+      - 'src/runtime/workspace-ui-*.ts'
+      - 'tests/runtime/integration/studio-*'
+
+permissions:
+  contents: read
+
+jobs:
+  studio-auto-repair:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          run_install: false
+      - run: pnpm install --frozen-lockfile
+      - name: Install Playwright for the runner's preinstalled Chrome
+        working-directory: ${{ runner.temp }}
+        run: npm install --ignore-scripts --no-save playwright@1.66.0
+      - name: Check approval, resume and admission recovery in Chrome
+        env:
+          NODE_PATH: ${{ runner.temp }}/node_modules
+        run: |
+          git rev-parse HEAD
+          node tests/runtime/integration/studio-auto-repair.browser.mjs

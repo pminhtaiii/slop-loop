@@ -8,6 +8,7 @@ import type {
   QuestionEvaluationProfileV1,
   QuestionEvaluationReportV1,
   QuestionEvaluationTier,
+  QuestionHeldOutBindingV1,
 } from './types.ts';
 import type { BudgetCounters } from '../../src/questions/budget-ledger-counters.ts';
 
@@ -16,6 +17,7 @@ export interface QuestionComparisonSelection {
   readonly experimentId: string;
   readonly tier: QuestionEvaluationTier;
   readonly bindings: QuestionEvaluationBindingsV1;
+  readonly heldOutBinding?: QuestionHeldOutBindingV1;
   readonly cases: readonly QuestionEvaluationCaseV1[];
   readonly profiles: readonly QuestionEvaluationProfileV1[];
   readonly repetitions: readonly number[];
@@ -38,6 +40,7 @@ export interface QuestionComparisonRow {
   readonly semanticQuality: QuestionEvaluationDisposition | null;
   readonly sourceDiscovery: QuestionSourceDiscoveryV1 | null;
   readonly latencyMs: number | null;
+  readonly rateLimitWaitMs?: number;
   /** Directional totals require at most one call per run and matching settled billable deltas.
    * Known cumulative settled billables/cost remain available when directional totals are partial.
    */

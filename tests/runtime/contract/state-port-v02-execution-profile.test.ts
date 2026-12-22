@@ -16,7 +16,7 @@ import test from 'node:test';
 import { computeActionDigest, computeCanonicalSha256, computeClaimClosureDigest } from '../../../src/contracts/foundation/uc03.ts';
 import type { BugTask, ExecutorIdentityV02, RepositoryAdmissionContextV02, TaskState } from '../../../src/contracts/foundation/uc03.ts';
 import { computeWorkspaceVolumeIds } from '../../../src/foundation/docker-workspace-policy.ts';
-import type { ExecutionProfileSourceV02, ExecutionProfileV02 } from '../../../src/persistence/adapters/state-port-v02-admission.ts';
+import type { ExecutionProfileSourceV02, ExecutionProfileV02 } from '../../../src/persistence/adapters/state-port-test-support.ts';
 import { DurableStatePortV02 } from '../../../src/persistence/adapters/state-port-v02.ts';
 import { DurableStore } from '../../../src/persistence/store.ts';
 import { seedTaskState } from '../../../src/runtime/real-tier-task-seed.ts';

@@ -59,7 +59,7 @@ export async function executeQuestionLifecycle(port: LifecyclePort, identity: { 
   return { compact, rebind, switched, cancelled, closed, rejected, session };
 }
 
-export function inspectQuestionLifecycle(observation: unknown, first: Record<string, unknown>): { checks: Record<string, boolean>; budget: unknown } {
+export function inspectQuestionLifecycle(observation: unknown, first: Record<string, unknown>, rewriteTokens?: number): { checks: Record<string, boolean>; budget: unknown } {
   const o = integrationRecord(observation),
     checks: Record<string, boolean> = {};
   for (const key of ['compact', 'rebind', 'switched', 'cancelled', 'closed']) {
@@ -91,9 +91,10 @@ export function inspectQuestionLifecycle(observation: unknown, first: Record<str
     switchBudget['accountingStatus'] === 'settled' &&
     COUNTER_KEYS.every(key => switchReserved[key] === 0 && Number.isSafeInteger(switchConsumed[key]) && Number(switchConsumed[key]) >= 0) &&
     switchUsage['status'] === 'complete' &&
-    switchConsumed['modelCalls'] === 1 &&
+    switchConsumed['modelCalls'] === (rewriteTokens === undefined ? 1 : 2) &&
+    (rewriteTokens === undefined || (Number.isSafeInteger(rewriteTokens) && rewriteTokens > 0)) &&
     Number(switchConsumed['billableTokens']) > 0 &&
-    switchConsumed['billableTokens'] === Number(switchUsage['inputTokens']) + Number(switchUsage['outputTokens']) &&
+    switchConsumed['billableTokens'] === Number(switchUsage['inputTokens']) + Number(switchUsage['outputTokens']) + (rewriteTokens ?? 0) &&
     switchConsumed['summaryOperations'] === 0;
   checks['rebindAnswered'] = validIntegrationAnswer(integrationRecord(rebind['result']), integrationRecord(o['rebind'])['issued'], 'recovery.py');
   checks['switchAnswered'] = validIntegrationAnswer(switchResult, integrationRecord(o['switched'])['issued'], 'secondary.py');

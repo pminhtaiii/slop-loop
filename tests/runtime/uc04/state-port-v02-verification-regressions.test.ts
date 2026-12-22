@@ -1,3 +1,4 @@
+import { seedStatePortV02 } from '../fixtures/state-port-v02-seed.ts';
 /**
  * Regression tests for CodeRabbit PR #218 findings:
  * - 4652881403: verification authority reads control head using port controlSeed fallback when not persisted
@@ -24,8 +25,8 @@ import type { TrustedOperatorIdentity } from '../../../src/contracts/approvals/c
 import { DurableStore } from '../../../src/persistence/store.ts';
 import { DurableStatePortV02 } from '../../../src/persistence/adapters/state-port-v02.ts';
 import { decisionDir, taskDir } from '../../../src/persistence/adapters/approval-types.ts';
-import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
-import { bindIssuedDecision, readDecisionBindings } from '../../../src/persistence/adapters/state-port-v02-verification-records.ts';
+import { StatePortStore } from '../../../src/persistence/adapters/state-port-test-support.ts';
+import { bindIssuedDecision, readDecisionBindings } from '../../../src/persistence/adapters/state-port-test-support.ts';
 import { approvedPlanCoderAdmission } from '../../../src/runtime/real-tier-coder-admission.ts';
 import type { RealTierAssembly } from '../../../src/runtime/real-tier-assembly.ts';
 import { seedTaskState, type SeededTaskIds } from '../../../src/runtime/real-tier-task-seed.ts';
@@ -206,7 +207,7 @@ async function fixture(state: TaskState = verifyState(), persistControl = true):
     initialControl: { controlVersion: 2, epoch: 1, mode: 'runnable', activeAuthorityRef: POLICY },
   });
   const stateStore = new StatePortStore(store);
-  await stateStore.writeTask(TASK.taskId, state);
+  await seedStatePortV02(store, TASK.taskId, [{ record: { kind: 'task' }, value: state }]);
   if (persistControl) {
     await stateStore.writeControl(TASK.taskId, { controlVersion: 2, epoch: 1, mode: 'runnable', holdRef: null, holdEventDigest: null, activeAuthorityRef: POLICY, activeClaimId: null });
   }

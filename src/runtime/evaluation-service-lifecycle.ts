@@ -1,8 +1,10 @@
+import { observeRepair } from './repair-progress.ts';
 import { randomUUID } from 'node:crypto';
 import { deepFreeze } from '../contracts/foundation/uc03/v02/admission/snapshot.ts';
 import { sha256Text } from '../uc01/contracts.ts';
 import { bindEvaluationSource, isAdmittedEvaluationProfile, type BoundSource, type EvaluationProfile } from './evaluation-profile.ts';
 import { appendMilestoneViews } from './evaluation-milestone-view.ts';
+import { createLangSmithTracer } from './langsmith-tracing.ts';
 import {
   bindingsExplained,
   fail,
@@ -33,6 +35,7 @@ export function createEvaluationService(deps: EvaluationServiceDeps): Evaluation
     throw new Error('Invalid evaluation service dependencies');
   }
   const now = deps.now ?? (() => new Date().toISOString());
+  const trace = deps.trace ?? createLangSmithTracer({});
   const nextId = deps.ids ?? (() => `exp-${randomUUID()}`);
   const host = { profile: deps.profile as EvaluationProfile, catalog: deps.catalog, repositoryIds: deps.repositoryIds, checkSetIds: deps.checkSetIds };
   const experiments = new Map<string, ExperimentRecord>();
@@ -56,7 +59,7 @@ export function createEvaluationService(deps: EvaluationServiceDeps): Evaluation
     return ok(bound.value);
   };
 
-  const execute = async (experiment: ExperimentRecord, direction: ServiceControlReceipt | null = null): Promise<EvaluationGraphResult> => {
+  const runGraph = async (experiment: ExperimentRecord, direction: ServiceControlReceipt | null): Promise<EvaluationGraphResult> => {
     const ports = deps.graph.portsFor(Object.freeze({ experimentId: experiment.id, source: experiment.startedSource }));
     return deps.graph.run(
       Object.freeze({
@@ -68,6 +71,12 @@ export function createEvaluationService(deps: EvaluationServiceDeps): Evaluation
         answers: Object.freeze([...experiment.answers]),
       }),
     );
+  };
+
+  const execute = (experiment: ExperimentRecord, direction: ServiceControlReceipt | null = null) => {
+    const run = () => runGraph(experiment, direction);
+    experiment.traceLink = {};
+    return trace(run, result => result.outcome, experiment.traceLink);
   };
 
   const applyResult = (experiment: ExperimentRecord, result: EvaluationGraphResult): void => {
@@ -91,12 +100,18 @@ export function createEvaluationService(deps: EvaluationServiceDeps): Evaluation
     // A result without a report has none: the previous execution's report is not the current one.
     const report = result.workflowReport;
     experiment.workflowReport = report == null ? null : deepFreeze(structuredClone(report));
-    experiment.milestones = appendMilestoneViews(experiment.milestones, result.milestones);
+    if (experiment.task !== null) experiment.milestones = appendMilestoneViews(experiment.milestones, result.milestones);
+    if (result.commentary?.length) {
+      const existing = experiment.commentary ?? [];
+      const seen = new Set(existing.map(item => item.eventId));
+      const added = result.commentary.filter(item => !seen.has(item.eventId));
+      if (added.length) experiment.commentary = [...existing, ...added];
+    }
     if (TERMINAL.has(experiment.status)) activeId = activeId === experiment.id ? undefined : activeId;
   };
 
   return {
-    async startExperiment(input: unknown): Promise<ServiceResult<Readonly<{ experiment: ExperimentView; receipt: ExperimentReceipt }>>> {
+    async startExperiment(input: unknown, onAdmitted?: (id: string) => void): Promise<ServiceResult<Readonly<{ experiment: ExperimentView; receipt: ExperimentReceipt }>>> {
       const request = record(input, ['source', 'profileId', 'idempotencyKey']);
       if (!request) return fail('invalid-input', 'INVALID_REQUEST');
       const key = keyValue(request['idempotencyKey']);
@@ -150,6 +165,7 @@ export function createEvaluationService(deps: EvaluationServiceDeps): Evaluation
       };
       experiments.set(id, experiment);
       activeId = id;
+      onAdmitted?.(id);
 
       // Incomplete bug intake is non-executable: no task, run, workspace, port or graph call.
       if (source.kind === 'bug' && source.status === 'needs-info') {
@@ -318,6 +334,7 @@ export function createEvaluationService(deps: EvaluationServiceDeps): Evaluation
       const consumedKey = `${experiment.id}\0${directionRef}`;
       if (consumedDirections.has(consumedKey)) return fail('conflict', 'DIRECTION_ALREADY_CONSUMED');
       consumedDirections.add(consumedKey);
+      observeRepair('resumed');
       applyResult(experiment, await execute(experiment, direction));
       const receipt = remember(key, fingerprint, {
         receiptId: `rcpt-continue-${experiment.id}-${experiment.version}`,

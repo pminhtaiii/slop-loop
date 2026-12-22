@@ -1,3 +1,4 @@
+import { finishRepairProgress, withRepairProgress } from './repair-progress.ts';
 /**
  * Protected loopback console server for runtime-evaluation/1 (T015).
  *
@@ -12,14 +13,15 @@ import { sha256Text } from '../uc01/contracts.ts';
 import type { CatalogEntry } from './evaluation-profile.ts';
 import { renderConsolePage } from './console-page.ts';
 import { dispatchConsoleUc01Route } from './uc01-http.ts';
+import { dispatchConsoleUc06Route, type ConsoleUc06Port } from './reviewer-http.ts';
 import { DIGEST, ID, versionValue, type EvaluationService, type ExperimentControlVersions, type ServiceFailure, type ServiceResult } from './evaluation-service.ts';
 import { comparisonRequest, storedWorkflowComparison } from './console-comparison.ts';
+import { consoleCatalogView, type ConsoleCatalogMetadata } from './console-catalog.ts';
 
 const LOOPBACK = '127.0.0.1';
 const MAX_BODY_BYTES = 64 * 1024;
 const MAX_ARTIFACT_BYTES = 1024 * 1024;
 const TOKEN_HEADER = 'x-operator-token';
-const PROFILE_ID = 'uc03-runtime-evaluation-v1';
 const SAFE_MEDIA_TYPES = new Set(['text/plain', 'text/x-diff', 'application/json']);
 const STATUS_BY_FAILURE: Readonly<Record<ServiceFailure, number>> = { 'invalid-input': 400, 'not-found': 404, conflict: 409, busy: 409, blocked: 503 };
 
@@ -32,6 +34,7 @@ export interface ConsoleArtifact {
 
 /** Narrow local shape of the UC-05 approval API; `src/approvals/*` is neither imported nor reimplemented. */
 export interface ConsoleApprovalPort {
+  waitingVersion?(experimentId: string): Promise<number | undefined>;
   presentation(experimentId: string): ConsoleOutcome;
   decide(input: unknown): ConsoleOutcome;
 }
@@ -66,7 +69,7 @@ export interface ConsoleUc01Port {
 
 type ConsoleOutcome = ServiceResult<unknown> | Promise<ServiceResult<unknown>>;
 
-export interface ConsoleServerOptions {
+export interface ConsoleServerOptions extends ConsoleCatalogMetadata {
   readonly service: EvaluationService;
   readonly catalog: readonly CatalogEntry[];
   readonly operatorToken: string;
@@ -76,6 +79,7 @@ export interface ConsoleServerOptions {
   readonly controlVersions?: ConsoleControlVersionsPort | undefined;
   readonly workflowReportLookup?: ConsoleWorkflowReportLookup | undefined;
   readonly uc01?: ConsoleUc01Port | undefined;
+  readonly uc06?: ConsoleUc06Port | undefined;
 }
 
 export interface ConsoleAddress {
@@ -97,6 +101,7 @@ function safeId(value: string | undefined): string | undefined {
 
 function send(res: ServerResponse, status: number, body: unknown): void {
   if (res.writableEnded || res.destroyed) return;
+  if (finishRepairProgress(res, status, body)) return;
   const text = JSON.stringify(body);
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
@@ -124,30 +129,13 @@ function plainRecord(value: unknown): value is Record<string, unknown> {
 
 /** @param port the actual bound port; the token is the only credential and never enters a URL. */
 export function createConsoleServer(options: ConsoleServerOptions): ConsoleServer {
-  const { service, catalog, operatorToken, artifacts, approval, controlVersions, uc01 } = options;
+  const { service, catalog, operatorToken, artifacts, approval, controlVersions, uc01, uc06 } = options;
   const comparison = options.comparison ?? (options.workflowReportLookup ? storedWorkflowComparison(options.workflowReportLookup) : undefined);
   if (typeof operatorToken !== 'string' || operatorToken.length < 16 || operatorToken.length > 512) throw new Error('Invalid operator token');
   // shortcut: no TLS, the socket is loopback-only and never bound to a routable interface; upgrade if serving off-host.
   const tokenDigest = createHash('sha256').update(operatorToken, 'utf8').digest();
   const page = renderConsolePage();
-  const catalogView = Object.freeze({
-    profileId: PROFILE_ID,
-    cases: Object.freeze(
-      catalog.map(entry =>
-        Object.freeze({
-          caseId: entry.caseId,
-          catalogEntryId: entry.catalogEntryId,
-          version: entry.version,
-          caseDigest: entry.caseDigest,
-          publicTaskDigest: entry.publicTaskDigest,
-          initialRepositoryDigest: entry.initialRepositoryDigest,
-          graderVersion: entry.grader.version,
-          graderDigest: entry.grader.digest,
-          ready: [entry.caseDigest, entry.publicTaskDigest, entry.initialRepositoryDigest, entry.grader.digest].every(value => DIGEST.test(value)),
-        }),
-      ),
-    ),
-  });
+  const catalogView = consoleCatalogView(catalog, options);
 
   let port = 0;
   let tail: Promise<void> = Promise.resolve();
@@ -212,7 +200,10 @@ export function createConsoleServer(options: ConsoleServerOptions): ConsoleServe
     if (!plainRecord(val)) return result;
     const exp = val['experiment'] ?? val;
     if (!plainRecord(exp) || typeof exp['id'] !== 'string') return result;
-    const view = Object.freeze({ ...exp, control: safeControlVersions(await controlVersions(exp['id'])) });
+    const control = safeControlVersions(await controlVersions(exp['id']));
+    // Waiting suppresses direction versions. Read consent evidence separately.
+    const approvalControlVersion = !control && exp['status'] === 'waiting-approval' ? versionValue(await approval?.waitingVersion?.(exp['id'])) : undefined;
+    const view = Object.freeze({ ...exp, control, approvalControlVersion });
     return { ok: true, value: val['experiment'] ? Object.freeze({ ...val, experiment: view }) : view };
   };
 
@@ -356,7 +347,8 @@ export function createConsoleServer(options: ConsoleServerOptions): ConsoleServe
       if (!mutationAllowed(req, res)) return;
       const body = await readBody(req, res);
       if (body === null) return;
-      await serialView(res, () => service.startExperiment(body.value));
+      // Studio can reconnect by ID while the graph runs. Preserve the final status and body for every client.
+      await serialView(res, () => withRepairProgress(req, res, onAdmitted => service.startExperiment(body.value, onAdmitted)));
       return;
     }
 
@@ -416,7 +408,7 @@ export function createConsoleServer(options: ConsoleServerOptions): ConsoleServe
         await serialView(res, () => service.issueDirection({ ...body.value, id }));
         return;
       }
-      await serialView(res, () => service.continueExperiment({ ...body.value, id }));
+      await serialView(res, () => withRepairProgress(req, res, () => service.continueExperiment({ ...body.value, id }), id));
       return;
     }
 
@@ -446,19 +438,16 @@ export function createConsoleServer(options: ConsoleServerOptions): ConsoleServe
       return;
     }
 
-    if (
-      await dispatchConsoleUc01Route(segments, req.method ?? 'GET', uc01, {
-        safeId,
-        readAllowed: () => readAllowed(req, res),
-        mutationAllowed: () => mutationAllowed(req, res),
-        readBody: () => readBody(req, res),
-        respond: run => respond(res, run),
-        send: (status, body) => send(res, status, body),
-        serial: triageSerial,
-      })
-    ) {
-      return;
-    }
+    const ucDeps: Parameters<typeof dispatchConsoleUc01Route>[3] = {
+      safeId,
+      readAllowed: () => readAllowed(req, res),
+      mutationAllowed: () => mutationAllowed(req, res),
+      readBody: () => readBody(req, res),
+      respond: run => respond(res, run),
+      send: (s, b) => send(res, s, b),
+      serial: triageSerial,
+    };
+    if ((await dispatchConsoleUc01Route(segments, req.method ?? 'GET', uc01, ucDeps)) || (await dispatchConsoleUc06Route(segments, req.method ?? 'GET', uc06, ucDeps))) return;
 
     send(res, 404, { ok: false, error: 'UNKNOWN_OPERATION' });
   };

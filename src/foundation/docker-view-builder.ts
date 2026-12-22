@@ -1,16 +1,16 @@
-import type { DockerLifecycleController as ConcreteController } from './docker-controller.ts';
-import type { WorkspaceEffectScope } from './docker-workspace-types.ts';
+import { beginValidation, timeDocker } from './docker-operation-timing.ts';
 import { createHash } from 'node:crypto';
 import { computeCommandViewDigest, isCanonicalRelativePath, isProtectedPath, validateCommandView } from '../contracts/foundation/uc03.ts';
 import type { AdmittedFile, CommandView, TaskWorkspace } from '../contracts/foundation/uc03.ts';
 import type { AdmitCommandViewParams, CanonicalRepositorySnapshot, CanonicalSnapshotEntry, DockerLifecycleController, WorkspaceLease } from './docker-workspace-types.ts';
 import { containsProtectedContent, computeFileDigest, SHA256_HEX_REGEX } from './docker-workspace-policy.ts';
 
-interface DockerViewBuilderOperations {
+export interface DockerViewBuilderOperations {
   readonly getWorkspace: (workspaceId: string) => TaskWorkspace | undefined;
   readonly getCanonicalRevision: (workspaceId: string) => string | undefined;
   readonly acquireReadLease: (workspaceId: string, expectedRevision?: string) => Promise<WorkspaceLease>;
   readonly invalidateViews: (workspaceId: string) => void;
+  readonly canReuse?: (view: CommandView) => Promise<boolean>;
   readonly publishView: (workspaceId: string, view: CommandView) => void;
 }
 
@@ -64,6 +64,8 @@ export interface IssuedCommandView {
 export const DEFAULT_EXCLUSIONS_POLICY_VERSION = '0.1.0';
 
 export type CommandViewOwnerBindingParams = AdmitCommandViewParams & {
+  /** Required-check owner, run, executor and policy fingerprint. Never grants execution authority. */
+  readonly reuseBinding?: string | undefined;
   /** Absent for legacy/controlled callers; when present its facts are authoritative. */
   readonly ownerView?: OwnerCommandViewMeasurementV02 | undefined;
   /** The trusted execution profile the owner measurement must name; requires `ownerView`. */
@@ -105,7 +107,12 @@ function ownerViewMismatch(
   return null;
 }
 
-export async function buildDockerCommandView(params: CommandViewOwnerBindingParams, controller: DockerLifecycleController, operations: DockerViewBuilderOperations): Promise<IssuedCommandView> {
+async function withValidatedView<T>(
+  params: CommandViewOwnerBindingParams,
+  controller: DockerLifecycleController,
+  operations: DockerViewBuilderOperations,
+  consume: (view: CommandView, files: Record<string, string | Uint8Array>) => Promise<T>,
+): Promise<T> {
   if (!params || typeof params !== 'object') {
     throw new Error('INVALID_ADMIT_PARAMS: params must be an object');
   }
@@ -124,18 +131,18 @@ export async function buildDockerCommandView(params: CommandViewOwnerBindingPara
     throw new Error(`STALE_COMMAND_VIEW: Requested revision ${requestedRev} does not match current canonical revision ${initialRev}`);
   }
 
-  // Missing controller snapshot/materializer fails closed
+  // Missing controller snapshot fails closed.
   if (typeof controller.getCanonicalSnapshot !== 'function') {
     throw new Error('CONTROLLER_SNAPSHOT_METHOD_REQUIRED: Injected controller missing getCanonicalSnapshot method');
   }
-  if (typeof controller.materializeView !== 'function') {
-    throw new Error('CONTROLLER_MATERIALIZE_METHOD_REQUIRED: Injected controller missing materializeView method');
-  }
 
+  const snapshotOf = controller.getCanonicalSnapshot.bind(controller);
   // Section 10 Case 20: Command-view builder participates in workspace gate
   const gateLease = await operations.acquireReadLease(params.workspaceId, requestedRev ?? initialRev);
+  let finishValidation: ReturnType<typeof beginValidation> | undefined;
   try {
-    const snapshot: CanonicalRepositorySnapshot = await controller.getCanonicalSnapshot(params.workspaceId);
+    const snapshot: CanonicalRepositorySnapshot = await timeDocker('snapshot', () => snapshotOf(params.workspaceId));
+    finishValidation = beginValidation();
     if (!snapshot || typeof snapshot !== 'object') {
       throw new Error('INVALID_SNAPSHOT: Controller returned invalid snapshot');
     }
@@ -316,15 +323,50 @@ export async function buildDockerCommandView(params: CommandViewOwnerBindingPara
     });
     if (mismatch !== null) throw new Error(`OWNER_VIEW_MISMATCH: ${mismatch}`);
 
-    // Materialization replaces the view volume, so any earlier view for this revision must stop
-    // being selectable before that destructive step, even if the replacement write then fails.
-    operations.invalidateViews(params.workspaceId);
-    // Materialize view on controller passing permitted bytes only and read-only view identity
-    await controller.materializeView({
-      view: commandView,
-      files: Object.freeze({ ...permittedBytes }),
-    });
+    finishValidation(true);
+    finishValidation = undefined;
+    // Keep the lease until the consumer (including any volume write) finishes.
+    return await consume(commandView, permittedBytes);
+  } finally {
+    finishValidation?.(false);
+    await gateLease.release();
+  }
+}
 
+/** Measure only owner binding facts. No volume, published view or isolation capability is issued. */
+export function measureDockerCommandView(
+  params: AdmitCommandViewParams,
+  controller: DockerLifecycleController,
+  operations: DockerViewBuilderOperations,
+): Promise<Omit<OwnerCommandViewMeasurementV02, 'isolationProfileRef'>> {
+  return withValidatedView(params, controller, operations, async view => ({
+    canonicalRevision: view.canonicalRevisionDigest,
+    exclusionsPolicyVersion: view.exclusionsPolicyVersion,
+    scratchIdentity: view.scratchIdentity,
+    admittedFiles: view.admittedFiles,
+    mountedReadOnly: true as const,
+  }));
+}
+
+export async function buildDockerCommandView(params: CommandViewOwnerBindingParams, controller: DockerLifecycleController, operations: DockerViewBuilderOperations): Promise<IssuedCommandView> {
+  if (typeof controller.materializeView !== 'function') {
+    throw new Error('CONTROLLER_MATERIALIZE_METHOD_REQUIRED: Injected controller missing materializeView method');
+  }
+  const materialize = controller.materializeView.bind(controller);
+  return withValidatedView(params, controller, operations, async (commandView, permittedBytes) => {
+    const initialRev = commandView.canonicalRevisionDigest;
+    if (!(await operations.canReuse?.(commandView))) {
+      // Materialization replaces the view volume, so any earlier view for this revision must stop
+      // being selectable before that destructive step, even if the replacement write then fails.
+      operations.invalidateViews(params.workspaceId);
+      // Materialize view on controller passing permitted bytes only and read-only view identity
+      await timeDocker('materialize', () =>
+        materialize({
+          view: commandView,
+          files: Object.freeze({ ...permittedBytes }),
+        }),
+      );
+    }
     // Verify change during snapshot/materialization rejects view
     const revAfter = operations.getCanonicalRevision(params.workspaceId);
     if (revAfter !== initialRev) {
@@ -343,21 +385,5 @@ export async function buildDockerCommandView(params: CommandViewOwnerBindingPara
     });
     measuredCommandViews.add(measured);
     return { view: commandView, measured };
-  } finally {
-    await gateLease.release();
-  }
-}
-
-/** Forward every view effect with the same authentic operation. */
-export function commandViewController(real: ConcreteController | null, fallback: DockerLifecycleController, operation: WorkspaceEffectScope | undefined): DockerLifecycleController {
-  return real
-    ? {
-        provenance: 'real',
-        createVolume: volumeId => real.createVolume(volumeId, operation),
-        hasVolume: volumeId => real.hasVolume(volumeId, operation),
-        removeVolume: volumeId => real.removeVolume(volumeId, operation),
-        getCanonicalSnapshot: workspaceId => real.getCanonicalSnapshot(workspaceId, operation),
-        materializeView: view => real.materializeView({ ...view, operation }),
-      }
-    : fallback;
+  });
 }

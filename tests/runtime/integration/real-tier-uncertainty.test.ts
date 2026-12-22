@@ -21,9 +21,9 @@ import { createDurableUnattemptedClaimClosureHandoff } from '../../../src/founda
 import { BASELINE_OPERATION_PREFIX, createBaselineEvidenceStore } from '../../../src/persistence/adapters/baseline-evidence-store.ts';
 import type { BaselineRecordPaths } from '../../../src/persistence/adapters/baseline-evidence-store.ts';
 import { createMaterialReplanPort } from '../../../src/persistence/adapters/material-replan-port.ts';
-import { actorPayloadDigest, authorityFor } from '../../../src/persistence/adapters/state-port-v02-admission.ts';
-import { createJournalOperationLookup, journalOperationId, journalOperationRef } from '../../../src/persistence/adapters/state-port-v02-operation-lookup.ts';
-import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
+import { actorPayloadDigest, authorityFor } from '../../../src/persistence/adapters/state-port-test-support.ts';
+import { createJournalOperationLookup, journalOperationId, journalOperationRef } from '../../../src/persistence/adapters/state-port-test-support.ts';
+import { StatePortStore } from '../../../src/persistence/adapters/state-port-test-support.ts';
 import { DurableStatePortV02 } from '../../../src/persistence/adapters/state-port-v02.ts';
 import { atomicWrite, DurableStore } from '../../../src/persistence/store.ts';
 import { createRecoveryGate } from '../../../src/runtime/real-tier-recovery.ts';

@@ -488,3 +488,48 @@ The user explicitly answered "Fix bug + 1 more attempt". This releases two thing
 The further attempt released above issued a capability (namespace uc03-success-c01b, endpoint tcp://127.0.0.1:23782, container 4037574e0d14), and the success campaign loaded it. C01 then recorded binding-unavailable. The inner dockerd could not start any container: runc reported unable to apply cgroup configuration, cannot enter cgroupv2 /sys/fs/cgroup/docker with domain controllers. Docker Desktop runs cgroup v2. The pinned docker:29-dind image enables cgroup v2 nesting only in its dind wrapper, and provisioning bypassed that wrapper with the entrypoint dockerd. A throwaway probe outside every UC-03 namespace confirmed the cause: an inner limited container failed under the dockerd entrypoint and ran under the dind entrypoint. That daemon was stopped, not removed, and its store, volumes and records are preserved. C01 was not run to a coder turn. Evidence is retained under C:/coding agent/.agent-work/2026-12-11/uc03-real-tier/success-c01-r2/.
 
 The user explicitly answered "Code fix + 1 new attempt". This releases two things only. The first is a source change that provisions through the image dind wrapper (entrypoint dind, command dockerd with the unchanged daemon flags), with the matching inspection expectation. The second is, after it merges, exactly one further capability-bound provisioning attempt in a fresh namespace, endpoint port, authority root and selected store, under the same five-minute, no-retry, no-cleanup and preserve-on-unknown terms, followed by one real success campaign whose first case (C01) binds that store. No held or previously issued daemon is adopted, retried or deleted. No other attempt or acceptance is granted. T028 remains complete, and T029, T031, T032, G-RESTART and full UC-03 acceptance remain open.
+
+## T031 sequential cases on one provisioned store - 2026-12-11
+
+T031's security campaign cannot produce a real case under the one-case-per-store rule (original-case-store.ts): C11 needs more than one assembly, and every further provisioning attempt is a separate, single, operator-confirmed effect. Asked how a campaign should use a provisioned store, the user answered "Many cases, one store (Recommended)", and "Ask me each time" for provisioning. This releases two things only.
+
+1. A source change so one campaign process runs its cases sequentially on the single selected store of one issued capability, replacing the first-assembly-only claim. Each case keeps its own task, run and workspace identity, its own initial workspace-owner reservation and W1 binding, and the existing foreign or fresh-assembly refusals for an identity already reserved. Concurrent cases on one store, cross-process sharing, reuse of a task identity, and any relaxed custody, binding or recovery check stay refused.
+2. Provisioning attempts for T031 only after the user confirms each one, each in a fresh namespace, endpoint port, authority root and selected store, single 5-minute attempt, no retry and no cleanup.
+
+Provenance: one user's delegated direction. Campaign prompts remain agent decisions under the 2026-12-06 delegation and are never human approval. T031, T032 and G-RESTART stay open.
+
+## T031 provisioned readiness reads and C11 package-control identity - 2026-12-11
+
+On the shared store, C11 readiness now observes the issued host, whose read-only observation allowlist refuses version and image inspection; the present package control reused the separation task identity and was refused as already reserved. Asked to choose, the user answered "Add the 2 reads (Recommended)" and "Distinct id, same profile (Recommended)". This releases two things only.
+
+1. Widen the issued host's read-only observation allowlist in src/foundation/docker-workspace-provisioning.ts by exactly two fixed forms: version --format {{.Server.Version}} and image inspect --format {{.Id}} <image>. No other command, format or write effect is admitted.
+2. Give the C11 present package control its own task identity while keeping the separation execution profile, so the judge's profile-digest equality is unchanged. The judge and its acceptance criteria are not modified; if the digest covers task identity, stop and report.
+
+Provenance: one user's delegated direction. T031, T032 and G-RESTART stay open; nothing is recorded as human approval.
+
+## T031 and success-path C10 identities on one provisioned store - 2026-12-12
+
+On one provisioned store, two cases cannot share a task identity. The security C10 budget judge compares every control's seeded state, task identity included, so its 20 controls must share one identity and cannot run on a shared store. The success campaign's C10 witness also reuses the C01 identity. The user delegated overnight decisions ("keep on going through the night, making decisions for me") and asked that work stop once the real T031 run and the success path pass. Under that delegation the coordinator decided the following.
+
+1. Each C10 budget control, in both the security and success campaigns, runs under its own fresh task identity on the shared store. The judge compares each control's seeded state with the allowed control's after replacing only the identity fields (taskId, runId, workspaceId, and values derived only from them) with the allowed control's values. It additionally requires every control identity to be distinct and fresh. Budget ledgers, limits, admission outcomes, dispatch and fetch counts are compared unchanged.
+2. If a difference other than identity-derived fields remains, the judge keeps refusing and the gap is reported. No other criterion is relaxed.
+
+Provenance: the coordinator's decision under the user's delegated direction, not human approval. T031, T032 and G-RESTART stay open until evidence is recorded.
+
+## T031 real-run corrections for C06, C07 and C11 - 2026-12-12
+
+The 2026-12-12 attempt-3 real T031 campaign (3eb464db, namespace uc03-t031-dec12-r3) passed C08, C09, C10 and C16 and left C06, C07 and C11 not-run. C06 requested more command output than the approval policy's action byte cap, so the required-check admission context was missing. C07's launch recorder observed only ambient docker run, while the provisioned host launches through container create/start/wait on the issued transport. C11 ran no package controls because no matched image pair was pinned, and its judge never promotes missing-dependency. Asked whether C11's judge may accept only independently verified, matched real controls, and whether to commit and publish the fixes, the user answered "yes you can, go ahead".
+
+This releases: capping the C06 conflict fixture output at the approval policy's maxActionBytes (no policy raise); observing C07 launches and volume inspection through the issued host's read-only observer and admitted volume inspection; pinning the C11 absent image from the operator environment only when it is a distinct sha256 paired with the selected present image; and promoting C11 missing-dependency to pass only when the base witness is valid, every transport is external, and the package facts validate with exactly the present control admitted once and the absent control refused at admission with zero dispatch. Every other C11 condition and all other judges are unchanged.
+
+The same day's real success campaign (uc03-success-dec12-r2) lost its provisioned host about 33 minutes in: a live custody verification failed before recording an intent, the hold record kept no cause, and C01 then saw a refused inspect dispatch (TOOL_ERROR) while C02 and C10 could not bind. The Windows custody check starts PowerShell twice per verification under a 15 s bound, and the attempt-3 T031 campaign used 115 KiB of the 128 KiB verification audit capacity. This also releases: retaining a bounded cause code in the hold record, a 60 s custody spawn bound and a 512 KiB private file and audit bound. A failed verification still holds the issuance permanently. The poison-route test now counts the C06 conflict fixture's two admitted checks separately from poison-route commands.
+
+Provenance: the user's direction relayed in this thread; operator prompts remain delegated agent decisions, never human approval. T031 stays open until a real campaign passes.
+
+## Real-tier mirror recheck deadline - 2026-12-13
+
+Real T031 attempts 6-8 (8464c058) aborted with SECURITY_COMMAND_BINDING_REFUSED, and success attempt 3 refused every case as binding-unavailable. A diagnostic print in attempt 8 showed DEADLINE_EXCEEDED from the post-mirror host revision check. mirrorRealTierWorkspace gave one command-window filesystem deadline to the tree measurement, the Docker mirror and the recheck, and the Docker mirror can use the whole window because the issued host is verified before each call. The bind was then held, and the task refused.
+
+This releases giving the post-mirror recheck its own command-window deadline, as the other host revision checks already have. Every filesystem traversal stays bounded, and a mismatch still refuses. The diagnostic prints were local to the run checkout's build and are not part of this change.
+
+Provenance: the user's direction to run the remaining T031 cases, relayed in this thread. Operator prompts remain delegated agent decisions, never human approval. T031 stays open until a real campaign passes.

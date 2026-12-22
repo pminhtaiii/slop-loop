@@ -1,10 +1,11 @@
 /** Copies host configuration and validates index provenance before any source-bearing retrieval result. */
-import type { QuestionIdentityV1, QuestionIndexedFileV1, RepositoryBindingV1 } from '../contracts/questions/contracts.ts';
+import type { QuestionIdentityV1, QuestionIndexedFileV1, QuestionRetrievalRequestV1, RepositoryBindingV1 } from '../contracts/questions/contracts.ts';
 import {
   validateQuestionIdentity,
   validateQuestionIndexedChunk,
   validateQuestionIndexedFile,
   validateQuestionIndexGeneration,
+  validateQuestionRetrievalRequest,
   validateRetrievalResourceLimits,
   validateSourceSnapshot,
 } from '../contracts/questions/validation.ts';
@@ -21,6 +22,25 @@ export function sameBinding(a: RepositoryBindingV1, b: RepositoryBindingV1): boo
 }
 export function sameIdentity(a: QuestionIdentityV1, b: QuestionIdentityV1): boolean {
   return sameBinding(a.binding, b.binding) && a.sessionId === b.sessionId && a.taskId === b.taskId && a.runId === b.runId && a.questionId === b.questionId && a.configDigest === b.configDigest;
+}
+
+/** Validates bounded discovery wording without granting it exact-match or absence authority. Performs no IO/reservation. */
+export function admitRetrievalQuery(
+  raw: unknown,
+  options: QuestionRetrievalOptions,
+  semanticDiscoveryText?: string,
+): { readonly request: QuestionRetrievalRequestV1; readonly semanticQueryText: string } | undefined {
+  const checked = validateQuestionRetrievalRequest(raw);
+  if (
+    !checked.ok ||
+    !checked.value.queryText.isWellFormed() ||
+    !sameIdentity(checked.value.identity, options.identity) ||
+    checked.value.generationId !== options.generationId ||
+    Object.entries(checked.value.limits).some(([key, value]) => value > options.limits[key as keyof typeof options.limits])
+  )
+    return undefined;
+  const discovery = semanticDiscoveryText === undefined ? checked : validateQuestionRetrievalRequest({ ...checked.value, queryText: semanticDiscoveryText });
+  return discovery.ok && discovery.value.queryText.isWellFormed() ? { request: checked.value, semanticQueryText: discovery.value.queryText } : undefined;
 }
 export function retrievalOptions(input: QuestionRetrievalOptions): QuestionRetrievalOptions {
   const identity = validateQuestionIdentity(input?.identity),

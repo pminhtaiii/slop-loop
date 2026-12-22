@@ -669,6 +669,27 @@ function questionModelFixture(
   return { model, budget: ledger.value, requests };
 }
 
+for (const variant of ['raw-overflow', 'escaped-overflow', 'exact-fit'] as const) {
+  test('mandatory navigation byte budget reports honest resource outcome: ' + variant, async () => {
+    const requiredObservation = variant === 'raw-overflow' ? 'x'.repeat(121) : '"'.repeat(40);
+    const serializedBytes = Buffer.byteLength(JSON.stringify([requiredObservation]));
+    const maxConversationBytes = variant === 'raw-overflow' ? 120 : serializedBytes - (variant === 'escaped-overflow' ? 1 : 0);
+    const fixture = questionModelFixture({ runtime: { maxConversationBytes } });
+    assert.ok(fixture.model.ok);
+    const result = await fixture.model.value.decide({ question: 'Inspect available notification modules.', requiredObservation }, new AbortController().signal);
+    if (variant === 'exact-fit') {
+      assert.equal(result.status, 'ok');
+      const request = JSON.parse(fixture.requests[0]?.serialized ?? '{}') as { observations: { items: string[] } };
+      assert.deepEqual(request.observations.items, [requiredObservation]);
+    } else {
+      assert.deepEqual(result, { status: 'stopped', reasonCode: 'context-limit', usage: { status: 'missing' } });
+      assert.equal(fixture.requests.length, 0);
+      assert.equal(fixture.budget.snapshot().consumed.modelCalls, 0);
+      assert.equal(fixture.budget.snapshot().reserved.modelCalls, 0);
+    }
+  });
+}
+
 for (const field of ['constraints', 'pendingClarification'] as const) {
   test('question compiler admits configured conversation bytes for ' + field, async () => {
     const value = 'x'.repeat(9000);
@@ -1844,4 +1865,55 @@ test('absence decision and not-found result contracts enforce strict fields and 
     }).ok,
     false,
   );
+});
+
+for (const limit of ['tokens', 'bytes']) {
+  test('rewrite and answer evict only complete oldest pairs at the ' + limit + ' boundary', async () => {
+    const pair = (n: number) => [
+      { role: 'user', text: 'Hàm ' + n },
+      { role: 'assistant', text: 'Trả lời ' + n, outcome: 'answered' },
+    ];
+    const recent = pair(20);
+    const context = { question: 'Which function?', conversation: Array.from({ length: 20 }, (_, i) => pair(i + 1)).flat() };
+    const fixture = questionModelFixture({
+      runtime: { maxConversationBytes: limit === 'bytes' ? Buffer.byteLength(JSON.stringify(recent)) : 10000, maxInputTokensPerCall: 200 },
+      counter: { kind: 'controlled', countRequest: raw => 100 + (limit === 'tokens' ? (JSON.parse(raw) as { conversation: unknown[] }).conversation.length * 50 : 0) },
+      send: async request => ({
+        decision: request.serialized.includes('"phase":"rewrite"') ? { kind: 'unchanged' } : { kind: 'list', path: '.' },
+        usage: { status: 'complete', inputTokens: request.inputTokens, outputTokens: 1 },
+      }),
+    });
+    assert.ok(fixture.model.ok);
+    const signal = new AbortController().signal;
+    assert.equal((await fixture.model.value.rewrite(context, signal)).status, 'ok');
+    assert.equal((await fixture.model.value.decide(context, signal)).status, 'ok');
+    for (const req of fixture.requests) assert.deepEqual((JSON.parse(req.serialized) as { conversation: unknown[] }).conversation, recent);
+  });
+}
+
+test('rewrite respects cancellation, deadline and the original single-call task allowance', async () => {
+  for (const scenario of ['cancel', 'timeout', 'spent', 'last']) {
+    const f = questionModelFixture({
+      runtime: { maxModelCalls: 1 },
+      send: async request => ({ decision: { kind: 'unchanged' }, usage: { status: 'complete', inputTokens: request.inputTokens, outputTokens: 1 } }),
+    });
+    assert.ok(f.model.ok);
+    const controller = new AbortController();
+    const context = { question: 'What changed?' };
+    const invoke = () => (f.model.ok ? f.model.value.rewrite(context, controller.signal, scenario === 'timeout' ? Date.now() - 1 : Date.now() + 5000) : assert.fail());
+    if (scenario === 'cancel') controller.abort();
+    if (scenario === 'spent') assert.equal((await invoke()).status, 'ok');
+    const result = await invoke();
+    if (scenario === 'last') {
+      assert.equal(result.status, 'ok');
+      const answer = await f.model.value.decide(context, controller.signal);
+      assert.ok(answer.status === 'stopped' && answer.reasonCode === 'model-limit');
+    } else assert.ok(result.status === 'stopped' && result.reasonCode === (scenario === 'cancel' ? 'cancelled' : scenario === 'timeout' ? 'elapsed-deadline' : 'model-limit'));
+    if (scenario === 'spent' || scenario === 'last') {
+      assert.equal(f.budget.snapshot().status, 'exhausted');
+      assert.equal(f.budget.reserveRetrievalQuery().ok, false);
+    }
+    assert.equal(f.requests.length, scenario === 'last' || scenario === 'spent' ? 1 : 0);
+    assert.equal(f.budget.snapshot().reserved.modelCalls, 0);
+  }
 });

@@ -11,7 +11,7 @@ function diffPath(raw: string, prefix: string): string | null {
 }
 
 /** Changed lines only: old = removed lines, new = added lines. Null means "not a unified diff". */
-export function parseUnifiedDiff(diff: string): TrustedDiffLines | null {
+export function parseUnifiedDiff(diff: string, strictBody = false): TrustedDiffLines | null {
   const files: Record<string, { oldLines: number[]; newLines: number[] }> = {};
   let oldPath: string | null = null;
   let sawOldHeader = false;
@@ -33,7 +33,10 @@ export function parseUnifiedDiff(diff: string): TrustedDiffLines | null {
         files[path] = current;
       } else {
         const header = HUNK_HEADER.exec(line);
-        if (!header) continue;
+        if (!header) {
+          if (strictBody && sawHunk && line !== '' && line.replace(/\r$/u, '') !== '\\ No newline at end of file' && !/^(?:diff --git |index )/u.test(line)) return null;
+          continue;
+        }
         if (current === null) return null;
         sawHunk = true;
         hunk = {

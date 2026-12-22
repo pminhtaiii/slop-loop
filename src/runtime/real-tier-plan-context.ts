@@ -210,7 +210,7 @@ export async function observedSyntheticPlan(taskId: string, actionId: string, st
       action: plan.strategy,
       necessity: plan.diagnosis,
       targets: plan.scopedChanges,
-      consequences: 'Approval permits verification of the scoped repair',
+      consequences: 'Risk: HIGH. Approval permits verification of the scoped repair',
       verificationStatus: 'Patch applied; verification pending',
     },
     runId: state.runId,

@@ -28,6 +28,7 @@ export interface TaskOperationOptions {
   /** The owner's own AwaitPlan→Patch approval, derived from the recorded human decision; absent, no patch transition. */
   readonly trustedApproval?: ((taskId: string) => Promise<NonNullable<Parameters<typeof validateStateTransition>[2]>['trusted'] | undefined>) | undefined;
   readonly controlSeed?: ControlRecordV02 | undefined;
+  readonly transitionContextFor?: ((state: TaskState) => TaskOperationOptions['trustedTransitions'][number]) | undefined;
   readonly stagedBindings?: Record<number, StagedCompletionBinding> | undefined;
   /** Persists the issued plan decision binding on an accepted AwaitPlan→Patch transition. */
   readonly commitApproval?: ((taskId: string) => Promise<boolean>) | undefined;
@@ -38,7 +39,7 @@ export async function loadTask(options: TaskOperationOptions, taskId: string): P
   return options.store.readTask(taskId);
 }
 
-export async function transition(options: TaskOperationOptions, state: TaskState, expectedVersion: number): Promise<TaskState> {
+export function validatedTransitionState(state: TaskState): TaskState {
   let snapshot: TaskState;
   try {
     snapshot = structuredClone(state);
@@ -48,8 +49,12 @@ export async function transition(options: TaskOperationOptions, state: TaskState
   const validated = validateTaskState(snapshot);
   if (!validated.ok) throw new Error(`Invalid transition state: ${validated.errors.map(error => error.message).join(', ')}`);
   if (!isSafeStorageId(snapshot.taskId)) throw new Error('Invalid transition task id');
-  const taskId = snapshot.taskId;
-  return options.store.locked(taskId, async () => applyTransition(options, validated.value, expectedVersion));
+  return validated.value;
+}
+
+export async function transition(options: TaskOperationOptions, state: TaskState, expectedVersion: number): Promise<TaskState> {
+  const snapshot = validatedTransitionState(state);
+  return options.store.locked(snapshot.taskId, async () => applyTransition(options, snapshot, expectedVersion));
 }
 
 /**
@@ -61,10 +66,8 @@ export async function applyTransition(options: TaskOperationOptions, state: Task
   const prior = await store.readTask(state.taskId);
   if (!prior) {
     if (expectedVersion !== 0 || state.stateVersion !== 1) throw new Error(`Task ${state.taskId} not found`);
-    const controlPath = store.statePath(state.taskId, 'control.json');
-    const persistedControl = await store.readText(controlPath);
-    if (persistedControl !== null) await store.readControl(state.taskId, DEFAULT_CONTROL);
-    else if (options.controlSeed?.activeAuthorityRef !== null && options.controlSeed?.activeAuthorityRef !== undefined) {
+    if (await store.hasControl(state.taskId)) await store.readControl(state.taskId, DEFAULT_CONTROL);
+    else if (options.controlSeed && options.controlSeed.activeAuthorityRef !== null) {
       const control = validateControlRecord(options.controlSeed);
       // Persist the host's explicit authority before task visibility; default seeds grant no authority.
       await store.writeControl(state.taskId, control);
@@ -72,14 +75,16 @@ export async function applyTransition(options: TaskOperationOptions, state: Task
     const ledgers = structuredClone(state.budgetLedgers ?? []);
     const saved: TaskState = { ...state, budgetLedgers: ledgers };
     await store.writeTask(state.taskId, saved);
-    await store.writeJson(store.statePath(state.taskId, 'checkpoint.json'), saved);
+    await store.writeCheckpoint(state.taskId, saved);
     return structuredClone(saved);
   }
   if (expectedVersion !== prior.stateVersion || state.stateVersion !== expectedVersion + 1) {
     throw new Error(`CAS conflict: expected stateVersion ${prior.stateVersion + 1}, got ${state.stateVersion} (expectedVersion: ${expectedVersion})`);
   }
   if (!equal(state.budgetLedgers, prior.budgetLedgers)) throw new Error('Transition must retain current authoritative accounting');
-  const trusted = options.trustedTransitions[state.stateVersion] ?? (await derivedTrusted(options, state, prior));
+  const dynamic = options.transitionContextFor?.(structuredClone(state));
+  const requireCurrent = options.transitionContextFor && state.node === 'Deliver' && state.outcome === 'COMPLETED';
+  const trusted = dynamic !== undefined || requireCurrent ? structuredClone(dynamic) : (options.trustedTransitions[state.stateVersion] ?? (await derivedTrusted(options, state, prior)));
 
   const stagedBinding = options.stagedBindings?.[state.stateVersion];
   if (stagedBinding) {
@@ -232,18 +237,18 @@ export async function checkpoint(options: TaskOperationOptions, state: TaskState
     if (!equal(snapshot.budgetLedgers, prior.budgetLedgers)) throw new Error('Stale checkpoint accounting');
     if (snapshot.stateVersion === prior.stateVersion) {
       if (!equal(snapshot, prior)) throw new Error('Conflicting same-version checkpoint');
-      await store.writeJson(store.statePath(taskId, 'checkpoint.json'), prior);
+      await store.writeCheckpoint(taskId, prior);
       return;
     }
     const saved = await applyTransition(options, validated.value, prior.stateVersion);
-    await store.writeJson(store.statePath(taskId, 'checkpoint.json'), saved);
+    await store.writeCheckpoint(taskId, saved);
   });
 }
 
 export async function recover(options: TaskOperationOptions, taskId: string): Promise<TaskState> {
   const { store } = options;
   if (!isSafeStorageId(taskId)) throw new Error('Invalid recovery task id');
-  const checkpointState = await store.readJson<TaskState>(store.statePath(taskId, 'checkpoint.json'));
+  const checkpointState = await store.readCheckpoint(taskId);
   if (!checkpointState) throw new Error(`No checkpoint found for task ${taskId}`);
   const current = await store.readTask(taskId);
   const recovered: TaskState = { ...checkpointState, ...(current?.budgetLedgers?.length ? { budgetLedgers: current.budgetLedgers } : {}) };

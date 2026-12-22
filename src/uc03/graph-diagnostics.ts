@@ -31,7 +31,12 @@ const UNCERTAIN_OWNER_MARKER = 'replan-owner-outcome-uncertain';
 const CODER_REFUSALS: readonly { readonly match: RegExp; readonly component: DiagnosticComponent; readonly attribution: 'model' | 'tool' | 'environment' | 'unknown'; readonly reasonCode: string }[] =
   [
     { match: /^REPAIR_BUDGET_EXHAUSTED$/u, component: 'workflow', attribution: 'unknown', reasonCode: 'repair-budget-exhausted' },
-    { match: /^PROPOSAL_INVALID:[A-Z_]{1,64}$/u, component: 'model-output', attribution: 'model', reasonCode: 'coder-proposal-invalid' },
+    {
+      match: /^(?:PROPOSAL_INVALID:[A-Z_]{1,64}|PLAN_REF_MISMATCH|PATCH_PATH_MISMATCH|PATCH_OUTSIDE_PLAN_SCOPE|MODEL_INVALID)$/u,
+      component: 'model-output',
+      attribution: 'model',
+      reasonCode: 'coder-proposal-invalid',
+    },
     { match: /^(?:TOOL_ERROR|CHECK_NOT_CONFIGURED|CHECK_ADMISSION_REQUIRED|CHECK_RESULT_INVALID:[A-Z_]{1,64})$/u, component: 'repository-tool', attribution: 'tool', reasonCode: 'coder-tool-refused' },
     { match: /^(?:MODEL_ERROR|MODEL_UNCERTAIN:[A-Za-z0-9_.-]{1,64})$/u, component: 'provider', attribution: 'environment', reasonCode: 'coder-dispatch-failed' },
   ];
@@ -46,6 +51,37 @@ function coderRefusal(reasons: readonly string[]): (typeof CODER_REFUSALS)[numbe
     if (found) return found;
   }
   return undefined;
+}
+
+// Only fixed descriptions cross the milestone boundary. Never copy provider text or opaque owner references.
+export function failureSummary(node: TaskState['node'], reasons: readonly string[]): string {
+  const stage = stageForNode(node);
+  const refusal = coderRefusal(reasons);
+  let detail = 'No specific failure reason was recorded.';
+  if (stage === 'patch' && !reasons.includes(UNCERTAIN_OWNER_MARKER)) {
+    if (reasons.includes('patch-refusal:PATCH_CONTEXT_MISMATCH')) detail = 'The patch did not match the current file. No patch was applied.';
+    if (reasons.includes('patch-refusal:revision-drift')) detail = 'The workspace revision changed before the patch could be admitted.';
+    if (reasons.includes('patch-refusal:policy-forbidden')) detail = 'The patch was blocked by policy.';
+  }
+  switch (refusal?.reasonCode) {
+    case 'coder-proposal-invalid':
+      detail = 'The model returned an invalid proposal.';
+      if (reasons.includes(CODER_REFUSAL_PREFIX + 'PLAN_REF_MISMATCH')) detail = 'The patch did not reference the approved plan.';
+      if (reasons.includes(CODER_REFUSAL_PREFIX + 'PATCH_PATH_MISMATCH')) detail = 'The files in the diff did not match the proposed targets.';
+      if (reasons.includes(CODER_REFUSAL_PREFIX + 'PATCH_OUTSIDE_PLAN_SCOPE')) detail = 'The patch targeted files outside the approved plan.';
+      if (reasons.includes(CODER_REFUSAL_PREFIX + 'PROPOSAL_INVALID:DIFF_NOT_UNIFIED')) detail = 'The unified diff needs a numeric hunk header such as @@ -1,2 +1,3 @@.';
+      if (reasons.includes(CODER_REFUSAL_PREFIX + 'PROPOSAL_INVALID:DIFF_INVALID_BODY')) detail = 'Check the unified diff file headers, line prefixes and hunk counts.';
+      break;
+    case 'coder-dispatch-failed':
+      detail = 'The model request failed or its outcome is uncertain.';
+      break;
+    case 'coder-tool-refused':
+      detail = 'A repository tool or check was refused.';
+      break;
+    case 'repair-budget-exhausted':
+      detail = 'The repair budget was exhausted.';
+  }
+  return 'Repair stopped at ' + stage + '. ' + detail;
 }
 
 /**

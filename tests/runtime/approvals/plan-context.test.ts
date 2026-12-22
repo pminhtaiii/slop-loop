@@ -367,7 +367,7 @@ test('three material replans retain real mock reservations and a fourth cannot b
   assert.deepEqual(accounting.getLedgers(), retained.budgetLedgers);
 });
 
-test('covered authentication edits need no path-only prompt while separate risky-action gates survive plan approval', async () => {
+test('teacher security edits require separate action approval while retaining the approved plan', async () => {
   const state = initial();
   const scenario = setup(state);
   await scenario.service.requestDecision(scenario.current().binding);
@@ -393,7 +393,7 @@ test('covered authentication edits need no path-only prompt while separate risky
     },
   };
   const service = createApprovalService({ taskId: state.taskId, profile, store: scenario.store, context: { loadForAction: async () => context, loadForDecision: async () => planContext } });
-  assert.equal(await service.classify(action), 'ALLOWED');
+  assert.equal(await service.classify(action), 'APPROVAL_REQUIRED');
   assert.equal((await service.list(state.taskId)).decisionId, null);
   for (const risk of [{ dependencyChange: true }, { deletion: true }, { structuralChange: true }, { sensitiveConfiguration: true }, { fileCount: 9 }, { addedDeletedLines: 401 }]) {
     context = { ...context, facts: { ...context.facts, patch: { ...ordinary, ...risk } } };

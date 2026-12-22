@@ -15,8 +15,8 @@ import { budgetRecordDigest, captureQuestionBudget } from '../questions/budget-r
 import { createQuestionIndex } from '../questions/index.ts';
 import { createQuestionInvestigation } from '../questions/graph.ts';
 import { budgetStop, questionStop, repositoryStop } from '../questions/graph-investigation.ts';
-import { composeQuestionModelText, prepareQuestionContinuation } from '../questions/graph-continuation.ts';
-import { QUESTION_MODEL_QUESTION_MAX_BYTES } from '../questions/model-compiler.ts';
+import { prepareQuestionContinuation } from '../questions/graph-continuation.ts';
+import { computeQuestionModelPromptDigest, QUESTION_MODEL_QUESTION_MAX_BYTES } from '../questions/model-compiler.ts';
 import { safeSessionText } from '../questions/session-projection.ts';
 import { trackRepositoryWork } from '../questions/retrieval-control.ts';
 import { waitForIndexControl } from '../questions/index-client.ts';
@@ -26,6 +26,7 @@ import { QUESTION_EMBEDDING_PASSAGE_FORMAT_VERSION } from '../questions/embeddin
 import type { QuestionSessionRunRequest } from '../questions/session-types.ts';
 import type { QuestionInvestigationRun } from '../questions/graph-types.ts';
 import type { QuestionRepositoryOperationControl } from '../foundation/repository-types.ts';
+import { assertValidQuestionHostProvider } from './question-host-provider.ts';
 
 export interface QuestionHostOptions {
   readonly sourceRegistry: QuestionSourceRegistry;
@@ -35,6 +36,7 @@ export interface QuestionHostOptions {
   readonly refreshProfile: QuestionBudgetProfileV1;
   readonly provider: Extract<QuestionProviderCreation, { ok: true }>['value'];
   readonly tier: 'controlled' | 'host';
+  readonly responseLanguage?: 'en' | undefined;
   readonly embedding?: QuestionEmbeddingPort;
   readonly reranker?: QuestionRerankerPort;
   readonly onCleanupFailure?: (failure: Readonly<{ repositoryId: string; reasonCode: 'cleanup-unconfirmed'; errors: readonly unknown[] }>) => void;
@@ -60,29 +62,12 @@ export async function createQuestionHost(options: QuestionHostOptions): Promise<
     !Array.isArray(options.targetRoots) ||
     !options.targetRoots.length ||
     options.targetRoots.some(path => !isAbsolute(path)) ||
-    !provider ||
-    typeof provider.counter?.countRequest !== 'function' ||
-    typeof provider.transport?.send !== 'function' ||
-    provider.transport.enforcesOutputTokenCap !== true ||
-    provider.transport.kind !== options.tier ||
-    (options.tier === 'host' && provider.counter.kind === 'controlled') ||
     (options.onCleanupFailure !== undefined && typeof options.onCleanupFailure !== 'function')
   )
     throw new TypeError('QUESTION_HOST_CONFIG_INVALID');
   const refreshProfile = refresh.value;
-  const pricingCheck = createQuestionBudgetLedger(refreshProfile, { pricing: provider.pricing });
-  const id = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/u.test(value);
+  assertValidQuestionHostProvider(provider, options.tier, refreshProfile);
   const artifactId = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._/:-]{0,255}$/u.test(value);
-  if (
-    !pricingCheck.ok ||
-    !id(provider.providerId) ||
-    !id(provider.modelId) ||
-    !['controlled', 'host'].includes(provider.transport.kind) ||
-    !['controlled', 'exact-provider', 'certified-upper-bound'].includes(provider.counter.kind) ||
-    (provider.counter.kind !== 'controlled' && (provider.counter.providerId !== provider.providerId || provider.counter.modelId !== provider.modelId)) ||
-    (provider.counter.kind === 'certified-upper-bound' && !id(provider.counter.certificationId))
-  )
-    throw new TypeError('QUESTION_HOST_PROVIDER_INVALID');
   const tier = options.tier;
   const indexRoot = await realpath(options.indexRoot),
     targetRoots = await Promise.all(options.targetRoots.map(path => realpath(path)));
@@ -152,7 +137,7 @@ export async function createQuestionHost(options: QuestionHostOptions): Promise<
   }
   const admittedEmbedding = embedding,
     admittedReranker = reranker;
-  const model = { providerId: provider.providerId, modelId: provider.modelId, counter: provider.counter, transport: provider.transport };
+  const model = { providerId: provider.providerId, modelId: provider.modelId, counter: provider.counter, transport: provider.transport, responseLanguage: options.responseLanguage };
   const pricing = Object.freeze({ ...provider.pricing }),
     repositoryIds = Object.freeze([...options.repositoryIds]);
   const sources = options.sourceRegistry,
@@ -171,8 +156,15 @@ export async function createQuestionHost(options: QuestionHostOptions): Promise<
       providerId: model.providerId,
       modelId: model.modelId,
       providerConfigDigest: provider.configurationDigest,
+      promptDigest: computeQuestionModelPromptDigest(checked.value, model.responseLanguage),
       pricing,
-      counter: { kind: provider.counter.kind, providerId: provider.counter.providerId ?? null, modelId: provider.counter.modelId ?? null, certificationId: provider.counter.certificationId ?? null },
+      counter: {
+        kind: provider.counter.kind,
+        providerId: provider.counter.providerId ?? null,
+        modelId: provider.counter.modelId ?? null,
+        certificationId: provider.counter.certificationId ?? null,
+        hasExactCounter: typeof provider.counter.countRequestExact === 'function',
+      },
       embedding: admittedEmbedding.profile,
       reranker: admittedReranker.profile,
       passageFormat: QUESTION_EMBEDDING_PASSAGE_FORMAT_VERSION,
@@ -186,7 +178,7 @@ export async function createQuestionHost(options: QuestionHostOptions): Promise<
     result: { schemaVersion: 'repository-question/1', identity, usage: { status: 'missing' }, ...questionStop(reason) },
     retrieval: null,
   });
-  async function runOne(request: QuestionSessionRunRequest, control: QuestionRepositoryOperationControl): Promise<QuestionInvestigationRun> {
+  async function runOne(request: QuestionSessionRunRequest, control: QuestionRepositoryOperationControl, onRetrieval?: () => void): Promise<QuestionInvestigationRun> {
     const identity = validateQuestionIdentity(request?.identity),
       profile = validateQuestionBudgetProfile(request?.profile);
     if (!identity.ok || !profile.ok || !request.budget || !(control?.signal instanceof AbortSignal) || !Number.isFinite(control.deadlineEpochMs)) throw new TypeError('QUESTION_HOST_REQUEST_INVALID');
@@ -206,7 +198,8 @@ export async function createQuestionHost(options: QuestionHostOptions): Promise<
     if (!safeSessionText(request.question, QUESTION_MODEL_QUESTION_MAX_BYTES)) return stopped(identity.value, 'invalid-decision');
     const continuation = { context: request.context, sourceReferences: request.sourceReferences };
     const prepared = prepareQuestionContinuation(continuation, identity.value, profile.value);
-    if (!prepared || Buffer.byteLength(composeQuestionModelText(request.question, prepared.context)) > QUESTION_MODEL_QUESTION_MAX_BYTES) return stopped(identity.value, 'context-limit');
+    if (!prepared) return stopped(identity.value, 'context-limit');
+    onRetrieval?.();
     const source = await sources.admit(
       { repositoryId: identity.value.binding.repositoryId, identity: identity.value, profile: profile.value, indexProfile: refreshProfile, budget: request.budget },
       control,
@@ -317,9 +310,9 @@ export async function createQuestionHost(options: QuestionHostOptions): Promise<
     tier,
     binding: id => (typeof id === 'string' && repositoryIds.includes(id) ? sources.binding(id) : undefined),
     configurationDigest,
-    run(request, control) {
+    run(request, control, onRetrieval) {
       const controller = new AbortController();
-      const pending = runOne(request, { ...control, signal: AbortSignal.any([control.signal, controller.signal]) });
+      const pending = runOne(request, { ...control, signal: AbortSignal.any([control.signal, controller.signal]) }, onRetrieval);
       active.set(controller, pending);
       void pending.finally(() => active.delete(controller)).catch(() => undefined);
       return pending;

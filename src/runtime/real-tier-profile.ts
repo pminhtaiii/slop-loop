@@ -3,7 +3,7 @@
  *
  * `loadRealTierProfile(env)` reads the file named by `UC03_REAL_TIER_PROFILE`, validates it against the
  * real-tier contract §(d), resolves exactly one endpoint (profile, `ANTHROPIC_BASE_URL`, or the pinned
- * default) and one model (profile or `ANTHROPIC_MODEL`), and holds the credential from `ANTHROPIC_API_KEY`.
+ * default) and one model (profile or `ANTHROPIC_MODEL`). Exact Groq/Gemini pins use a profile model and their own key.
  * It never reads the process environment itself or touches the network.
  *
  * Privacy: the profile lives outside every checkout, and the returned value serializes to `endpointDigest`
@@ -14,6 +14,9 @@
  * host:port would be brute-forceable from an unsalted digest. Only the public default endpoint skips the
  * key and keeps the plain SHA-256.
  */
+import { isHostCredential } from '../foundation/deepseek-transport.ts';
+import { GROQ_ENDPOINT } from '../foundation/groq.ts';
+import { GEMINI_ENDPOINT } from '../foundation/gemini.ts';
 import { createHmac } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -135,7 +138,7 @@ function absoluteHttpUrl(raw: string): URL | undefined {
 
 function endpointOf(raw: string, allowInsecureHttp: boolean | undefined, model: string, digestKey: string | undefined): ResolvedEndpoint {
   const url = absoluteHttpUrl(raw);
-  if (url === undefined || !url.pathname.endsWith('/messages')) deny('endpoint-invalid', '$');
+  if (url === undefined || (raw !== GROQ_ENDPOINT && raw !== GEMINI_ENDPOINT && !url.pathname.endsWith('/messages'))) deny('endpoint-invalid', '$');
   const scheme = url.protocol === 'https:' ? 'https' : 'http';
   const acknowledged = scheme === 'http' && allowInsecureHttp === true;
   if (scheme === 'http' && !acknowledged) deny('insecure-endpoint-unacknowledged', '$');
@@ -210,6 +213,13 @@ function privateEndpointsOf(value: unknown): readonly string[] {
   );
 }
 
+const freeProfiles = new WeakSet<object>();
+
+/** Preserve the operator confirmation only on the frozen instance that passed profile loading. */
+export function confirmedFreeProfile(profile: unknown): boolean {
+  return typeof profile === 'object' && profile !== null && freeProfiles.has(profile);
+}
+
 function checkProfile(raw: unknown, root: string, env: RealTierEnvironment): RealTierProfile {
   const record = keysOf(raw, PROFILE_KEYS, '$');
   if (record.schema !== PROFILE_SCHEMA) deny('INVALID_SCHEMA', '$.schema');
@@ -221,7 +231,12 @@ function checkProfile(raw: unknown, root: string, env: RealTierEnvironment): Rea
   positiveInteger(provider.timeoutMs, '$.provider.timeoutMs', 'INVALID_LIMIT');
 
   const profileEndpoint = provider.endpoint === undefined ? undefined : text(provider.endpoint, '$.provider.endpoint', 2048);
-  const baseEndpoint = defined(env, 'ANTHROPIC_BASE_URL');
+  const groq = profileEndpoint === GROQ_ENDPOINT;
+  const gemini = profileEndpoint === GEMINI_ENDPOINT;
+  const credential = gemini ? (env.GEMINI_API_KEY?.trim() ? env.GEMINI_API_KEY : env.GOOGLE_API_KEY) : groq ? env.GROQ_API_KEY : env.ANTHROPIC_API_KEY;
+  if (!credential?.trim()) deny('credential-missing', '$');
+  if (!isHostCredential(credential)) deny('credential-invalid', '$');
+  const baseEndpoint = groq || gemini ? undefined : defined(env, 'ANTHROPIC_BASE_URL');
   const environmentEndpoint = baseEndpoint === undefined ? undefined : endpointFromBase(baseEndpoint);
   if (profileEndpoint !== undefined && environmentEndpoint !== undefined && normalizeUrl(profileEndpoint) !== normalizeUrl(environmentEndpoint)) {
     deny('endpoint-ambiguous', '$.provider.endpoint');
@@ -229,7 +244,7 @@ function checkProfile(raw: unknown, root: string, env: RealTierEnvironment): Rea
 
   const profileModel = provider.model;
   if (profileModel !== undefined && !isModelId(profileModel)) deny('model-invalid', '$.provider.model');
-  const environmentModel = defined(env, 'ANTHROPIC_MODEL');
+  const environmentModel = groq || gemini ? undefined : defined(env, 'ANTHROPIC_MODEL');
   if (profileModel !== undefined && environmentModel !== undefined && profileModel !== environmentModel) deny('model-ambiguous', '$.provider.model');
   const model = profileModel ?? environmentModel;
   if (model === undefined) deny('model-missing', '$.provider.model');
@@ -253,7 +268,7 @@ function checkProfile(raw: unknown, root: string, env: RealTierEnvironment): Rea
     stateRoot,
     endpoint,
     transport: endpoint.scheme === 'http' ? ('insecure-http-acknowledged' as const) : ('https' as const),
-    pricing: pricingOf(record.pricing, '$.pricing'),
+    pricing: pricingOf(record.pricing, '$.pricing', groq && env['UC03_GROQ_FREE_ONLY_CONFIRMED'] === 'yes'),
     runLimits: runLimitsOf(record.runLimits),
     limits: limitsOf(record.limits, '$.limits'),
     image: imageOf(record.image),
@@ -262,12 +277,14 @@ function checkProfile(raw: unknown, root: string, env: RealTierEnvironment): Rea
     approvalPolicy,
     ...(lifecycle === undefined ? {} : { workspaceLifecycle: lifecycle }),
   };
-  const profile = Object.defineProperty({ profileDigest: sha256Text(JSON.stringify(fields)), ...fields }, 'credential', { value: env.ANTHROPIC_API_KEY ?? '', enumerable: false });
+  const profile = Object.defineProperty({ profileDigest: sha256Text(JSON.stringify(fields)), ...fields }, 'credential', { value: credential, enumerable: false });
   const keyed = Object.defineProperty(profile, 'endpointDigestKey', { value: digestKey ?? '', enumerable: false });
   if (lifecycle !== undefined) Object.defineProperty(keyed, 'workspaceLifecycle', { value: lifecycle, enumerable: false });
   // The private endpoints are host-bearing like `href`: non-enumerable, so they stay out of JSON and the digest.
   const privacy = Object.freeze({ additionalPrivateEndpoints: privateEndpointsOf(record.privacy) });
-  return Object.freeze(Object.defineProperty(keyed, 'privacy', { value: privacy, enumerable: false })) as RealTierProfile;
+  const frozen = Object.freeze(Object.defineProperty(keyed, 'privacy', { value: privacy, enumerable: false })) as RealTierProfile;
+  if (groq && env['UC03_GROQ_FREE_ONLY_CONFIRMED'] === 'yes' && frozen.pricing.inputRate === 0) freeProfiles.add(frozen);
+  return frozen;
 }
 
 /**
@@ -292,9 +309,6 @@ export function loadRealTierProfile(env: RealTierEnvironment, options: RealTierP
     parsed = JSON.parse(source);
   } catch {
     return { ok: false, status: 'invalid-input', reasonCode: 'profile-unreadable', path: '$' };
-  }
-  if (typeof env.ANTHROPIC_API_KEY !== 'string' || !env.ANTHROPIC_API_KEY.trim()) {
-    return { ok: false, status: 'invalid-input', reasonCode: 'credential-missing', path: '$' };
   }
   return collect(() => checkProfile(parsed, root, env));
 }

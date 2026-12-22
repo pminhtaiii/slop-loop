@@ -11,6 +11,8 @@ import type {
   TaskState,
 } from '../contracts/foundation/uc03.ts';
 
+import type { ProposalCommentary } from '../runtime/specialist-commentary.ts';
+
 /** Owner-issued coder admission for exactly one turn. Owned here; `graph-types.ts` re-exports it. */
 export interface UC03CoderAdmission {
   readonly request: ProviderRequest;
@@ -79,10 +81,19 @@ export interface CoderAgentOptions {
   readonly repository: RepositoryPort;
   readonly budget: CoderBudget;
   readonly now?: (() => number) | undefined;
+  /** @deprecated Export runs in a worker; this compatibility option is unused. */
+  readonly cleanupNow?: (() => number) | undefined;
 }
 
 export type CoderTurnResult =
-  | { readonly outcome: 'proposal'; readonly proposal: CoderProposal; readonly tool?: CoderToolResult | undefined; readonly counters: CoderCounters }
+  | {
+      readonly outcome: 'proposal';
+      readonly proposal: CoderProposal;
+      readonly tool?: CoderToolResult | undefined;
+      readonly commentary?: ProposalCommentary | undefined;
+      readonly commentaryDiscarded?: string | undefined;
+      readonly counters: CoderCounters;
+    }
   | { readonly outcome: 'waiting'; readonly reason: string; readonly counters: CoderCounters }
   | { readonly outcome: 'invalid'; readonly reason: string; readonly counters: CoderCounters };
 
@@ -116,7 +127,14 @@ export interface CoderTurnInputV02 {
 }
 
 export type CoderTurnResultV02 =
-  | { readonly outcome: 'proposal'; readonly proposal: CoderProposal; readonly tool?: CoderToolResult | undefined; readonly counters: CoderCounters }
+  | {
+      readonly outcome: 'proposal';
+      readonly proposal: CoderProposal;
+      readonly tool?: CoderToolResult | undefined;
+      readonly commentary?: ProposalCommentary | undefined;
+      readonly commentaryDiscarded?: string | undefined;
+      readonly counters: CoderCounters;
+    }
   | { readonly outcome: 'waiting'; readonly reason: string; readonly counters: CoderCounters }
   | { readonly outcome: 'invalid'; readonly reason: string; readonly counters: CoderCounters }
   | { readonly outcome: 'unavailable'; readonly reason: string; readonly counters: CoderCounters };

@@ -12,7 +12,7 @@
  * read-only: it never writes, replays a fetch/patch/replan/persist, or re-executes an effect.
  */
 import { BASELINE_OPERATION_PREFIX } from '../persistence/adapters/baseline-evidence-store.ts';
-import { JOURNAL_OPERATION_PREFIX } from '../persistence/adapters/state-port-v02-operation-lookup.ts';
+import { JOURNAL_OPERATION_PREFIX } from '../persistence/adapters/state-operations.ts';
 
 export type RecoveryDecision = 'resume' | 'fresh-attempt' | 'blocked';
 

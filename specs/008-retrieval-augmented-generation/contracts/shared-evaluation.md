@@ -1,5 +1,7 @@
 # Shared UC-02 evaluation integration
 
+The 2026-12-12 [acceptance record](../checklists/live-quality-acceptance.md) closes T041 by user exception for the separate live campaign. The three controlled exhaustion outcomes pass. Shared v3 retains its native multi-call usage gaps and incomplete aggregate. No live scoring port is enabled here.
+
 Approved Q8 and subsequent explicit evaluation-scope agreement, 2026-12-06. Reuse existing question runner, grader, retrieval scorers and comparison; do not replace inventories, gold spans, thresholds or semantic judging. Extend shared report compatibility with an explicit version while preserving v1/v2 registrations and UC-01/03/06 behavior.
 
 ## Tracks
@@ -18,7 +20,7 @@ Keep `pass | fail | pending-human | not-run` with reasons, safe report reference
 
 Retain the original native grader's usage limitation: `grade.ts` reports `usage: not-run/unknown-usage` when one observed turn contains multiple model calls, because terminal result usage may describe only the last wire response (`types.ts`), while the task ledger remains authoritative for cumulative settled billables. The original limits-01/02/03 cases exercise that path. Shared reports must preserve this incomplete usage dimension and the actual consumed/reserved counters; do not change the original grader, shorten those cases to force one call, reinterpret missing usage as success or label the controlled aggregate fully accepted. The separate integration track can pass its controlled checks while overall behavior/quality remains incomplete. This documents the existing frozen grading contract, not a new criterion.
 
-The shared outer per-case deadline and product task active-time budget are distinct (currently 60 s outer ceiling versus 300 s product large). Controlled cases fit declared outer bounds; a timeout is failed/incomplete with cleanup, never product-budget renewal or silent increase of shared limits. Local model benchmark execution retains its own admitted bounded harness; it must not be forced into a mislabelled 60 s shared quality run.
+The shared outer per-case deadline and product task active-time budget are distinct (60 s shared outer ceiling versus 1,500 s product Large active-time budget, per the 2026-12-10 amendment in `decisions.md`). The controlled fixture profiles and shared outer deadline remain unchanged. Controlled cases fit declared outer bounds; a timeout is failed/incomplete with cleanup, never product-budget renewal or silent increase of shared limits. Local model benchmark execution retains its own admitted bounded harness; it must not be forced into a mislabelled 60 s shared quality run.
 
 `shared-evaluation-v3` admits distinct dataset/version/level selections for the same UC in one run, including the default behavior plus integration tracks. Duplicate complete selection identities refuse before effects; UC-scoped requests remain confined to one UC. Existing v1/v2 one-selection-per-UC rules and report contracts are preserved. Each track retains its own denominator and native verdict; scoring an unsuccessful native benchmark does not turn its acceptance into success.
 

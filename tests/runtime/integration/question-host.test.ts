@@ -21,6 +21,27 @@ function requestFor(f: Awaited<ReturnType<typeof createControlledQuestionHostFix
 }
 const control = () => ({ signal: new AbortController().signal, deadlineEpochMs: Date.now() + 30000 });
 
+test('shared prompt and schema changes invalidate the historical Anthropic host configuration before any work', async () => {
+  const f = await createControlledQuestionHostFixture();
+  try {
+    // Captured from this unchanged controlled host fixture at 5a70ea36 before host prompt/schema binding.
+    const previousDigest = 'sha256:2cff9f4dcd35d5422a98ecbab39b9c5cdef8daf508e0ebf2867e3de041e0425f';
+    const request = requestFor(f);
+    const currentDigest = f.host.configurationDigest(f.profile);
+    assert.notEqual(currentDigest, previousDigest, 'a shared protocol change must invalidate durable configuration for Anthropic too');
+    const before = f.counts();
+    const result = await f.host.run({ ...request, identity: { ...request.identity, configDigest: previousDigest } }, control());
+    assert.equal(result.result.kind, 'failed');
+    if (result.result.kind === 'failed') assert.equal(result.result.reasonCode, 'invalid-decision');
+    assert.deepEqual(f.counts(), before);
+    assert.equal(request.budget.snapshot().consumed.modelCalls, 0);
+    assert.equal(request.budget.snapshot().consumed.toolCalls, 0);
+    assert.equal(f.host.configurationDigest(f.profile), currentDigest);
+  } finally {
+    await f.dispose();
+  }
+});
+
 test('product host composes guarded source, persistent retrieval, reranking and actual controlled provider wire into cited answer', async () => {
   const f = await createControlledQuestionHostFixture();
   try {
@@ -40,9 +61,9 @@ test('product host composes guarded source, persistent retrieval, reranking and 
     );
     assert.equal(result.result.kind, 'answered', JSON.stringify(result.result));
     if (result.result.kind === 'answered') assert.ok(result.result.citations.some(row => row.path === 'recovery.py'));
-    assert.equal(f.counts().fetchCalls, 1);
+    assert.equal(f.counts().fetchCalls, 2);
     assert.ok(f.counts().rerankCalls > 0);
-    assert.equal(ledger.value.snapshot().consumed.modelCalls, 1);
+    assert.equal(ledger.value.snapshot().consumed.modelCalls, 2);
     assert.equal(ledger.value.snapshot().consumed.indexedChunks, 0);
   } finally {
     await f.dispose();
@@ -86,9 +107,9 @@ test('composed provider clarification is structured and source revocation before
   });
   try {
     const result = await clarify.host.run({ ...requestFor(clarify), question }, control());
-    assert.equal(modelQuestion, 'Original task goal:\nExplain recover\nCurrent user turn:\n' + question);
+    assert.equal(modelQuestion, question);
     assert.equal(result.result.kind, 'awaiting-clarification');
-    assert.equal(clarify.counts().fetchCalls, 1);
+    assert.equal(clarify.counts().fetchCalls, 2);
   } finally {
     await clarify.dispose();
   }
@@ -161,7 +182,7 @@ test('composed host answers >256-byte questions, stops oversized follow-ups befo
     const req = requestFor(f);
     const longOutcome = await f.host.run({ ...req, question: longQuestion }, control());
     assert.equal(longOutcome.result.kind, 'answered', JSON.stringify(longOutcome.result));
-    assert.equal(dispatchedQuestion, 'Original task goal:\nExplain recover\nCurrent user turn:\n' + longQuestion);
+    assert.equal(dispatchedQuestion, longQuestion);
     assert.deepEqual(cleanupFailures, ['cleanup-unconfirmed']);
     assert.equal(req.budget.snapshot().status, 'open');
 
@@ -187,15 +208,15 @@ test('composed host answers >256-byte questions, stops oversized follow-ups befo
     const oversized = await f.host.run(
       {
         ...oversizedReq,
-        question: 'q'.repeat(55_000),
+        question: 'q'.repeat(65_537),
         context: { taskId: 'task', binding: f.binding, intent: 'i'.repeat(15_000), constraints: [], pendingClarification: null, conversation: [] },
       },
       control(),
     );
-    assert.equal(oversized.result.kind, 'blocked');
-    if (oversized.result.kind === 'blocked') assert.equal(oversized.result.reasonCode, 'context-limit');
+    assert.equal(oversized.result.kind, 'failed');
+    if (oversized.result.kind === 'failed') assert.equal(oversized.result.reasonCode, 'invalid-decision');
     assert.equal(oversizedReq.budget.snapshot().consumed.snapshotAdmissions, 0);
-    assert.equal(f.counts().fetchCalls, 1);
+    assert.equal(f.counts().fetchCalls, 2);
 
     const hostProvider = createQuestionProvider({
       mode: 'host',

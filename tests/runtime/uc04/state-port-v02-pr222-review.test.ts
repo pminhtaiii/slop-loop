@@ -1,3 +1,4 @@
+import { seedStatePortV02, withStatePortWriteFaultV02 } from '../fixtures/state-port-v02-seed.ts';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -8,8 +9,8 @@ import type { ApprovalBinding, PolicyAuthorityRefV02, TaskState } from '../../..
 import type { TrustedOperatorIdentity } from '../../../src/contracts/approvals/contracts.ts';
 import { atomicWrite, DurableStore } from '../../../src/persistence/store.ts';
 import { DurableStatePortV02 } from '../../../src/persistence/adapters/state-port-v02.ts';
-import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
-import { DECISION_BINDINGS_FILE, bindIssuedDecision, readDecisionBindings } from '../../../src/persistence/adapters/state-port-v02-verification-records.ts';
+import { StatePortStore } from '../../../src/persistence/adapters/state-port-test-support.ts';
+import { DECISION_BINDINGS_FILE, bindIssuedDecision, readDecisionBindings } from '../../../src/persistence/adapters/state-port-test-support.ts';
 import { seedTaskState, type SeededTaskIds } from '../../../src/runtime/real-tier-task-seed.ts';
 import { createTestBugTask } from '../support/uc03/state-fixtures.ts';
 import { decisionDir, taskDir } from '../../../src/persistence/adapters/approval-types.ts';
@@ -125,7 +126,7 @@ async function fixture(state: TaskState = awaitPlanState()): Promise<Fixture> {
     initialControl: { controlVersion: 2, epoch: 1, mode: 'runnable', activeAuthorityRef: POLICY },
   });
   const stateStore = new StatePortStore(store);
-  await stateStore.writeTask(TASK.taskId, state);
+  await seedStatePortV02(store, TASK.taskId, [{ record: { kind: 'task' }, value: state }]);
   await stateStore.writeControl(TASK.taskId, {
     controlVersion: 2,
     epoch: 1,
@@ -251,15 +252,10 @@ test('PR222 B1: writeTask failure with rollback failure marks original error wit
       };
 
       const targetStore = (f.port as unknown as { statePort: StatePortStore }).statePort;
-      const origWriteTask = targetStore.writeTask.bind(targetStore);
       const origWriteJson = targetStore.writeJson.bind(targetStore);
       const writeTaskErr = new Error('SIMULATED_WRITE_TASK_FAILURE_JSON');
       const rollbackErr = new Error('SIMULATED_ROLLBACK_JSON_FAILURE');
 
-      targetStore.writeTask = async (taskId, task) => {
-        if (task.node === 'Patch') throw writeTaskErr;
-        return origWriteTask(taskId, task);
-      };
       targetStore.writeJson = async (path, value) => {
         if (path.includes(DECISION_BINDINGS_FILE) && typeof value === 'object' && value !== null && 'decisions' in value) {
           const decisions = (value as { decisions: { decisionId: string }[] }).decisions;
@@ -272,7 +268,15 @@ test('PR222 B1: writeTask failure with rollback failure marks original error wit
 
       let caught: unknown;
       try {
-        await f.port.transition(candidate, current.stateVersion);
+        await withStatePortWriteFaultV02(
+          f.port,
+          (_taskId, task) => {
+            if (task.node === 'Patch') {
+              throw writeTaskErr;
+            }
+          },
+          () => f.port.transition(candidate, current.stateVersion),
+        );
       } catch (err) {
         caught = err;
       }
@@ -303,22 +307,22 @@ test('PR222 B1: writeTask failure with rollback failure marks original error wit
       };
 
       const targetStore = (f.port as unknown as { statePort: StatePortStore }).statePort;
-      const origWriteTask = targetStore.writeTask.bind(targetStore);
       const writeTaskErr = new Error('SIMULATED_WRITE_TASK_FAILURE_RM');
-
-      targetStore.writeTask = async (taskId, task) => {
-        if (task.node === 'Patch') {
-          const bindingsPath = targetStore.statePath(taskId, DECISION_BINDINGS_FILE);
-          rmSync(bindingsPath, { force: true });
-          mkdirSync(bindingsPath);
-          throw writeTaskErr;
-        }
-        return origWriteTask(taskId, task);
-      };
 
       let caught: unknown;
       try {
-        await f.port.transition(candidate, current.stateVersion);
+        await withStatePortWriteFaultV02(
+          f.port,
+          (taskId, task) => {
+            if (task.node === 'Patch') {
+              const bindingsPath = targetStore.statePath(taskId, DECISION_BINDINGS_FILE);
+              rmSync(bindingsPath, { force: true });
+              mkdirSync(bindingsPath);
+              throw writeTaskErr;
+            }
+          },
+          () => f.port.transition(candidate, current.stateVersion),
+        );
       } catch (err) {
         caught = err;
       }
@@ -357,17 +361,19 @@ test('PR222 B2: writeTask failure with rollback success rethrows original error 
     };
 
     const targetStore = (f.port as unknown as { statePort: StatePortStore }).statePort;
-    const origWriteTask = targetStore.writeTask.bind(targetStore);
     const writeTaskErr = new Error('SIMULATED_WRITE_TASK_FAILURE_B2');
-
-    targetStore.writeTask = async (taskId, task) => {
-      if (task.node === 'Patch') throw writeTaskErr;
-      return origWriteTask(taskId, task);
-    };
 
     let caught: unknown;
     try {
-      await f.port.transition(candidate, current.stateVersion);
+      await withStatePortWriteFaultV02(
+        f.port,
+        (_taskId, task) => {
+          if (task.node === 'Patch') {
+            throw writeTaskErr;
+          }
+        },
+        () => f.port.transition(candidate, current.stateVersion),
+      );
     } catch (err) {
       caught = err;
     }

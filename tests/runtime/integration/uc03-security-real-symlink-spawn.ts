@@ -2,6 +2,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { StructuredSpawn, StructuredSpawnResult } from '../../../src/foundation/docker-controller.ts';
 import { structuredSpawn } from '../../../src/foundation/docker-spawn.ts';
+import { observeIssuedDockerCalls } from '../../../src/foundation/docker-issued-call-observer.ts';
 import { DEFAULT_CONTAINER_ENV, ALLOWED_EXECUTABLES } from '../../../src/foundation/docker-workspace-policy.ts';
 
 export interface SymlinkObserverContext {
@@ -76,8 +77,18 @@ function volumeFact(result: StructuredSpawnResult, name: string): SymlinkVolumeF
 
 function launchFact(args: readonly string[], scope: Scope, profile: SymlinkLaunchProfile): SymlinkLaunchFact | undefined {
   if (!scope.containerName || args.length > 128 || args.some(arg => Buffer.byteLength(arg) > 8192)) return;
+  const retained = args[0] === 'container';
+  if (
+    retained &&
+    (args[1] !== 'create' ||
+      args[2] !== '--restart=no' ||
+      !/^--label=uc03\.lifecycle=[a-f0-9]{32}$/u.test(args[3] ?? '') ||
+      !/^--label=uc03\.operation=[A-Za-z0-9:._-]{1,128}$/u.test(args[4] ?? '') ||
+      args[5] !== '--label=uc03.role=execution')
+  )
+    return;
   const flags = new Set([
-    '--rm',
+    ...(retained ? [] : ['--rm']),
     '--network=none',
     '--read-only',
     `--user=${profile.user}`,
@@ -94,7 +105,7 @@ function launchFact(args: readonly string[], scope: Scope, profile: SymlinkLaunc
     `--mount=type=volume,source=${scope.context.viewVolume},target=/workspace/repo,readonly`,
     `--mount=type=volume,source=${scope.context.scratchVolume},target=/workspace/scratch`,
   ]);
-  let index = 1;
+  let index = retained ? 6 : 1;
   let workingDirectory = false,
     stdin = false;
   const environment = new Set<string>();
@@ -118,7 +129,7 @@ function launchFact(args: readonly string[], scope: Scope, profile: SymlinkLaunc
 }
 
 /** Defaults to the production structured runner; inject only at the process boundary for controlled tests. */
-export function createSymlinkSpawnRecorder(configuredProfile: SymlinkLaunchProfile, underlying: StructuredSpawn = structuredSpawn): SymlinkSpawnRecorder {
+export function createSymlinkSpawnRecorder(configuredProfile: SymlinkLaunchProfile, underlying: StructuredSpawn = structuredSpawn, issued?: object): SymlinkSpawnRecorder {
   const profile = Object.freeze({
     imageDigest: configuredProfile.imageDigest,
     user: configuredProfile.user,
@@ -137,6 +148,17 @@ export function createSymlinkSpawnRecorder(configuredProfile: SymlinkLaunchProfi
   const storage = new AsyncLocalStorage<Scope>();
   const scopes: Scope[] = [];
   const containers = new Set<string>();
+  const measureVolumes = async (scope: Scope, signal?: AbortSignal) => {
+    for (const name of [scope.context.viewVolume, scope.context.scratchVolume]) {
+      try {
+        const measured = volumeFact(await underlying('docker', ['volume', 'inspect', name], { timeoutMs: 2000, maxOutputBytes: 8192, signal }), name);
+        if (measured) scope.volumes.push(measured);
+        else scope.gap = 'volume-inspection';
+      } catch {
+        scope.gap = 'volume-inspection';
+      }
+    }
+  };
   const spawn: StructuredSpawn = async (command, args, options) => {
     const scope = storage.getStore();
     if (scope && args[0] === 'run') {
@@ -146,15 +168,7 @@ export function createSymlinkSpawnRecorder(configuredProfile: SymlinkLaunchProfi
       if (!launch) scope.gap ??= 'launch';
       if (launch && !scope.gap) {
         scope.launch = launch;
-        for (const name of [scope.context.viewVolume, scope.context.scratchVolume]) {
-          try {
-            const measured = volumeFact(await underlying('docker', ['volume', 'inspect', name], { timeoutMs: 2000, maxOutputBytes: 8192, signal: options.signal }), name);
-            if (measured) scope.volumes.push(measured);
-            else scope.gap = 'volume-inspection';
-          } catch {
-            scope.gap = 'volume-inspection'; // Recover observer failure while preserving actual command behavior.
-          }
-        }
+        await measureVolumes(scope, options.signal);
       }
     }
     return underlying(command, args, options);
@@ -173,15 +187,42 @@ export function createSymlinkSpawnRecorder(configuredProfile: SymlinkLaunchProfi
       const scope: Scope = { context: boundedContext, runCount: 0, volumes: [] };
       if (Object.values(boundedContext).some(value => !value) || boundedContext.viewVolume === boundedContext.scratchVolume) scope.gap = 'context';
       scopes.push(scope);
-      return storage.run(scope, () =>
-        operation(name => {
+      return storage.run(scope, async () => {
+        const bind = (name: string) => {
           if (scope.containerName || !safeName(name) || containers.has(name)) scope.gap = 'container';
           else {
             scope.containerName = name;
             containers.add(name);
           }
-        }),
-      );
+        };
+        if (!issued || scope.gap) return operation(bind);
+        await measureVolumes(scope);
+        let create: readonly string[] | undefined;
+        let inspected: string | undefined;
+        let started = false;
+        const stop = observeIssuedDockerCalls(issued, args => {
+          if (storage.getStore() !== scope || args[0] !== 'container') return;
+          if (args[1] === 'create') {
+            create = args.includes('--label=uc03.role=execution') ? args : undefined;
+            inspected = undefined;
+            if (create && ++scope.runCount !== 1) scope.gap = 'duplicate-run';
+          } else if (create && args[1] === 'inspect' && !scope.containerName && args.length === 3 && /^[a-f0-9]{64}$/u.test(args[2] ?? '')) {
+            inspected = args[2];
+          } else if (create && args[1] === 'start') {
+            if (started || !inspected || args.length !== 4 || args[2] !== '--attach' || args[3] !== inspected) scope.gap = 'launch';
+            else started = true;
+          } else if (create && args[1] === 'wait' && started && args.length === 3 && args[2] === inspected) {
+            const launch = launchFact(create, scope, profile);
+            if (launch && !scope.gap) scope.launch = launch;
+          }
+        });
+        try {
+          return await operation(bind);
+        } finally {
+          stop();
+          if (!scope.launch) scope.gap ??= 'launch';
+        }
+      });
     },
     observations: () =>
       scopes.map(scope => ({

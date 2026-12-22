@@ -1,14 +1,15 @@
+import { CommandViews, commandViewController } from './docker-command-views.ts';
 import { releaseMockWorkspaceVolumes, disposeWorkspacePolicy, type WorkspaceDisposition } from './docker-workspace-disposition.ts';
-import { createActivityLease, observeManagerActivity, wakeWorkspaceLeaseWaiters, type WorkspaceActivityObservation } from './docker-workspace-activity.ts';
+import { BorrowedLeaseRegistry, createActivityLease, observeManagerActivity, wakeWorkspaceLeaseWaiters, type WorkspaceActivityObservation } from './docker-workspace-activity.ts';
 import { ambientWorkspaceOperation, resolveCommandEnvironmentPolicy } from './docker-workspace-types.ts';
 import { openScopeLifecycle } from './docker-owned-lifecycle.ts';
 import type { CommandView, TaskWorkspace } from '../contracts/foundation/uc03.ts';
 import { validateTaskWorkspace } from '../contracts/foundation/uc03.ts';
-import { buildDockerCommandView, commandViewController } from './docker-view-builder.ts';
-import type { CommandViewOwnerBindingParams, IssuedCommandView } from './docker-view-builder.ts';
+import { buildDockerCommandView, measureDockerCommandView } from './docker-view-builder.ts';
+import type { CommandViewOwnerBindingParams, DockerViewBuilderOperations, IssuedCommandView, OwnerCommandViewMeasurementV02 } from './docker-view-builder.ts';
 import { StructuredCommandExecutor } from './docker-command-executor.ts';
 import { DockerLifecycleController as RealDockerLifecycleController } from './docker-controller.ts';
-import { computeWorkspaceVolumeIds, isValidFencingGeneration, SHA256_HEX_REGEX, validateDockerProfile } from './docker-workspace-policy.ts';
+import { initialWorkspace, computeWorkspaceVolumeIds, isValidFencingGeneration, SHA256_HEX_REGEX, validateDockerProfile } from './docker-workspace-policy.ts';
 import type {
   AdmitCommandViewParams,
   CreateWorkspaceParams,
@@ -18,6 +19,7 @@ import type {
   ResumeWorkspaceParams,
   WorkspaceEffectScope,
   WorkspaceLease,
+  BorrowedExclusiveLease,
 } from './docker-workspace-types.ts';
 
 /** Operation-bound workspaces, leases and views. */
@@ -31,12 +33,30 @@ export class DockerWorkspaceManager {
   private readonly workspaces = new Map<string, TaskWorkspace>();
   private readonly canonicalVolumes = new Map<string, { readonly repoVolumeId: string; readonly scratchVolumeId: string }>();
   private readonly canonicalRevisions = new Map<string, string>();
-  private readonly activeViews = new Map<string, CommandView>();
-  private readonly issuedViewIds = new Map<string, Set<string>>();
+  readonly #views = new CommandViews();
+  usesIsolatedScratch(view: CommandView): boolean {
+    return this.#views.isBound(view);
+  }
+  revokeReuse(view: CommandView): void {
+    if (this.#views.active.get(view.workspaceId) === view) this.#views.fence(view.workspaceId);
+  }
   private readonly activeWriterLeases = new Map<string, WorkspaceLease>();
   private readonly activeReaderLeases = new Map<string, Set<WorkspaceLease>>();
   private readonly leaseWaiters = new Map<string, (() => void)[]>();
   private readonly fencingGenerations = new Map<string, number>();
+  readonly #borrowers = new BorrowedLeaseRegistry(this.activeWriterLeases, this.canonicalRevisions, this.fencingGenerations, (workspace, scope) => this.#requireScope(workspace, scope));
+  borrowExclusiveLease(lease: WorkspaceLease, digest: string, scope: WorkspaceEffectScope | undefined): BorrowedExclusiveLease {
+    return this.#borrowers.issue(lease, digest, scope);
+  }
+  bindBorrowedAttempt(token: BorrowedExclusiveLease, attemptId: string): void {
+    this.#borrowers.bind(token, attemptId);
+  }
+  validateBorrowedExclusiveLease(token: BorrowedExclusiveLease, workspaceId: string, revision: string, digest: string, scope: WorkspaceEffectScope | undefined, attemptId?: string): WorkspaceLease {
+    return this.#borrowers.validate(token, workspaceId, revision, digest, scope, attemptId);
+  }
+  closeBorrowedExclusiveLease(token: BorrowedExclusiveLease): void {
+    this.#borrowers.close(token);
+  }
 
   private wakeNextLeaseWaiter(workspaceId: string): void {
     wakeWorkspaceLeaseWaiters(workspaceId, this.activeWriterLeases, this.leaseWaiters);
@@ -53,12 +73,10 @@ export class DockerWorkspaceManager {
     this.#real = RealDockerLifecycleController.isAuthentic(options.controller) ? options.controller : null;
   }
 
-  /** Real operations nest; mocks run directly. */
   within<T>(workspaceId: string, kind: string, operation: WorkspaceEffectScope | undefined, fn: (operation?: WorkspaceEffectScope) => Promise<T>): Promise<T> {
     return this.#real ? this.#real.operate(workspaceId, kind, operation, fn) : fn(operation);
   }
 
-  /** Authenticated detached metadata. */
   observeApprovalActivity<T>(workspaceId: string, use: (facts: WorkspaceActivityObservation | null) => T): Promise<T> {
     return observeManagerActivity(workspaceId, { workspaces: this.workspaces, readers: this.activeReaderLeases, writers: this.activeWriterLeases }, this.#real, use);
   }
@@ -95,6 +113,7 @@ export class DockerWorkspaceManager {
     if (generation < (this.fencingGenerations.get(workspaceId) ?? 1)) {
       throw new Error('STALE_FENCING_GENERATION: Workspace fencing generation cannot move backwards');
     }
+    if (generation !== this.getFencingGeneration(workspaceId)) this.#views.fence(workspaceId);
     this.fencingGenerations.set(workspaceId, generation);
   }
 
@@ -154,34 +173,12 @@ export class DockerWorkspaceManager {
   }
 
   async createWorkspace(params: CreateWorkspaceParams): Promise<TaskWorkspace> {
-    if (!params || typeof params !== 'object') {
-      throw new Error('INVALID_WORKSPACE_PARAMS: params must be an object');
-    }
-    const profileRes = validateDockerProfile(params.profile);
-    if (!profileRes.ok) throw new Error(`INVALID_DOCKER_PROFILE: ${profileRes.errors.map(e => e.message).join('; ')}`);
-
-    if (!SHA256_HEX_REGEX.test(params.initialRevisionDigest)) {
-      throw new Error('INVALID_REVISION_DIGEST: initialRevisionDigest must be sha256 hex digest');
-    }
-
-    const { repoVolumeId, scratchVolumeId } = computeWorkspaceVolumeIds(params.taskId, params.workspaceId);
-
-    const workspace: TaskWorkspace = {
-      taskId: params.taskId,
-      workspaceId: params.workspaceId,
-      containerImageDigest: params.profile.imageDigest,
-      repoVolumeId,
-      scratchVolumeId,
-      expectedRepoState: params.initialRevisionDigest,
-    };
-    const validWs = validateTaskWorkspace(workspace);
-    if (!validWs.ok) throw new Error(`INVALID_TASK_WORKSPACE: ${validWs.errors.map(e => e.message).join('; ')}`);
-
+    const workspace = initialWorkspace(params);
+    const { repoVolumeId, scratchVolumeId } = workspace;
     if (this.workspaces.has(params.workspaceId)) {
       throw new Error(`WORKSPACE_ALREADY_EXISTS: Workspace '${params.workspaceId}' already exists; use resumeWorkspace`);
     }
 
-    // Commit the anchor before publishing metadata.
     return this.within(params.workspaceId, 'workspace-create', params.operation, async operation => {
       await this.controller.createVolume(repoVolumeId, operation);
       await this.controller.createVolume(scratchVolumeId, operation);
@@ -252,14 +249,12 @@ export class DockerWorkspaceManager {
     this.#invalidate(workspaceId);
   }
 
-  /** Retention records policy only; it grants no execution or successor authority. */
   async disposeWorkspace(taskId: string, workspaceId: string): Promise<WorkspaceDisposition> {
     return disposeWorkspacePolicy(taskId, workspaceId, this.workspaces.get(workspaceId)?.taskId, this.#real !== null, this.#real?.hasWorkspaceLifecycle(workspaceId) ?? false, () =>
       this.releaseWorkspace(taskId, workspaceId),
     );
   }
 
-  /** Ordinary release preserves real anchors. */
   async releaseWorkspace(taskId: string, workspaceId: string): Promise<void> {
     if (this.#real && (this.workspaces.has(workspaceId) || this.#real.hasWorkspaceLifecycle(workspaceId))) {
       throw new Error('WORKSPACE_RELEASE_ANCHORED: retained original volumes are released only by the recovery protocol');
@@ -269,7 +264,7 @@ export class DockerWorkspaceManager {
     this.canonicalVolumes.delete(workspaceId);
     this.canonicalRevisions.delete(workspaceId);
     if (this.#real) return;
-    await releaseMockWorkspaceVolumes(this.controller, taskId, workspaceId, this.issuedViewIds);
+    await releaseMockWorkspaceVolumes(this.controller, taskId, workspaceId, this.#views.issued);
   }
 
   invalidateViews(workspaceId: string, operation?: WorkspaceEffectScope): void {
@@ -278,13 +273,9 @@ export class DockerWorkspaceManager {
   }
 
   #invalidate(workspaceId: string): void {
-    this.activeViews.delete(workspaceId);
+    this.#views.active.delete(workspaceId);
   }
 
-  /**
-   * Scope and revision checks, then waits until the lease kind is free. A woken real waiter must still hold its
-   * open operation, and revision drift while waiting refuses; either refusal passes the wake-up on.
-   */
   async #awaitLease(
     workspaceId: string,
     expectedRevision: string | undefined,
@@ -300,7 +291,6 @@ export class DockerWorkspaceManager {
     };
     drift(currentRev, 'before acquiring');
     const blocked = () => this.activeWriterLeases.has(workspaceId) || (kind === 'write' && (this.activeReaderLeases.get(workspaceId)?.size ?? 0) > 0);
-    // A real operation cannot wait on a retained lease whose recovery needs that same operation gate.
     if (this.#real && blocked()) throw new Error('WORKSPACE_LEASE_BUSY: retained lease requires settlement before admission');
     while (blocked()) {
       await new Promise<void>(resolve => {
@@ -327,14 +317,7 @@ export class DockerWorkspaceManager {
 
   getActiveCommandView(workspaceId: string): CommandView | null {
     this.#requireScope(workspaceId, undefined);
-    const view = this.activeViews.get(workspaceId);
-    if (!view) return null;
-    const currentRev = this.canonicalRevisions.get(workspaceId);
-    if (currentRev && view.canonicalRevisionDigest !== currentRev) {
-      this.activeViews.delete(workspaceId);
-      return null;
-    }
-    return view;
+    return this.#views.current(workspaceId, this.canonicalRevisions.get(workspaceId));
   }
 
   async admitCommandView(params: AdmitCommandViewParams, operation?: WorkspaceEffectScope): Promise<CommandView> {
@@ -342,35 +325,43 @@ export class DockerWorkspaceManager {
     return view;
   }
 
+  /** Preview binding metadata under the same guarded snapshot policy as admission. */
+  measureCommandView(params: AdmitCommandViewParams, operation?: WorkspaceEffectScope): Promise<Omit<OwnerCommandViewMeasurementV02, 'isolationProfileRef'>> {
+    return this.within(params.workspaceId, 'command-view', operation, scope =>
+      measureDockerCommandView(params, commandViewController(this.#real, this.controller, scope), this.#viewOperations(scope)),
+    );
+  }
+
   admitMeasuredCommandView(params: CommandViewOwnerBindingParams, operation?: WorkspaceEffectScope): Promise<IssuedCommandView> {
     let published: IssuedCommandView | undefined;
-    return this.within(params?.workspaceId, 'command-view', operation, async scope => {
-      published = await this.#admit(params, scope);
-      return published;
-    }).catch(error => {
-      if (published && this.activeViews.get(params.workspaceId)?.viewId === published.view.viewId) this.activeViews.delete(params.workspaceId);
-      throw error;
-    });
+    return this.#views.serialize(params?.workspaceId, () =>
+      this.within(params?.workspaceId, 'command-view', operation, async scope => {
+        published = await this.#admit(params, scope);
+        return published;
+      }).catch(error => {
+        if (published && this.#views.active.get(params.workspaceId) === published.view) this.#views.active.delete(params.workspaceId);
+        throw error;
+      }),
+    );
   }
 
   #admit(params: CommandViewOwnerBindingParams, operation: WorkspaceEffectScope | undefined): Promise<IssuedCommandView> {
     const real = this.#real;
     const controller = commandViewController(real, this.controller, operation);
-    return buildDockerCommandView(params, controller, {
+    return buildDockerCommandView(params, controller, this.#viewOperations(operation, params.reuseBinding));
+  }
+
+  #viewOperations(operation: WorkspaceEffectScope | undefined, binding?: string): DockerViewBuilderOperations {
+    return {
       getWorkspace: workspaceId => this.getWorkspace(workspaceId),
       getCanonicalRevision: workspaceId => this.getCanonicalRevision(workspaceId),
       acquireReadLease: (workspaceId, expectedRevision) => this.acquireReadLease(workspaceId, expectedRevision, operation),
       invalidateViews: workspaceId => this.invalidateViews(workspaceId, operation),
+      canReuse: view => this.#views.canReuse(view, binding, this.#real, operation, this.activeReaderLeases.get(view.workspaceId)?.size ?? 0),
       publishView: (workspaceId, view) => {
         this.#requireScope(workspaceId, operation);
-        let views = this.issuedViewIds.get(workspaceId);
-        if (!views) {
-          views = new Set();
-          this.issuedViewIds.set(workspaceId, views);
-        }
-        views.add(view.viewId);
-        this.activeViews.set(workspaceId, view);
+        this.#views.publish(view, binding);
       },
-    });
+    };
   }
 }

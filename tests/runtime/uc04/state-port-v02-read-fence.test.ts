@@ -12,9 +12,9 @@ import type { PolicyAuthorityRefV02, RepositoryAdmissionContextV02, TaskState } 
 import { createGuardedReadCapability, type GuardedReadOwnerPort } from '../../../src/foundation/guarded-read-capability.ts';
 import { DurableStore } from '../../../src/persistence/store.ts';
 import { DurableStatePortV02 } from '../../../src/persistence/adapters/state-port-v02.ts';
-import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
-import type { ControlRecordV02 } from '../../../src/persistence/adapters/state-port-v02-types.ts';
-import { createStateReadFence, stateReadPolicyDigest, type StateReadFenceBinding } from '../../../src/persistence/adapters/state-port-v02-read-fence.ts';
+import { StatePortStore } from '../../../src/persistence/adapters/state-port-test-support.ts';
+import type { ControlRecordV02 } from '../../../src/persistence/adapters/state-port-test-support.ts';
+import { createStateReadFence, stateReadPolicyDigest, type StateReadFenceBinding } from '../../../src/persistence/adapters/state-port-test-support.ts';
 import { createTestAdmissionTaskStateV02, createTestRepositoryCommandAdmissionContextV02 } from '../support/uc03/state-fixtures.ts';
 
 const context: RepositoryAdmissionContextV02 = createTestRepositoryCommandAdmissionContextV02();

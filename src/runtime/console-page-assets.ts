@@ -1,22 +1,6 @@
 /** Static document assets for the local operator page, interpolated by console-page.ts. */
 
-export const STYLE = `
-:root { color-scheme: light dark; font-family: system-ui, sans-serif; }
-body { margin: 0 auto; max-width: 72rem; padding: 1rem; line-height: 1.4; }
-section { border: 1px solid #8884; border-radius: .5rem; padding: .75rem 1rem; margin: 1rem 0; }
-label { display: block; margin: .4rem 0 .15rem; font-weight: 600; }
-input, select, textarea, button { font: inherit; max-width: 100%; }
-input:not([type=radio]):not([type=checkbox]), textarea, select { width: 100%; box-sizing: border-box; }
-textarea { min-height: 3rem; }
-button { margin: .5rem .5rem .5rem 0; padding: .35rem .9rem; }
-fieldset { border: 0; margin: 0; padding: 0; }
-legend { font-weight: 700; }
-pre { white-space: pre-wrap; word-break: break-word; background: #8881; padding: .5rem; border-radius: .35rem; }
-dl { display: grid; grid-template-columns: max-content 1fr; gap: .25rem .75rem; }
-dt { font-weight: 700; }
-dd { margin: 0; word-break: break-word; }
-.hint { font-weight: 400; font-size: .85em; opacity: .8; }
-`;
+import { selectionScript } from './console-page-selection.ts';
 
 /** Client script; same-origin only, no HTML sinks. */
 export const SCRIPT = `
@@ -25,7 +9,6 @@ export const SCRIPT = `
   var token = '';
   var keys = { experiment: null, decision: null, answer: null, group: null, direction: null, continuation: null, comparison: null };
   var pollTimer = null;
-  var currentId = null;
   var profile = document.body.getAttribute('data-profile');
 
   function byId(id) { return document.getElementById(id); }
@@ -178,7 +161,12 @@ export const SCRIPT = `
     return out.concat(formatMilestones(view), formatReport(view)).join('\\n');
   }
 
+  ${selectionScript}
+
   function renderExperiment(view) {
+    if (view.id === currentId && view.version < currentVersion) return;
+    currentVersion = view.version;
+    renderTrace(view.traceUrl);
     currentId = view.id;
     byId('experiment-id').value = view.id;
     var ctrl = ctrlOf(view);
@@ -269,10 +257,7 @@ export const SCRIPT = `
     stopPolling();
     byId('poll-state').textContent = 'polling';
     pollTimer = setInterval(function () {
-      if (!currentId || !token) return;
-      api('GET', '/api/experiments/' + encodeURIComponent(currentId), null).then(function (out) {
-        if (out.status === 200) renderExperiment(out.data.result);
-      }, function () {});
+      if (currentId && token && val('experiment-id') === currentId) refresh(true);
     }, 1000);
   }
 
@@ -294,11 +279,9 @@ export const SCRIPT = `
     }, function () { show('catalog', 'catalog unavailable'); });
   });
 
-  function onExp(out) {
-    if (out && out.status === 200 && out.data && out.data.result && out.data.result.experiment) renderExperiment(out.data.result.experiment);
-  }
-
   onClick('submit-experiment', function () {
+    attempt += 1;
+    renderTrace();
     send(byId('submit-experiment'), 'experiment', '/api/experiments', function (key) {
       if (byId('source-kind').value === 'bug') {
         return {
@@ -310,14 +293,24 @@ export const SCRIPT = `
         };
       }
       return { profileId: profile, idempotencyKey: key, source: { kind: 'catalog', caseIds: lines(byId('case-ids').value) } };
-    }).then(onExp);
+    }).then(onExp());
   });
 
-  onClick('load-experiment', function () {
-    api('GET', '/api/experiments/' + encodeURIComponent(val('experiment-id')), null).then(function (out) {
-      if (out.data && out.data.ok) renderExperiment(out.data.result); else show('experiment', describe(out));
-    }, function () { show('experiment', 'unavailable'); });
-  });
+  function refresh(poll) {
+    if (byId('submit-continue').disabled || byId('submit-experiment').disabled) return;
+    var epoch = poll ? attempt : ++attempt;
+    var request = ++sequence;
+    if (!poll) renderTrace();
+    function current() { return epoch === attempt && request > rendered; }
+    api('GET', experimentPath(''), null).then(function (out) {
+      if (!current()) return;
+      if (out.data && out.data.ok) {
+        rendered = request;
+        renderExperiment(out.data.result);
+      } else if (!poll) show('experiment', describe(out));
+    }, function () { if (!poll && current()) show('experiment', 'unavailable'); });
+  }
+  onClick('load-experiment', function () { refresh(false); });
 
   onClick('toggle-poll', function () {
     if (pollTimer === null) startPolling(); else stopPolling();
@@ -346,13 +339,15 @@ export const SCRIPT = `
   onClick('submit-direction', function () {
     send(byId('submit-direction'), 'direction', experimentPath('/directions'), function (key) {
       return { idempotencyKey: key, kind: byId('direction-kind').value, expectedTaskVersion: num('direction-task-version'), expectedControlVersion: num('direction-control-version'), decisionRef: val('direction-decision-ref') || undefined, feedback: val('direction-feedback') || undefined };
-    }).then(onExp);
+    }).then(onExp(val('experiment-id')));
   });
 
   onClick('submit-continue', function () {
+    attempt += 1;
+    renderTrace();
     send(byId('submit-continue'), 'continuation', experimentPath('/continue'), function (key) {
       return { idempotencyKey: key, directionRef: val('continue-direction-ref'), expectedVersion: num('continue-version') };
-    }).then(onExp);
+    }).then(onExp());
   });
 
   onClick('load-artifact', function () {

@@ -1,5 +1,6 @@
 dist/
 node_modules/
+eval/ragas/.venv/
 coverage/
 .agent-work/
 pnpm-lock.yaml

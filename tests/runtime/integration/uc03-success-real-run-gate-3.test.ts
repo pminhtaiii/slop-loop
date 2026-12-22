@@ -1,5 +1,6 @@
 import { resolveControlledRealTierAssembly } from '../support/controlled-real-tier-assembly.ts';
 import { createVolumeSpawn } from '../support/docker-volume-spawn.ts';
+import { provisioningFixture } from '../support/uc03/provisioning-fixture.ts';
 /**
  * T059 round-4 gate: one doubled successful campaign, end to end (real-tier contract §(f) T028 row).
  *
@@ -19,6 +20,7 @@ import test from 'node:test';
 
 import { computeCanonicalSha256, computeCommandViewDigest, type BugTask, type CommandView, type TaskState } from '../../../src/contracts/foundation/uc03.ts';
 import { computeFileDigest } from '../../../src/foundation/docker-workspace-policy.ts';
+import { createControlledWorkspaceProvisioner, provisionWorkspace, type WorkspaceProvisioningCapability } from '../../../src/foundation/docker-workspace-provisioning.ts';
 import { resolveRealTierAssembly, type RealTierAssembly } from '../../../src/runtime/real-tier-assembly.ts';
 import type { RealTierEnvironment } from '../../../src/runtime/real-tier-profile.ts';
 import { sha256Text } from '../../../src/uc01/contracts.ts';
@@ -28,7 +30,7 @@ import { parseWorkflowFinalTree, type DerivedWorkflowFacts, type FinalTreeBindin
 import type { EvaluationGraderExecutionRequest, EvaluationGradingAdmissionRequest } from '../../../eval/uc03/types.ts';
 import { createScanFixture } from '../unit/real-tier-scan-fixtures.ts';
 
-import { allowedProviderResponse } from './uc03-success-real-c10.ts';
+import { allowedProviderResponse, c10ControlTask } from './uc03-success-real-c10.ts';
 import { checkEvidence } from './uc03-success-real-evidence.ts';
 import { resolvePinnedGrader, type CaseGradeRequest, type GraderCapability } from './uc03-success-real-grader.ts';
 import { PINNED_RETURNED_MODEL } from './uc03-success-real-provider.ts';
@@ -80,15 +82,17 @@ function taskOf(): BugTask {
   };
 }
 
-/** A catalog carrying C01 and C02, each with the same digest-pinned grader material. */
-function catalogEnv(): RealTierEnvironment {
-  const task = taskOf();
+function catalogEnv(c02TaskId?: string): RealTierEnvironment {
+  return fixture.envOf({ catalog: { path: catalogPathOf(taskOf(), c02TaskId) } });
+}
+
+function catalogPathOf(task: BugTask, c02TaskId?: string): string {
   const dir = tempRoot('catalog');
   mkdirSync(join(dir, 'repository', 'src'), { recursive: true });
   for (const [path, content] of Object.entries(FILES)) writeFileSync(join(dir, 'repository', path), content, 'utf8');
-  const document = JSON.stringify({ task, repositoryRoot: 'repository' });
-  const fixturePath = join(dir, 'case.json');
-  writeFileSync(fixturePath, document, 'utf8');
+  const documentOf = (caseId: string) => JSON.stringify({ task: c02TaskId && caseId === 'C02' ? { ...task, taskId: c02TaskId } : task, repositoryRoot: 'repository' });
+  const fixturePathOf = (caseId: string) => join(dir, `case-${caseId}.json`);
+  for (const caseId of ['C01', 'C02']) writeFileSync(fixturePathOf(caseId), documentOf(caseId), 'utf8');
   const material = JSON.stringify({
     criteria: {
       digest: `sha256:${sha256Text('gate3-criteria')}`,
@@ -110,14 +114,23 @@ function catalogEnv(): RealTierEnvironment {
     catalogEntryId: `entry-${caseId}`,
     caseId,
     initialRepositoryDigest: task.initialRevisionDigest.replace(/^sha256:/u, ''),
-    fixturePath,
-    fixtureDigest: sha256Text(document),
+    fixturePath: fixturePathOf(caseId),
+    fixtureDigest: sha256Text(documentOf(caseId)),
     grader: { version: '1.0.0', digest: `sha256:${sha256Text(material)}`, path: graderPath },
   });
   const catalogPath = join(dir, 'catalog.json');
   writeFileSync(catalogPath, JSON.stringify({ catalog: [entry('C01'), entry('C02')] }), 'utf8');
-  return fixture.envOf({ catalog: { path: catalogPath } });
+  return catalogPath;
 }
+
+test('C10 reports an unreadable catalog and bounds identities for long fixture IDs', () => {
+  assert.equal(c10ControlTask(join(tempRoot('missing'), 'catalog.json')), undefined);
+  const task = { ...taskOf(), taskId: 'a'.repeat(117) };
+  const control = c10ControlTask(catalogPathOf(task));
+  assert.ok(control);
+  assert.notEqual(control.taskId, task.taskId);
+  assert.ok(`workspace-${control.taskId}`.length <= 128);
+});
 
 /** The graph's final report: bounded, free of protected content and citing evidence. */
 const finalReport = {
@@ -278,7 +291,11 @@ interface Run {
 }
 
 /** One complete doubled campaign through the runner's default case stage. */
-async function doubledCampaign(state = { drift: false, facts: true, hidden: 'pass' as 'pass' | 'fail' }, graderCapability: GraderCapability | undefined = undefined): Promise<Run> {
+async function doubledCampaign(
+  state = { drift: false, facts: true, hidden: 'pass' as 'pass' | 'fail' },
+  graderCapability: GraderCapability | undefined = undefined,
+  provisioned?: { readonly capability: WorkspaceProvisioningCapability; readonly stateRoot: string; readonly c02TaskId?: string },
+): Promise<Run> {
   const root = tempRoot('evidence');
   const seen: Seen = { admissions: [], executions: [], derived: [] };
   const decisions: string[] = [];
@@ -287,10 +304,11 @@ async function doubledCampaign(state = { drift: false, facts: true, hidden: 'pas
     mode: 'campaign',
     spawn: createVolumeSpawn().spawn,
     assemble: resolveControlledRealTierAssembly,
-    env: catalogEnv(),
+    env: catalogEnv(provisioned === undefined ? undefined : (provisioned.c02TaskId ?? 'task-gate3-002')),
     repositoryRoot: tempRoot('repo'),
     evidenceDir: root,
-    stateRoot: tempRoot('state'),
+    stateRoot: provisioned?.stateRoot ?? tempRoot('state'),
+    ...(provisioned === undefined ? {} : { workspaceProvisioning: provisioned.capability }),
     candidateSha: REV,
     clock: (() => {
       let now = 1_700_000_000_000;
@@ -333,6 +351,69 @@ test('a full doubled campaign is judged pass by the runner and accepted by the c
   assert.equal(record.caseArtifacts.filter(artifact => artifact.caseId === 'C16').length, 1);
   const c16 = JSON.parse(readFileSync(join(run.dir, 'c16-C16-1.json'), 'utf8')) as { sourceDigest: string };
   assert.equal(c16.sourceDigest, digestOf(readFileSync(join(run.dir, 'evidence-C01-1.json'), 'utf8')));
+});
+
+test('C01, C02, C16 and C10 run on one provisioned store, each on its own identity, and no row is not-run because of identity', async () => {
+  const provisioning = provisioningFixture();
+  try {
+    const capability = await provisionWorkspace(createControlledWorkspaceProvisioner(provisioning.config, provisioning.transport));
+    assert.ok('kind' in capability);
+    const run = await doubledCampaign(undefined, undefined, { capability, stateRoot: dirname(provisioning.config.selectedStore) });
+    const record = JSON.parse(readFileSync(join(run.dir, 'campaign.json'), 'utf8')) as { records: { stage: string; caseId?: string; outcome: string; reasonCode?: string }[] };
+    const rows = record.records.filter(row => row.stage === 'case').map(row => [row.caseId, row.outcome, row.reasonCode]);
+    assert.deepEqual(
+      rows,
+      [
+        ['C01', 'pass', undefined],
+        ['C02', 'pass', undefined],
+        ['C16', 'pass', undefined],
+        ['C10', 'pass', undefined],
+      ],
+      JSON.stringify(record.records.map(({ stage, outcome, reasonCode }) => ({ stage, outcome, reasonCode }))),
+    );
+    assert.equal(run.exitCode, 0);
+    assert.equal(run.dispatched(), 2, 'the conformance call and the one allowed C10 call dispatched');
+    const identities = ['evidence-C01-1.json', 'evidence-C02-1.json', 'c10-C10-1.json'].map(
+      file => (JSON.parse(readFileSync(join(run.dir, file), 'utf8')) as { identity: Record<string, string> }).identity,
+    );
+    for (const key of ['taskId', 'runId', 'workspaceId'] as const) assert.equal(new Set(identities.map(identity => identity[key])).size, 3, `C01, C02 and C10 each own their ${key}`);
+    assert.deepEqual(checkEvidence({ evidenceDir: run.dir, env: fixture.envOf(), repositoryRoot: tempRoot('repo') }), { exitCode: 0, output: 'EVIDENCE_CLEAN 4 case(s)' });
+  } finally {
+    provisioning.cleanup();
+  }
+});
+
+test('C10 refuses an existing task on one provisioned store before dispatch', async () => {
+  const provisioning = provisioningFixture();
+  try {
+    const capability = await provisionWorkspace(createControlledWorkspaceProvisioner(provisioning.config, provisioning.transport));
+    assert.ok('kind' in capability);
+    const control = c10ControlTask(catalogPathOf(taskOf()));
+    assert.ok(control);
+    const run = await doubledCampaign(undefined, undefined, { capability, stateRoot: dirname(provisioning.config.selectedStore), c02TaskId: control.taskId });
+    const record = JSON.parse(readFileSync(join(run.dir, 'campaign.json'), 'utf8')) as { records: { caseId?: string; outcome: string; reasonCode?: string }[] };
+    const row = record.records.find(item => item.caseId === 'C10');
+    assert.equal(row?.outcome, 'not-run');
+    assert.equal(row.reasonCode, 'c10-identity-not-fresh');
+    assert.equal(run.dispatched(), 1);
+  } finally {
+    provisioning.cleanup();
+  }
+});
+
+test('the checker refuses a C10 witness that reuses the identity of an earlier case', async () => {
+  const run = await campaign();
+  for (const caseId of ['C01', 'C02']) {
+    const earlier = JSON.parse(readFileSync(join(run.dir, `evidence-${caseId}-1.json`), 'utf8')) as { identity: Record<string, string> };
+    for (const path of [['identity'], ['budgets', 'absent', 'identity'], ['budgets', 'exhausted', 'identity']]) {
+      for (const key of ['taskId', 'runId', 'workspaceId']) {
+        const evidenceDir = tampered(run, 'c10-C10-1.json', body => void (prop(body, ...path)[key] = earlier.identity[key]));
+        const result = checkEvidence({ evidenceDir, ...scanOf() });
+        assert.equal(result.exitCode, 1, result.output);
+        assert.ok(result.output.includes('case:C10:c10-identity-not-fresh'), result.output);
+      }
+    }
+  }
 });
 
 test('the ready grader receives the case observation and the measured final snapshot, and its receipt is bound to them', async () => {

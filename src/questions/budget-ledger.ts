@@ -119,11 +119,17 @@ class BudgetLedgerEngine implements QuestionBudgetLedgerPortV1, ReservationLedge
     return this.admit(() => planClarification(this.available()));
   }
 
+  public exhaustIfModelLimitReached(): boolean {
+    if (this.consumed['modelCalls'] < this.profile.runtime.maxModelCalls) return false;
+    this.exhaust('model-limit');
+    return true;
+  }
+
   public reserveModelCall(compiledInputTokens: number): QuestionBudgetReservationResultV1 {
     return this.admit(() => planModelCall(this.profile, this.pricing, this.available(), compiledInputTokens));
   }
 
-  public runModelCompilation<T>(compile: (control: QuestionBudgetExecutionContextV1) => T): Promise<QuestionBudgetExecutionResultV1<T>> {
+  public runModelCompilation<T>(compile: (control: QuestionBudgetExecutionContextV1) => T | Promise<T>): Promise<QuestionBudgetExecutionResultV1<T>> {
     return executeModelCompilation(
       this.admit(() => planModelCompilation(this.available())),
       compile,

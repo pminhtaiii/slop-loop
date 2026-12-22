@@ -1,4 +1,5 @@
 import type { StructuredSpawnOptions } from './docker-workspace-types.ts';
+import { isConsequentialPlan } from './consequential-command-registry.ts';
 import { isCanonicalRelativePath, validateExecutionLimits } from '../contracts/foundation/uc03.ts';
 import type { ExecutionLimits } from '../contracts/foundation/uc03.ts';
 import {
@@ -127,7 +128,7 @@ export function assertPlan(plan: DockerContainerPlan, trustedProfile: DockerProf
     }
   }
 
-  if (!ALLOWED_EXECUTABLES.has(plan.executable)) throw new Error(`DISALLOWED_EXECUTABLE: '${plan.executable}' is not in the allowed executable set`);
+  if (!ALLOWED_EXECUTABLES.has(plan.executable) && !isConsequentialPlan(plan)) throw new Error(`DISALLOWED_EXECUTABLE: '${plan.executable}' is not in the allowed executable set`);
   for (const arg of plan.argv) {
     if (typeof arg !== 'string' || SHELL_METACHARS_RE.test(arg)) throw new Error('FORBIDDEN_SHELL_CHARACTERS: an argument carries shell metacharacters or is not a string');
   }
@@ -179,6 +180,11 @@ export function runArguments(spec: RunArgumentSpec, platform: string, _image: st
   for (const [key, value] of Object.entries(spec.env ?? {})) args.push('-e', `${key}=${value}`);
   if (spec.stdin === true) args.push('-i');
   for (const mount of spec.mounts) {
+    if (mount.ephemeralScratch) {
+      if (mount.target !== '/workspace/scratch' || mount.readOnly) throw Error('INVALID_SCRATCH_MOUNT');
+      args.push('--mount=type=tmpfs,target=/workspace/scratch,tmpfs-mode=1777');
+      continue;
+    }
     args.push(`--mount=type=volume,source=${mount.source},target=${mount.target}${mount.readOnly ? ',readonly' : ''}${mount.noCopy === true ? ',volume-nocopy' : ''}`);
   }
   args.push(imageDigest, ...spec.tail);
@@ -247,11 +253,13 @@ export function inspectMatchesIntent(stdout: string, expected: CreatedContainerI
   const recorded = isObject(record['Config']['Labels']) ? record['Config']['Labels'] : {};
   const mountMatches = (m: DockerMountConfig) => (a: unknown) =>
     isObject(a) &&
-    a['Type'] === 'volume' &&
-    a['Source'] === m.source &&
-    a['Target'] === m.target &&
-    (a['ReadOnly'] === true) === m.readOnly &&
-    (isObject(a['VolumeOptions']) && a['VolumeOptions']['NoCopy'] === true) === (m.noCopy === true);
+    (m.ephemeralScratch
+      ? a['Type'] === 'tmpfs' && a['Target'] === '/workspace/scratch' && a['ReadOnly'] !== true
+      : a['Type'] === 'volume' &&
+        a['Source'] === m.source &&
+        a['Target'] === m.target &&
+        (a['ReadOnly'] === true) === m.readOnly &&
+        (isObject(a['VolumeOptions']) && a['VolumeOptions']['NoCopy'] === true) === (m.noCopy === true));
   return (
     record['Id'] === expected.id &&
     record['Name'] === `/${expected.name}` &&

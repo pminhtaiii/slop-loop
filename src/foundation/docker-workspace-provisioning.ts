@@ -23,6 +23,8 @@ import {
 } from './docker-workspace-provisioning-records.ts';
 import type * as RecoveryVerifier from './docker-workspace-recovery.ts';
 import type { PinnedDockerHost } from './docker-workspace-host.ts';
+import { observation } from './docker-observation-calls.ts';
+import { reportIssuedDockerCall } from './docker-issued-call-observer.ts';
 
 export interface WorkspaceProvisioner {
   readonly kind: 'workspace-provisioner';
@@ -233,11 +235,11 @@ async function mint(op: Operator, reservation: OriginalReservation, issuance: Is
     try {
       await verifyOriginalCustody(op.config, reservation, issuance, op.controlled, () => observe(op, issuance.id, issuance.material));
       return null;
-    } catch {
+    } catch (e) {
       held = true;
       heldRoots.add(op.config.authorityRoot);
       // A failed write is still a refusal. Root custody/lifetime must also pass every future load.
-      await holdOriginal(op.config.authorityRoot).catch(() => undefined);
+      await holdOriginal(op.config.authorityRoot, e).catch(() => undefined);
       return 'provisioning-lifetime-held';
     }
   };
@@ -295,7 +297,7 @@ export async function provisionWorkspace(handle: WorkspaceProvisioner): Promise<
     return capability;
   } catch (error) {
     heldRoots.add(op.config.authorityRoot);
-    await holdOriginal(op.config.authorityRoot).catch(() => undefined);
+    await holdOriginal(op.config.authorityRoot, error).catch(() => undefined);
     return refused(error instanceof Error && error.message === 'custody-platform-unsupported' ? error.message : undefined);
   }
 }
@@ -355,7 +357,8 @@ export async function invokeWorkspaceProvisioning(
     !pinnedCallCurrent(host, args, scope)
   )
     return null;
-  return retained.operator.transport.spawn('docker', [...host.prefix, ...args], options);
+  reportIssuedDockerCall(authority, args);
+  return pinnedCallCurrent(host, args, scope) ? retained.operator.transport.spawn('docker', [...host.prefix, ...args], options) : null;
 }
 
 /** Fixed B scope guard. Loading A/B is deferred until an actual effect supplies a scope. */
@@ -368,8 +371,6 @@ export async function pinnedCallAllowed(host: PinnedDockerHost, args: readonly s
   recoveryVerifier ??= await import('./docker-workspace-recovery.ts');
   return recoveryVerifier.recoveryCallAllowed(scope, host, args);
 }
-const observation = (args: readonly string[]): boolean =>
-  (args[0] === 'info' && args.length === 1) || (args[0] === 'container' && ['inspect', 'ls'].includes(args[1] ?? '')) || (args[0] === 'volume' && ['inspect', 'ls'].includes(args[1] ?? ''));
 /** Final synchronous scope check after the owner's registry check. */
 export function pinnedCallCurrent(host: PinnedDockerHost, args: readonly string[], scope?: unknown): boolean {
   return observation(args) || scopeVerifier?.(scope, host) === true || recoveryVerifier?.recoveryCallCurrent(scope, host, args) === true;

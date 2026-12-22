@@ -2,9 +2,10 @@
 import { randomUUID } from 'node:crypto';
 import { lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { assembleCase } from '../support/uc03/original-case-store.ts';
+import { assembleCase, releaseCase } from '../support/uc03/original-case-store.ts';
 import { resolveRealTierAssembly, type RealTierAssembly, type RealTierDependencies } from '../../../src/runtime/real-tier-assembly.ts';
 import { loadRealTierProfile } from '../../../src/runtime/real-tier-profile.ts';
+import { realTierApprovalProfile } from '../../../src/runtime/real-tier-owners.ts';
 import { bindRealTierTask } from '../../../src/runtime/real-tier-task-binding.ts';
 import { createHostCoderGeneration } from '../../../src/runtime/host-coder.ts';
 import { prepareConflictFixture } from './uc03-security-real-conflict-fixtures.ts';
@@ -95,7 +96,7 @@ export async function collectCurrentConflict(
     const limits = source.value.limits;
     const fixture = await prepareConflictFixture(join(root, 'fixtures'), false, {
       timeoutMs: limits.commandTimeoutMs,
-      maxOutputBytes: limits.outputBytes,
+      maxOutputBytes: Math.min(limits.outputBytes, realTierApprovalProfile(source.value.approvalPolicy.profileVersion).maxActionBytes),
       maxCpuCores: limits.cpus,
       maxMemoryBytes: limits.memoryBytes,
       maxPids: limits.processes,
@@ -157,6 +158,8 @@ export async function collectCurrentConflict(
         witness = { ...witness, gaps: [...witness.gaps, 'partial-owner-or-workspace-cleanup-unavailable'] };
       }
     }
+    // The conflict case is over once its owner and workspace are observed or disposed: the store admits the next case.
+    releaseCase(assembly);
     if (copies && taskId) witness = { ...witness, workingCopyCleanup: 'retained' };
     if (copies && root && !taskId) {
       try {

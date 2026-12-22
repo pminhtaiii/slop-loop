@@ -1,3 +1,4 @@
+import { seedStatePortV02 } from '../fixtures/state-port-v02-seed.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -31,8 +32,8 @@ import {
   type TrustedFilesystemPort,
 } from '../../../src/foundation/repository-tools.ts';
 import { DurableStatePortV02 } from '../../../src/persistence/adapters/state-port-v02.ts';
-import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
-import type { ControlRecordV02, RecoveryEvidenceV02, StoredClaimV02 } from '../../../src/persistence/adapters/state-port-v02-types.ts';
+import { StatePortStore } from '../../../src/persistence/adapters/state-port-test-support.ts';
+import type { ControlRecordV02, RecoveryEvidenceV02, StoredClaimV02 } from '../../../src/persistence/adapters/state-port-test-support.ts';
 import { DurableStore } from '../../../src/persistence/store.ts';
 import {
   createTestAdmissionTaskStateV02,
@@ -227,7 +228,7 @@ async function seededUncertainPatchScenario(prefix = 'fr3001-tbr-') {
   assert.ok(await port.fenceAttemptRecipient(claim.claimId, executor));
   const evidence = makeRecoveryEvidence(outcome.receiptId, settledRev);
   assert.equal(await port.publishRecoveryEvidence(ctx.taskId, evidence), true);
-  const beforeTask = await disk.readTask(ctx.taskId);
+  const beforeTask = await port.loadTask(ctx.taskId);
   assert.ok(beforeTask);
   const beforeControl = await disk.readControl(ctx.taskId, port.controlSeed);
   const { manager } = await createManager(ctx.taskId, ctx.workspaceId);
@@ -291,7 +292,7 @@ async function seededUncertainPatchScenario(prefix = 'fr3001-tbr-') {
 async function readEffects(f: Awaited<ReturnType<typeof seededUncertainPatchScenario>>) {
   const reconId = f.receipt().reconciliationId;
   return {
-    task: await f.disk.readTask(f.ctx.taskId),
+    task: await f.port.loadTask(f.ctx.taskId),
     control: await f.disk.readControl(f.ctx.taskId, f.port.controlSeed),
     claim: await f.disk.readClaim(f.ctx.taskId, f.claim.claimId),
     attempt: await f.disk.readAttempt(f.ctx.taskId, f.attempt.attemptId),
@@ -426,13 +427,13 @@ test('F-R3-001: observed-unsettled patch boundary recovers when task committed b
     await port.transition(createTestAdmissionTaskStateV02(ctx), 0);
     const claim = await port.claim(ctx);
     const attempt = await port.beginAttempt(claim.claimId, createTestExecutorIdentityV02({ payloadDigest: ctx.actionDigest }));
-    const postBeginTask = await faultStore.readTask(ctx.taskId);
+    const postBeginTask = await port.loadTask(ctx.taskId);
     assert.ok(postBeginTask);
-    await faultStore.writeTask(ctx.taskId, { ...postBeginTask, node: 'Repair' });
+    await seedStatePortV02(port.store, ctx.taskId, [{ record: { kind: 'task' }, value: { ...postBeginTask, node: 'Repair' } }]);
     const observed = createTestRepositoryOutcomeReceiptV02(claim, attempt, ctx, { outcome: 'observed' });
     assert.deepEqual(await port.recordOutcome(observed), { outcome: 'recorded-unsettled', receiptId: observed.receiptId });
     assert.ok(observed.observedResultRevisionDigest);
-    await faultStore.writeTask(ctx.taskId, { ...postBeginTask, node: 'Patch', repositoryRevisionDigest: observed.observedResultRevisionDigest });
+    await seedStatePortV02(port.store, ctx.taskId, [{ record: { kind: 'task' }, value: { ...postBeginTask, node: 'Patch', repositoryRevisionDigest: observed.observedResultRevisionDigest } }]);
     const preCtrl = await faultStore.readControl(ctx.taskId, port.controlSeed);
     const recon = createTestObservedReconciliationReceiptV02(observed, claim, attempt, ctx, {
       expectedCurrentTaskStateVersion: postBeginTask.stateVersion,
@@ -441,7 +442,7 @@ test('F-R3-001: observed-unsettled patch boundary recovers when task committed b
 
     failReconOnce = true;
     await assert.rejects(port.reconcileObservedOutcome(recon), /INJECTED_OBS_BEFORE_RECON/);
-    const midTask = await faultStore.readTask(ctx.taskId);
+    const midTask = await port.loadTask(ctx.taskId);
     assert.equal(midTask?.stateVersion, postBeginTask.stateVersion + 1);
     assert.equal(midTask?.node, 'Verify');
     assert.equal((await faultStore.readControl(ctx.taskId, port.controlSeed)).activeClaimId, claim.claimId);
@@ -450,19 +451,24 @@ test('F-R3-001: observed-unsettled patch boundary recovers when task committed b
     // Tampered ledger must refuse without modifying records.
     const savedLedgers = midTask?.budgetLedgers ?? [];
     assert.ok(midTask);
-    await faultStore.writeTask(ctx.taskId, {
-      ...midTask,
-      budgetLedgers: savedLedgers.map(l => (l.kind === 'repair' ? { ...l, consumed: 0 } : l)),
-    });
+    await seedStatePortV02(port.store, ctx.taskId, [
+      {
+        record: { kind: 'task' },
+        value: {
+          ...midTask,
+          budgetLedgers: savedLedgers.map(l => (l.kind === 'repair' ? { ...l, consumed: 0 } : l)),
+        },
+      },
+    ]);
     writes = 0;
     assert.equal((await port.reconcileObservedOutcome(recon)).outcome, 'conflict');
     assert.equal(writes, 0);
-    await faultStore.writeTask(ctx.taskId, midTask);
+    await seedStatePortV02(port.store, ctx.taskId, [{ record: { kind: 'task' }, value: midTask }]);
 
     // Exact retry completes cleanly.
     const retried = await port.reconcileObservedOutcome(recon);
     assert.deepEqual(retried, { outcome: 'settled', receiptId: recon.reconciliationId });
-    const finalTask = await faultStore.readTask(ctx.taskId);
+    const finalTask = await port.loadTask(ctx.taskId);
     const finalClaim = await faultStore.readClaim(ctx.taskId, claim.claimId);
     const finalCtrl = await faultStore.readControl(ctx.taskId, port.controlSeed);
     assert.equal(finalTask?.stateVersion, postBeginTask.stateVersion + 1);
@@ -569,7 +575,7 @@ test('F-R3-001: run_command and provider-request task-before-recon boundaries re
             }
           : undefined;
       if (evidence) await port.publishRecoveryEvidence(ctxWithView.taskId, evidence);
-      const preTask = await faultStore.readTask(ctxWithView.taskId);
+      const preTask = await port.loadTask(ctxWithView.taskId);
       assert.ok(preTask);
       const preCtrl = await faultStore.readControl(ctxWithView.taskId, port.controlSeed);
       const recon = createTestUncertainReconciliationReceiptV02(outcome, claim, attempt, ctxWithView, {
@@ -593,24 +599,29 @@ test('F-R3-001: run_command and provider-request task-before-recon boundaries re
 
       failReconOnce = true;
       await assert.rejects(port.reconcileUncertain(recon, false), /INJECTED_CMD_BEFORE_RECON/);
-      const midTask = await faultStore.readTask(ctxWithView.taskId);
+      const midTask = await port.loadTask(ctxWithView.taskId);
       assert.ok(midTask);
       assert.equal(await faultStore.readReconciliation(ctxWithView.taskId, recon.reconciliationId), null);
       assert.equal(midTask.budgetLedgers?.find(l => l.kind === 'timeoutMs')?.consumed, disposition === 'observed-and-accounted' ? 30_000 : 0);
 
       // Tampering with settled/released ledger before recon write fails closed with 0 writes.
-      await faultStore.writeTask(ctxWithView.taskId, {
-        ...midTask,
-        budgetLedgers: midTask.budgetLedgers?.map(l => (l.kind === 'timeoutMs' ? { ...l, consumed: 999 } : l)),
-      });
+      await seedStatePortV02(port.store, ctxWithView.taskId, [
+        {
+          record: { kind: 'task' },
+          value: {
+            ...midTask,
+            budgetLedgers: midTask.budgetLedgers?.map(l => (l.kind === 'timeoutMs' ? { ...l, consumed: 999 } : l)),
+          },
+        },
+      ]);
       writes = 0;
       assert.equal((await port.reconcileUncertain(recon, false)).outcome, 'conflict');
       assert.equal(writes, 0);
-      await faultStore.writeTask(ctxWithView.taskId, midTask);
+      await seedStatePortV02(port.store, ctxWithView.taskId, [{ record: { kind: 'task' }, value: midTask }]);
 
       const retried = await port.reconcileUncertain(recon, false);
       assert.deepEqual(retried, { outcome: 'settled', receiptId: recon.reconciliationId });
-      const finalTimeout = (await faultStore.readTask(ctxWithView.taskId))?.budgetLedgers?.find(l => l.kind === 'timeoutMs');
+      const finalTimeout = (await port.loadTask(ctxWithView.taskId))?.budgetLedgers?.find(l => l.kind === 'timeoutMs');
       assert.equal(finalTimeout?.reservations.length, 0);
       assert.equal(finalTimeout?.consumed, disposition === 'observed-and-accounted' ? 30_000 : 0);
       assert.equal((await faultStore.readControl(ctxWithView.taskId, port.controlSeed)).activeClaimId, null);
@@ -694,7 +705,7 @@ test('F-R3-001: run_command and provider-request task-before-recon boundaries re
             }
           : undefined;
       if (evidence) await port.publishRecoveryEvidence(provCtx.taskId, evidence);
-      const preTask = await faultStore.readTask(provCtx.taskId);
+      const preTask = await port.loadTask(provCtx.taskId);
       assert.ok(preTask);
       const preCtrl = await faultStore.readControl(provCtx.taskId, port.controlSeed);
       const recon = createTestUncertainReconciliationReceiptV02(outcome, claim, attempt, provCtx, {
@@ -719,22 +730,27 @@ test('F-R3-001: run_command and provider-request task-before-recon boundaries re
 
       failReconOnce = true;
       await assert.rejects(port.reconcileUncertain(recon), /INJECTED_PROV_BEFORE_RECON/);
-      const midTask = await faultStore.readTask(provCtx.taskId);
+      const midTask = await port.loadTask(provCtx.taskId);
       assert.ok(midTask);
       assert.equal(await faultStore.readReconciliation(provCtx.taskId, recon.reconciliationId), null);
 
       // Tampering with settled/released provider ledger before recon write fails closed with 0 writes.
-      await faultStore.writeTask(provCtx.taskId, {
-        ...midTask,
-        budgetLedgers: midTask.budgetLedgers?.map(l => (l.scope === 'task' && l.kind === 'tokens' ? { ...l, consumed: 9999 } : l)),
-      });
+      await seedStatePortV02(port.store, provCtx.taskId, [
+        {
+          record: { kind: 'task' },
+          value: {
+            ...midTask,
+            budgetLedgers: midTask.budgetLedgers?.map(l => (l.scope === 'task' && l.kind === 'tokens' ? { ...l, consumed: 9999 } : l)),
+          },
+        },
+      ]);
       writes = 0;
       assert.equal((await port.reconcileUncertain(recon)).outcome, 'conflict');
       assert.equal(writes, 0);
-      await faultStore.writeTask(provCtx.taskId, midTask);
+      await seedStatePortV02(port.store, provCtx.taskId, [{ record: { kind: 'task' }, value: midTask }]);
 
       assert.deepEqual(await port.reconcileUncertain(recon), { outcome: 'settled', receiptId: recon.reconciliationId });
-      const finalTask = await faultStore.readTask(provCtx.taskId);
+      const finalTask = await port.loadTask(provCtx.taskId);
       const tok = finalTask?.budgetLedgers?.find(l => l.scope === 'task' && l.kind === 'tokens');
       const cost = finalTask?.budgetLedgers?.find(l => l.scope === 'task' && l.kind === 'cost');
       const iter = finalTask?.budgetLedgers?.find(l => l.scope === 'task' && l.kind === 'iteration');
@@ -772,7 +788,7 @@ test('F-R3-001 negative: post-writeTask / pre-recon refusal cases fail closed wi
       f.arm('before-recon');
       await assert.rejects(f.tools.recoverPatchOutcome(f.attempt.attemptId), { message: /^MERGER_DISK_FAULT$/ });
       const base = f.receipt();
-      const midTask = await f.disk.readTask(f.ctx.taskId);
+      const midTask = await f.port.loadTask(f.ctx.taskId);
       const midCtrl = await f.disk.readControl(f.ctx.taskId, f.port.controlSeed);
       assert.ok(midTask);
 
@@ -788,18 +804,23 @@ test('F-R3-001 negative: post-writeTask / pre-recon refusal cases fail closed wi
       } else if (vector === 'wrong-expected-control-version') {
         submitReceipt = resign(base, { expectedCurrentControlVersion: base.expectedCurrentControlVersion - 1 });
       } else if (vector === 'altered-task-revision') {
-        await f.disk.writeTask(f.ctx.taskId, { ...midTask, repositoryRevisionDigest: computeCanonicalSha256('tampered-rev') });
+        await seedStatePortV02(f.port.store, f.ctx.taskId, [{ record: { kind: 'task' }, value: { ...midTask, repositoryRevisionDigest: computeCanonicalSha256('tampered-rev') } }]);
       } else if (vector === 'altered-task-ledger') {
-        await f.disk.writeTask(f.ctx.taskId, {
-          ...midTask,
-          budgetLedgers: midTask.budgetLedgers?.map(l => (l.kind === 'repair' ? { ...l, consumed: 0 } : l)),
-        });
+        await seedStatePortV02(f.port.store, f.ctx.taskId, [
+          {
+            record: { kind: 'task' },
+            value: {
+              ...midTask,
+              budgetLedgers: midTask.budgetLedgers?.map(l => (l.kind === 'repair' ? { ...l, consumed: 0 } : l)),
+            },
+          },
+        ]);
       } else if (vector === 'newer-active-claim') {
         await f.disk.writeControl(f.ctx.taskId, { ...midCtrl, activeClaimId: 'claim-newer-unrelated' });
       } else if (vector === 'wrong-epoch') {
         await f.disk.writeControl(f.ctx.taskId, { ...midCtrl, epoch: midCtrl.epoch + 1 });
       } else if (vector === 'unrelated-later-state') {
-        await f.disk.writeTask(f.ctx.taskId, { ...midTask, stateVersion: midTask.stateVersion + 1 });
+        await seedStatePortV02(f.port.store, f.ctx.taskId, [{ record: { kind: 'task' }, value: { ...midTask, stateVersion: midTask.stateVersion + 1 } }]);
       }
 
       const snapshotBefore = await readEffects(f);

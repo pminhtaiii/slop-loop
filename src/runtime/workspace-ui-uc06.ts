@@ -4,9 +4,9 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { constants, existsSync, readdirSync, statSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { opendir, open } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { ReviewObservationV1 } from '../contracts/review.ts';
 import { validateReviewObservation, validateReviewEvidenceAck, validateRecoverReviewObservationRequest } from '../uc06/validation.ts';
@@ -14,9 +14,12 @@ import { createDurableReviewEvidenceStore } from '../persistence/adapters/review
 import { inspectTaskStatus, type TaskStatusReport } from '../persistence/inspection.ts';
 import { DurableStore } from '../persistence/store.ts';
 import { tryHandleWorkspaceUc04TaskApi } from './workspace-ui-uc04.ts';
+import { matchWorkspaceRoute } from './workspace-ui-routes.ts';
 
 const MAX_BODY_BYTES = 256 * 1024;
 const MAX_DIFF_BYTES = 128 * 1024;
+const MAX_PREVIEW_FILE_BYTES = 128 * 1024;
+const MAX_PREVIEW_LINES = 600;
 // UI inspection policy cap; owner validation does not bound every serialized field.
 // Larger owner-valid records are skipped without altering owner storage.
 const MAX_REVIEW_RECORD_BYTES = 64 * 1024 * 1024;
@@ -223,10 +226,11 @@ async function handleUc04Status(res: ServerResponse, ctx: WorkspaceUc06Context):
     .filter(Boolean);
   const branches = [...new Set(currentBranch ? [currentBranch, ...rawBranches] : rawBranches)].slice(0, 30);
   const rawFiles = runGit(ctx.repoRoot, ['ls-files'])
-    .split(/\r?\n/)
-    .map(f => f.trim())
+    .split(/\r?\n/u)
+    .map(f => f.trim().replace(/\\/gu, '/'))
     .filter(Boolean)
-    .slice(0, 100);
+    .sort((a, b) => Number(a.startsWith('.')) - Number(b.startsWith('.')) || a.localeCompare(b))
+    .slice(0, 600);
   sendJson(res, 200, {
     ok: true,
     result: {
@@ -261,21 +265,101 @@ async function handleUc04Recover(req: IncomingMessage, res: ServerResponse, ctx:
   sendJson(res, 200, { ok: true, result: recovered, controlScope: 'workspace-local', authorityGranted: false });
 }
 
+function handleUc04FileRead(req: IncomingMessage, res: ServerResponse, ctx: WorkspaceUc06Context): void {
+  const parsed = new URL(req.url ?? '/api/uc04/files', 'http://127.0.0.1');
+  const rawPath = parsed.searchParams.get('path') ?? '';
+  const relPath = rawPath.replace(/\\/gu, '/').trim();
+  if (!relPath || relPath.length > 512 || relPath.includes('\0') || relPath.startsWith('/') || /^[A-Za-z]:/u.test(relPath)) {
+    sendError(res, 400, 'INVALID_FILE_PATH', 'Provide a relative repository file path.');
+    return;
+  }
+  const tracked = new Set(
+    runGit(ctx.repoRoot, ['ls-files'])
+      .split(/\r?\n/u)
+      .map(entry => entry.trim().replace(/\\/gu, '/'))
+      .filter(Boolean),
+  );
+  if (!tracked.has(relPath)) {
+    sendError(res, 404, 'FILE_NOT_TRACKED', 'Only tracked repository files can be previewed.');
+    return;
+  }
+  const rootAbs = resolve(ctx.repoRoot);
+  const realRoot = realpathSync(rootAbs);
+  let cursor = rootAbs;
+  for (const segment of relPath.split('/')) {
+    if (!segment || segment === '.' || segment === '..') {
+      sendError(res, 403, 'FORBIDDEN_FILE_PATH', 'Path escapes repository root.');
+      return;
+    }
+    cursor = join(cursor, segment);
+    const segStat = lstatSync(cursor, { throwIfNoEntry: false });
+    if (!segStat || segStat.isSymbolicLink()) {
+      sendError(res, 403, 'FORBIDDEN_FILE_PATH', 'Symlinked paths cannot be previewed.');
+      return;
+    }
+  }
+  const absPath = resolve(rootAbs, relPath);
+  const realPath = realpathSync(absPath);
+  const relCheck = relative(realRoot, realPath).replace(/\\/gu, '/');
+  if (relCheck !== relPath || relCheck.startsWith('..')) {
+    sendError(res, 403, 'FORBIDDEN_FILE_PATH', 'Path escapes repository root.');
+    return;
+  }
+  const fd = openSync(realPath, constants.O_RDONLY);
+  let sizeBytes = 0;
+  let rawBytes: Buffer;
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) {
+      sendError(res, 404, 'FILE_UNAVAILABLE', 'File is unavailable.');
+      return;
+    }
+    if (stat.size > MAX_PREVIEW_FILE_BYTES) {
+      sendError(res, 413, 'FILE_TOO_LARGE', `File exceeds ${MAX_PREVIEW_FILE_BYTES} byte preview limit.`);
+      return;
+    }
+    sizeBytes = stat.size;
+    rawBytes = readFileSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+  if (rawBytes.includes(0)) {
+    sendError(res, 415, 'BINARY_FILE_UNSUPPORTED', 'Binary files cannot be previewed.');
+    return;
+  }
+  const allLines = rawBytes.toString('utf8').split(/\r?\n/u);
+  const truncated = allLines.length > MAX_PREVIEW_LINES;
+  sendJson(res, 200, {
+    ok: true,
+    result: {
+      path: relPath,
+      sizeBytes,
+      lineCount: allLines.length,
+      truncated,
+      lines: truncated ? allLines.slice(0, MAX_PREVIEW_LINES) : allLines,
+    },
+  });
+}
+
 /**
  * Handles `/api/uc06/*` and `/api/uc04/*` routes locally inside `workspace-ui`.
  * Returns `true` if the request was handled, `false` otherwise.
  */
 export async function tryHandleWorkspaceUc04Uc06Api(req: IncomingMessage, res: ServerResponse, urlPath: string, ctx: WorkspaceUc06Context): Promise<boolean> {
-  const method = req.method ?? 'GET';
-  if (urlPath === '/api/uc06/review' && method === 'POST') {
+  const route = matchWorkspaceRoute(req.method ?? 'GET', urlPath);
+  if (route?.name === 'review') {
     handleUc06Review(res);
     return true;
   }
-  if (urlPath === '/api/uc04/status' && method === 'GET') {
+  if (route?.name === 'status') {
     await handleUc04Status(res, ctx);
     return true;
   }
-  if (urlPath === '/api/uc04/recover' && method === 'POST') {
+  if (route?.name === 'files') {
+    handleUc04FileRead(req, res, ctx);
+    return true;
+  }
+  if (route?.name === 'recover') {
     await handleUc04Recover(req, res, ctx);
     return true;
   }

@@ -15,7 +15,7 @@ import {
   type TaskState,
 } from '../../../../src/contracts/foundation/uc03.ts';
 import { WorkspaceFilesystemPort } from '../../../../src/foundation/host-filesystem-port.ts';
-import { stateReadPolicyDigest } from '../../../../src/persistence/adapters/state-port-v02-read-fence.ts';
+import { stateReadPolicyDigest } from '../../../../src/persistence/adapters/state-port-test-support.ts';
 import { createHostActionContext } from '../../../../src/runtime/host-action-context.ts';
 import type { RealTierInFlightTracker } from '../../../../src/runtime/real-tier-approval-control.ts';
 import { createHostAssembly, type RealTierAssembly } from '../../../../src/runtime/real-tier-assembly.ts';

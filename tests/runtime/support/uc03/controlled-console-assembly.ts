@@ -981,22 +981,11 @@ export function createHostAssembly(): ControlledHostAssemblyExport {
       ) {
         return { outcome: 'denied' as const, reason: 'Owner replan preconditions were not satisfied' };
       }
-      const reservationId = await target.statePort.getUnderlying().reserve('task', 'replan', 1, request.proposalId);
       const renewedDecisionId = `renewed-${sha256Text(request.proposalId).slice(0, 24)}`;
       const planWithoutDecision = {
         ...request.candidatePlan,
         planVersion: request.priorPlanVersion + 1,
         decisionRef: undefined,
-      };
-      const trustedReplan = {
-        replanReservation: {
-          proposalId: request.proposalId,
-          taskId: current.taskId,
-          configurationId: target.task.configId,
-          priorCount: request.priorReplanCount,
-          nextCount: request.expectedNextReplanCount,
-          reservationId,
-        },
       };
       const investigate: TaskState = {
         ...current,
@@ -1011,8 +1000,7 @@ export function createHostAssembly(): ControlledHostAssemblyExport {
         replanCount: request.expectedNextReplanCount,
         budgetLedgers: target.statePort.getLedgers(),
       };
-      target.transitionContexts.set(investigate.stateVersion, trustedReplan);
-      const investigated = await target.statePort.transition(investigate, current.stateVersion);
+      const { investigated, reservationId, trustedReplan } = await target.statePort.reserveReplanAndTransition(current, investigate, request.proposalId, target.task.configId);
 
       const renewedPlan = { ...planWithoutDecision, decisionRef: renewedDecisionId };
       const pendingBinding: ApprovalBinding = {

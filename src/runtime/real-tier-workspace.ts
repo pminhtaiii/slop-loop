@@ -1,3 +1,4 @@
+import { observeRepair } from './repair-progress.ts';
 import { replayDockerLifecycleTerminal } from '../foundation/docker-workspace-activity.ts';
 /** Bind/resume the real tier's canonical volume and mirror settled host patches under its writer lease. */
 import { computeCanonicalSha256, isProtectedPath } from '../contracts/foundation/uc03.ts';
@@ -12,12 +13,11 @@ import type { SeededTaskIds } from './real-tier-task-seed.ts';
 import type { QuestionRepositoryOperationControl } from '../foundation/repository-types.ts';
 import { realTierWorkspaceBinding, attachableRealTierWorkspaceOwner, installRestoredRealTierWorkspaceAuthority } from './real-tier-workspace-owner.ts';
 import { pinnedHostOf } from '../foundation/docker-workspace-host.ts';
-import { StatePortStore } from '../persistence/adapters/state-port-v02-storage.ts';
-import { withRecoveryBinding, readLockedRecoveryEligibility } from '../persistence/adapters/workspace-recovery-eligibility.ts';
 import { createDockerOwnedLifecycle, isDockerOwnedLifecycle } from '../foundation/docker-owned-lifecycle.ts';
 import { observeHeldDockerWorkspace } from '../foundation/docker-workspace-recovery.ts';
 import {
   readWorkspaceAuthority,
+  preflightWorkspaceRecoveryEligibility,
   freezeWorkspaceAuthority,
   readWorkspaceRecoveryEligibility,
   issueEligibleWorkspaceSuccessor,
@@ -68,7 +68,7 @@ async function attachWorkspace(assembly: RealTierAssembly, ids: SeededTaskIds, a
   const policy = { policyId: authority.policyId, policyVersion: authority.policyVersion, configId: authority.configId, configVersion: authority.configVersion };
   const reader = assembly.owners.workspaceRecoveryReader(binding, owner, policy, authority);
   // Refuse incomplete canonical facts before freezing A; issuance still repeats eligibility under its lock.
-  const preflight = await withRecoveryBinding(reader, facts => new StatePortStore(facts.store, facts.binding.taskId).locked(facts.binding.taskId, () => readLockedRecoveryEligibility(facts)));
+  const preflight = await preflightWorkspaceRecoveryEligibility(reader);
   if (!preflight) return fail();
   const frozen = await freezeWorkspaceAuthority(store, binding);
   if (frozen.status !== 'committed' && frozen.status !== 'replayed') return fail();
@@ -201,7 +201,8 @@ export async function mirrorRealTierWorkspace(
     const control = controlOf(assembly);
     const { files, admittedRevision } = await measureRealTierAdmittedTree(filesystem, revision, maxFileBytes, requiredChecks, control);
     const measured = await assembly.controller.mirrorRepository(workspace.repoVolumeId, files);
-    if (measured !== admittedRevision || (await hostRevision(filesystem, control)) !== revision) throw new Error('MIRROR_REVISION_MISMATCH');
+    // The Docker mirror has its own bounds and may use the whole command window; the recheck gets a fresh filesystem deadline.
+    if (measured !== admittedRevision || (await hostRevision(filesystem, controlOf(assembly))) !== revision) throw new Error('MIRROR_REVISION_MISMATCH');
     assembly.workspaceManager.setCanonicalRevision(ids.workspaceId, revision);
   });
 }
@@ -237,9 +238,12 @@ export async function bindRealTierWorkspace(
     }
     const initialize = async (): Promise<void> => {
       try {
+        observeRepair('workspace_setup');
         await assembly.workspaceManager.createWorkspace({ ...ids, profile, initialRevisionDigest: revision });
         await mirrorRealTierWorkspace(assembly, ids, filesystem, revision, maxFileBytes, requiredChecks);
+        observeRepair('workspace_ready');
       } catch (error) {
+        observeRepair('workspace_failed');
         lifecycle.hold('initial-fill-unverified');
         // Unverified fill remains held with its original volumes and evidence.
         throw error;

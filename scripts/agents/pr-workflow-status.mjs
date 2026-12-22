@@ -3,7 +3,7 @@ import { localGateStatus, localVerifiedHead } from './pr-workflow-push-only.mjs'
 import { ACTIVE_POLICY_ID, createPolicyState, selectLatest } from '../ci/required-checks.mjs';
 export { featureName, validSummary };
 
-export function assess({ head, pr, checks, convention, publicationMode }) {
+export function assess({ head, pr, checks, convention, publicationMode, studio = [] }) {
   const result = { status: 'WAITING_CI', failedChecks: [], unresolved: [] };
   if (!pr || typeof pr !== 'object' || Array.isArray(pr) || pr.state !== 'OPEN' || pr.headRefOid !== head)
     return { ...result, status: 'BLOCKED', reason: 'PR identity, title, base, state, or current HEAD does not match.' };
@@ -21,6 +21,8 @@ export function assess({ head, pr, checks, convention, publicationMode }) {
   // Skipped local suites need remote regression evidence, in addition to the branch-policy checks.
   const policy = publicationMode === 'push-only' ? { ...active, required: [...active.required, 'build', 'contributor-tooling-tests', 'runtime-tests'] } : active;
   const latest = selectLatest({ policy, head, checks }).map(({ check }) => check);
+  // Commit-level checks include manual and unrelated PR runs. Only consume scoped Studio results.
+  latest.push(...studio);
   result.failedChecks = latest
     .filter(check => check?.status === 'completed' && check.conclusion !== 'success')
     .map(check => ({ name: check.name, conclusion: check.conclusion, url: check.details_url }));

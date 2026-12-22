@@ -3,26 +3,48 @@
  * Runs inside the single IIFE wrapper in workspace-ui-html.ts.
  */
 
-export const WORKSPACE_UI_VIEW_SCRIPT = String.raw`
+import { WORKSPACE_UI_EVENTS_SCRIPT } from './workspace-ui-events.ts';
+import { WORKSPACE_UI_INSPECTOR_SCRIPT } from './workspace-ui-inspector.ts';
+
+const WORKSPACE_UI_FEED_SCRIPT = String.raw`
   function renderHero(feed) {
     var wf = WF_INFO[state.workflow] || WF_INFO.fix;
     var hero = el("div", "hero");
-    hero.appendChild(el("h1", "hero-title", wf.title));
-    hero.appendChild(el("p", "hero-sub", wf.sub));
+    if (state.workflow !== "triage" || !hasActiveUcResult()) {
+      hero.appendChild(el("h1", "hero-title", wf.title));
+      hero.appendChild(el("p", "hero-sub", wf.sub));
+    }
 
     renderUc06Section(hero);
     renderUc04Section(hero);
     renderUc02Section(hero);
+    renderUc01Section(hero);
 
     if (state.previewMsg) {
       var pCard = el("div", "msg");
-      pCard.style.textAlign = "left";
       pCard.appendChild(el("div", "msg-head", state.previewMsg.head));
       pCard.appendChild(el("div", "msg-title", state.previewMsg.title));
-      pCard.appendChild(el("pre", "codebox", state.previewMsg.body));
+      renderRichText(pCard, state.previewMsg.body);
       hero.appendChild(pCard);
     }
     feed.appendChild(hero);
+  }
+
+  function renderErrorCard(feed) {
+    if (!state.error) return;
+    var errCard = el("div", "msg error");
+    var eHead = el("div", "msg-head");
+    eHead.appendChild(el("span", "pill err", "Request Notice"));
+    var closeErr = el("button", "hist-act", "Dismiss");
+    closeErr.type = "button";
+    closeErr.addEventListener("click", function () {
+      state.error = null;
+      renderFeed();
+    });
+    eHead.appendChild(closeErr);
+    errCard.appendChild(eHead);
+    errCard.appendChild(el("div", null, state.error));
+    feed.appendChild(errCard);
   }
 
   function renderFeed() {
@@ -33,20 +55,18 @@ export const WORKSPACE_UI_VIEW_SCRIPT = String.raw`
     clear(feed);
     var run = activeRun();
     var id = runIdOf(run);
-    var isEmpty = !run;
+    var isEmpty = !run && !hasActiveUcResult() && !state.previewMsg;
     if (center) center.classList.toggle("is-empty", isEmpty);
-    if (crumb) crumb.textContent = run ? (id.slice(0, 14) + " • " + (run.status || "active")) : "Coding Agent";
-
-    if (state.error) {
-      var errCard = el("div", "msg");
-      errCard.appendChild(el("div", "msg-title", "Notice"));
-      errCard.appendChild(el("div", null, state.error));
-      feed.appendChild(errCard);
+    if (crumb) {
+      crumb.textContent = run ? (id.slice(0, 14) + " • " + (run.status || "active")) : "";
+      crumb.classList.toggle("hidden", !run);
     }
+
+    renderErrorCard(feed);
 
     if (!run) {
       renderHero(feed);
-      renderQuickPrompts(state.workflow === "fix");
+      renderQuickPrompts(!hasActiveUcResult());
       return;
     }
 
@@ -65,7 +85,11 @@ export const WORKSPACE_UI_VIEW_SCRIPT = String.raw`
       waitCard.appendChild(el("div", "crumb", "Waiting for execution steps..."));
       feed.appendChild(waitCard);
     } else {
+      var tl = el("div", "timeline");
       milestones.forEach(function (m, i) {
+        var stepWrap = el("div", "timeline-step");
+        var dotCls = "timeline-dot" + (m.outcome === "failed" || m.outcome === "error" ? " err" : (m.outcome === "waiting" ? " warn" : ""));
+        stepWrap.appendChild(el("span", dotCls));
         var card = el("div", "msg");
         var head = el("div", "msg-head");
         head.appendChild(el("span", null, "Step " + (i + 1) + " • " + (m.stage || m.outcome || "step")));
@@ -77,29 +101,90 @@ export const WORKSPACE_UI_VIEW_SCRIPT = String.raw`
           if (txtDetail.indexOf("\n+") !== -1 || txtDetail.indexOf("\n-") !== -1 || txtDetail.indexOf("@@") !== -1) {
             renderDiffBox(card, txtDetail);
           } else {
-            card.appendChild(el("pre", "codebox", txtDetail));
+            card.appendChild(makeCodeBlock(txtDetail, "output"));
           }
         }
-        feed.appendChild(card);
+        var artIds = Array.isArray(m.artifactRefs) ? m.artifactRefs : (m.artifactId ? [m.artifactId] : []);
+        if (artIds.length) {
+          var artRow = el("div", "top-actions");
+          artRow.style.marginTop = "8px";
+          artIds.forEach(function (aid) {
+            var aBtn = el("button", "btn sm", "Inspect Artifact: " + String(aid).slice(0, 12));
+            aBtn.type = "button";
+            aBtn.addEventListener("click", function () { inspectArtifact(String(aid)); });
+            artRow.appendChild(aBtn);
+          });
+          card.appendChild(artRow);
+          artIds.forEach(function (aid) {
+            var ap = state.artifactPreviews[String(aid)];
+            if (ap) {
+              if (ap.loading) card.appendChild(el("div", "crumb", "Loading artifact..."));
+              else if (ap.error) card.appendChild(el("div", "crumb", "Artifact error: " + ap.error));
+              else card.appendChild(makeCodeBlock(ap.text, "artifact"));
+            }
+          });
+        }
+        stepWrap.appendChild(card);
+        tl.appendChild(stepWrap);
       });
+      feed.appendChild(tl);
     }
 
     if (run.status === "waiting-approval") {
       var app = run._approval || {};
+      var presentation = app.presentation || app;
+      var binding = app.binding || {};
+      var control = app.control || {};
       var appCard = el("div", "msg approval");
-      appCard.appendChild(el("div", "msg-head", "Approval Required"));
-      appCard.appendChild(el("div", "msg-title", "Action: " + (app.actionKind || "apply_patch") + " (" + (app.node || "gate") + ")"));
-      appCard.appendChild(el("div", "crumb mono", "digest: " + (app.presentationDigest || "pending")));
-      var diffText = app.diff || app.patch || (typeof app.summary === "string" ? app.summary : (app.plan ? JSON.stringify(app.plan, null, 2) : ""));
-      if (diffText) renderDiffBox(appCard, diffText);
+      appCard.appendChild(el("div", "msg-head", control.mode === "rejected" ? "Rejected — waiting for your direction" : "Approval Required"));
+      if (presentation.elements) {
+        var elements = presentation.elements;
+        [["Action", "action"], ["Reason", "necessity"], ["Targets", "targets"], ["Consequences", "consequences"], ["Verification", "verificationStatus"]].forEach(function (field) {
+          var value = elements[field[1]];
+          if (value) appCard.appendChild(el("p", null, field[0] + ": " + (Array.isArray(value) ? value.join(", ") : value)));
+        });
+      } else if (control.mode !== "rejected") {
+        appCard.appendChild(el("div", "msg-title", "Action: " + (binding.actionKind || app.actionKind || "unavailable")));
+        var diffText = app.diff || app.patch || (typeof app.summary === "string" ? app.summary : (app.plan ? JSON.stringify(app.plan, null, 2) : ""));
+        if (diffText) renderDiffBox(appCard, diffText);
+      }
+      var inspection = app.inspection;
+      var inspectable = inspection && inspection.presentationDigest === presentation.presentationDigest && Array.isArray(inspection.pages) &&
+        inspection.pages.length > 0 && inspection.pages.length === (presentation.page && presentation.page.pageCount) &&
+        inspection.pages.every(function (page) { return typeof page === "string"; });
+      if (inspectable) {
+        var details = el("details");
+        details.appendChild(el("summary", null, "Inspect exact action"));
+        if (presentation.presentationDigest) makeDigestRow(details, presentation.presentationDigest);
+        details.appendChild(el("pre", "codebox", inspection.pages.join("")));
+        appCard.appendChild(details);
+      } else if (presentation.presentationDigest) {
+        makeDigestRow(appCard, presentation.presentationDigest);
+      }
       var row = el("div", "top-actions");
       row.style.marginTop = "10px";
-      if (app.status === "approved") {
+      if (control.mode === "rejected") {
+        var feedback = el("textarea", "field-input");
+        feedback.placeholder = "Optional instructions for revising this task";
+        feedback.setAttribute("aria-label", "Revision instructions");
+        appCard.appendChild(feedback);
+        ["resume", "revise"].forEach(function (kind) {
+          var directionBtn = el("button", "btn", kind === "resume" ? "Resume task" : "Revise task");
+          directionBtn.type = "button";
+          directionBtn.addEventListener("click", function () {
+            resumeAndContinue(run, undefined, kind, feedback.value.trim()).catch(function (err) {
+              state.error = formatFriendlyError(err);
+              renderAll();
+            });
+          });
+          row.appendChild(directionBtn);
+        });
+      } else if (binding.status === "approved" || app.status === "approved" || control.mode === "runnable") {
         var contBtn = el("button", "btn primary", "Resume & Continue");
         contBtn.type = "button";
         contBtn.addEventListener("click", function () {
           resumeAndContinue(run, undefined, "resume").catch(function (err) {
-            state.error = err.message;
+            state.error = formatFriendlyError(err);
             renderAll();
           });
         });
@@ -107,9 +192,11 @@ export const WORKSPACE_UI_VIEW_SCRIPT = String.raw`
       } else {
         var yesBtn = el("button", "btn primary", "Approve Action");
         yesBtn.type = "button";
+        yesBtn.disabled = !inspectable || !presentation.presentationDigest || !(presentation.requestVersion || app.presentationVersion || app.version);
         yesBtn.addEventListener("click", function () { submitDecision(run, "approved"); });
         var noBtn = el("button", "btn danger", "Reject");
         noBtn.type = "button";
+        noBtn.disabled = yesBtn.disabled;
         noBtn.addEventListener("click", function () { submitDecision(run, "rejected"); });
         row.appendChild(yesBtn);
         row.appendChild(noBtn);
@@ -126,11 +213,21 @@ export const WORKSPACE_UI_VIEW_SCRIPT = String.raw`
       var inp = el("input", "field-input");
       inp.placeholder = "Type your answer...";
       inp.style.marginTop = "8px";
-      var sendBtn = el("button", "btn primary sm", "Submit Answer");
+      var sendBtn = el("button", "btn primary sm", state.answerSubmitting ? "Submitting..." : "Submit Answer");
       sendBtn.type = "button";
+      sendBtn.disabled = Boolean(state.answerSubmitting);
       sendBtn.style.marginTop = "8px";
-      sendBtn.addEventListener("click", function () {
-        if (inp.value.trim()) submitAnswer(run, inp.value.trim());
+      function sendClarification() {
+        var val = inp.value.trim();
+        if (!val || state.answerSubmitting) return;
+        submitAnswer(run, val);
+      }
+      sendBtn.addEventListener("click", sendClarification);
+      inp.addEventListener("keydown", function (e) {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          sendClarification();
+        }
       });
       qCard.appendChild(inp);
       qCard.appendChild(sendBtn);
@@ -140,7 +237,7 @@ export const WORKSPACE_UI_VIEW_SCRIPT = String.raw`
     if (run.workflowReport) {
       var repCard = el("div", "msg");
       var repHead = el("div", "msg-head");
-      repHead.appendChild(el("span", null, "Final Report"));
+      repHead.appendChild(el("span", null, "Final Evaluation Report"));
       var expRow = el("div", "top-actions");
       var mdBtn = el("button", "btn sm", "Export .md");
       mdBtn.type = "button";
@@ -154,8 +251,26 @@ export const WORKSPACE_UI_VIEW_SCRIPT = String.raw`
       expRow.appendChild(jsonBtn);
       repHead.appendChild(expRow);
       repCard.appendChild(repHead);
-      repCard.appendChild(el("div", "msg-title", "Outcome: " + (run.workflowReport.outcome || run.status)));
-      repCard.appendChild(el("pre", "codebox", JSON.stringify(run.workflowReport, null, 2)));
+
+      var rpt = run.workflowReport;
+      var outcome = rpt.outcome || run.status || "unknown";
+      var rptHeadTitle = el("div", "top-actions");
+      rptHeadTitle.appendChild(el("span", "msg-title", "Outcome"));
+      rptHeadTitle.appendChild(el("span", "pill " + (outcome === "completed" || outcome === "passed" ? "ok" : "warn"), String(outcome)));
+      repCard.appendChild(rptHeadTitle);
+
+      var rGrid = el("div", "kv-grid");
+      rGrid.appendChild(kvItem("Model", String(run.model || state.modelName || "Controlled")));
+      rGrid.appendChild(kvItem("Steps", String(milestones.length)));
+      if (run.usage) {
+        rGrid.appendChild(kvItem("Tokens", String(run.usage.tokensConsumed || 0)));
+        rGrid.appendChild(kvItem("Cost", "$" + Number(run.usage.costUsd || 0).toFixed(5)));
+      }
+      repCard.appendChild(rGrid);
+      if (rpt.summary) {
+        renderRichText(repCard, String(rpt.summary));
+      }
+      renderRawJsonToggle(repCard, "Raw Evaluation Report JSON", rpt);
       feed.appendChild(repCard);
     }
   }
@@ -168,7 +283,12 @@ export const WORKSPACE_UI_VIEW_SCRIPT = String.raw`
     var btn = byId("btn-send");
     var composerEl = document.querySelector(".composer");
     if (composerEl) composerEl.classList.toggle("hidden", state.workflow === "recovery");
-    if (promptEl) promptEl.placeholder = wf.placeholder;
+    if (promptEl) {
+      promptEl.placeholder = wf.placeholder;
+      if (promptEl.value !== (state.drafts[state.workflow] || "")) {
+        promptEl.value = state.drafts[state.workflow] || "";
+      }
+    }
     if (cmdRow) cmdRow.classList.toggle("hidden", state.workflow !== "fix" || !state.bugOptionsOpen);
     var optBtn = byId("btn-bug-options");
     if (optBtn) {
@@ -189,87 +309,26 @@ export const WORKSPACE_UI_VIEW_SCRIPT = String.raw`
     }
   }
 
-  function renderRightPane() {
+  var autoCollapsedOnMobile = false;
+  var lastIsMobile = typeof window !== "undefined" ? window.innerWidth <= 960 : false;
+
+  function syncDrawerBackdrop() {
     var shell = byId("app-shell");
-    var pane = byId("right-pane");
-    var toggleBtn = byId("btn-toggle-telemetry");
-    var modal = byId("token-modal");
-    var themeModal = byId("theme-modal");
-    var showInspector = state.inspectorOpen && state.runs.length > 0;
-    if (shell) shell.classList.toggle("with-inspector", showInspector);
-    if (pane) pane.classList.toggle("hidden", !showInspector);
-    if (toggleBtn) toggleBtn.classList.toggle("hidden", state.runs.length === 0);
-    if (modal) modal.classList.toggle("hidden", !state.tokenOpen);
-    if (themeModal) themeModal.classList.toggle("hidden", !state.themeOpen);
-
-    var metricsBox = byId("tab-metrics");
-    var compareBox = byId("tab-compare");
-    var tMetrics = byId("tab-btn-metrics");
-    var tCompare = byId("tab-btn-compare");
-    if (metricsBox) metricsBox.classList.toggle("hidden", state.rightTab !== "metrics");
-    if (compareBox) compareBox.classList.toggle("hidden", state.rightTab !== "compare");
-    if (tMetrics) tMetrics.classList.toggle("primary", state.rightTab === "metrics");
-    if (tCompare) tCompare.classList.toggle("primary", state.rightTab === "compare");
-
-    var total = state.runs.length;
-    var passed = state.runs.filter(function (r) { return r.status === "completed"; }).length;
-    var blocked = state.runs.filter(function (r) {
-      return r.status === "waiting-approval" || r.status === "waiting-info" || r.status === "failed";
-    }).length;
-    var rate = total ? Math.round((passed / total) * 100) + "%" : "—";
-    var totalTokens = state.runs.reduce(function (acc, r) {
-      return acc + (r.usage && typeof r.usage.tokensConsumed === "number" ? r.usage.tokensConsumed : 0);
-    }, 0);
-    var totalCost = state.runs.reduce(function (acc, r) {
-      return acc + (r.usage && typeof r.usage.costUsd === "number" ? r.usage.costUsd : 0);
-    }, 0);
-
-    var mTotal = byId("m-runs");
-    var mModel = byId("m-model");
-    var mTokens = byId("m-tokens");
-    var mCost = byId("m-cost");
-    var mLatency = byId("m-latency");
-    var mApprovals = byId("m-approvals");
-    var active = activeRun();
-    if (mTotal) mTotal.textContent = total + " (" + rate + ")";
-    if (mModel) mModel.textContent = (active && active.model) || state.modelName || "Controlled";
-    if (mTokens) mTokens.textContent = String(totalTokens);
-    if (mCost) mCost.textContent = "$" + totalCost.toFixed(5);
-    var durations = state.runs
-      .map(function (r) { return typeof r._latencyMs === "number" ? r._latencyMs : (r.usage && typeof r.usage.durationMs === "number" ? r.usage.durationMs : null); })
-      .filter(function (v) { return v !== null; })
-      .sort(function (a, b) { return a - b; });
-    var p95Text = "—";
-    if (durations.length) {
-      var idx = Math.min(durations.length - 1, Math.floor(durations.length * 0.95));
-      var ms = durations[idx];
-      p95Text = ms >= 1000 ? (ms / 1000).toFixed(2) + "s" : ms + "ms";
+    var backdrop = byId("drawer-backdrop");
+    var isMobile = typeof window !== "undefined" && window.innerWidth <= 960;
+    if (shell) {
+      if (isMobile && !lastIsMobile && !shell.classList.contains("sidebar-collapsed")) {
+        shell.classList.add("sidebar-collapsed");
+        autoCollapsedOnMobile = true;
+      } else if (!isMobile && autoCollapsedOnMobile) {
+        shell.classList.remove("sidebar-collapsed");
+        autoCollapsedOnMobile = false;
+      }
     }
-    if (mLatency) mLatency.textContent = p95Text;
-    if (mApprovals) mApprovals.textContent = String(blocked);
-
-    var baseSel = byId("cmp-base");
-    var candSel = byId("cmp-cand");
-    if (baseSel && candSel) {
-      var prevB = baseSel.value;
-      var prevC = candSel.value;
-      clear(baseSel);
-      clear(candSel);
-      state.runs.forEach(function (r) {
-        var id = runIdOf(r);
-        var o1 = document.createElement("option");
-        o1.value = id;
-        o1.textContent = id.slice(0, 14) + " (" + (r.status || "") + ")";
-        var o2 = o1.cloneNode(true);
-        baseSel.appendChild(o1);
-        candSel.appendChild(o2);
-      });
-      if (prevB) baseSel.value = prevB;
-      if (prevC) candSel.value = prevC;
-    }
-
-    var cmpOut = byId("cmp-out");
-    if (cmpOut) renderCompareOutput(cmpOut);
+    lastIsMobile = isMobile;
+    if (!backdrop) return;
+    var sidebarOpen = shell && !shell.classList.contains("sidebar-collapsed");
+    backdrop.classList.toggle("open", isMobile && (sidebarOpen || state.inspectorOpen));
   }
 
   function renderAll() {
@@ -280,201 +339,6 @@ export const WORKSPACE_UI_VIEW_SCRIPT = String.raw`
     renderComposer();
     renderRightPane();
   }
-
-  function bindEvents() {
-    var openTheme = byId("btn-open-theme");
-    var closeTheme = byId("btn-close-theme");
-    if (openTheme) openTheme.addEventListener("click", function () { state.themeOpen = true; renderRightPane(); });
-    if (closeTheme) closeTheme.addEventListener("click", function () { state.themeOpen = false; renderRightPane(); });
-
-    var themeBtns = document.querySelectorAll("[data-theme-btn]");
-    for (var i = 0; i < themeBtns.length; i++) {
-      themeBtns[i].addEventListener("click", function (e) {
-        applyTheme(e.currentTarget.getAttribute("data-theme-btn"));
-      });
-    }
-
-    var bgFile = byId("bg-file");
-    if (bgFile) {
-      bgFile.addEventListener("change", function (e) {
-        var file = e.target.files && e.target.files[0];
-        if (!file) return;
-        var reader = new FileReader();
-        reader.onload = function () {
-          state.bgUrl = typeof reader.result === "string" ? reader.result : "";
-          try { localStorage.setItem(BG_KEY, state.bgUrl); } catch (_) {}
-          applyWallpaper();
-        };
-        reader.readAsDataURL(file);
-      });
-    }
-    var dimRange = byId("bg-dim-range");
-    var blurRange = byId("bg-blur-range");
-    if (dimRange) {
-      dimRange.value = String(state.bgDim);
-      dimRange.addEventListener("input", function () {
-        state.bgDim = Number(dimRange.value);
-        localStorage.setItem(DIM_KEY, String(state.bgDim));
-        applyWallpaper();
-      });
-    }
-    if (blurRange) {
-      blurRange.value = String(state.bgBlur);
-      blurRange.addEventListener("input", function () {
-        state.bgBlur = Number(blurRange.value);
-        localStorage.setItem(BLUR_KEY, String(state.bgBlur));
-        applyWallpaper();
-      });
-    }
-    var clearBg = byId("btn-clear-bg");
-    if (clearBg) {
-      clearBg.addEventListener("click", function () {
-        state.bgUrl = "";
-        localStorage.removeItem(BG_KEY);
-        if (bgFile) bgFile.value = "";
-        applyWallpaper();
-      });
-    }
-
-    var wfBtns = document.querySelectorAll("[data-wf]");
-    for (var j = 0; j < wfBtns.length; j++) {
-      wfBtns[j].addEventListener("click", function (e) {
-        state.workflow = e.currentTarget.getAttribute("data-wf");
-        state.activeId = null;
-        state.previewMsg = null;
-        state.error = null;
-        if (state.workflow === "recovery") {
-          loadUc04Status();
-          return;
-        }
-        renderAll();
-      });
-    }
-
-    var newBtn = byId("btn-new-task");
-    if (newBtn) {
-      newBtn.addEventListener("click", function () {
-        state.activeId = null;
-        state.previewMsg = null;
-        state.inspectorOpen = false;
-        renderAll();
-      });
-    }
-
-    var closeTok = byId("btn-close-token");
-    if (closeTok) closeTok.addEventListener("click", function () { state.tokenOpen = false; renderRightPane(); });
-
-    var telToggle = byId("btn-toggle-telemetry");
-    if (telToggle) telToggle.addEventListener("click", function () { state.inspectorOpen = !state.inspectorOpen; renderRightPane(); });
-
-    var sendBtn = byId("btn-send");
-    var repoBtn = byId("btn-repo-picker");
-    var branchBtn = byId("btn-branch-picker");
-    var optBtn = byId("btn-bug-options");
-    var mainPrompt = byId("main-prompt");
-    var atMenu = byId("at-menu");
-    bindPromptShortcuts(mainPrompt, atMenu, sendBtn);
-    if (branchBtn) {
-      branchBtn.addEventListener("click", function () {
-        state.branchMenuOpen = !state.branchMenuOpen;
-        state.repoMenuOpen = false;
-        renderRepoPicker();
-      });
-    }
-    if (optBtn) {
-      optBtn.addEventListener("click", function () {
-        state.bugOptionsOpen = !state.bugOptionsOpen;
-        renderComposer();
-      });
-    }
-    var repoSearch = byId("repo-search");
-    var addRepoBtn = byId("btn-add-repo");
-    if (repoBtn) {
-      repoBtn.addEventListener("click", function () {
-        state.repoMenuOpen = !state.repoMenuOpen;
-        renderRepoPicker();
-        if (state.repoMenuOpen && repoSearch) repoSearch.focus();
-      });
-    }
-    if (repoSearch) {
-      repoSearch.addEventListener("input", function () {
-        state.repoSearch = repoSearch.value;
-        renderRepoPicker();
-      });
-    }
-    if (addRepoBtn) {
-      addRepoBtn.addEventListener("click", function () {
-        var repoInput = byId("bug-repo");
-        var typed = repoInput && repoInput.value.trim();
-        var next = typed || ("repo-" + (state.customRepos.length + 1));
-        if (state.customRepos.indexOf(next) === -1) state.customRepos.push(next);
-        state.selectedRepo = next;
-        state.repoMenuOpen = false;
-        renderAll();
-      });
-    }
-    if (sendBtn) {
-      sendBtn.addEventListener("click", function () {
-        var promptEl = byId("main-prompt");
-        var txt = promptEl ? promptEl.value.trim() : "";
-        if (state.workflow === "review") {
-          var rangeEl = byId("review-range");
-          runUc06Review(txt, rangeEl ? rangeEl.value : "");
-          return;
-        }
-        if (state.workflow === "recovery") return void loadUc04Status();
-        if (state.workflow === "rag") return void askCodebase(txt);
-        if (state.workflow !== "fix") {
-          state.previewMsg = {
-            head: "Workflow Preview • " + (WF_INFO[state.workflow] ? WF_INFO[state.workflow].title : state.workflow),
-            title: "Staged Prompt",
-            body: (txt || "(no input provided)") + "\n\nReady to connect to the backend handler."
-          };
-          renderFeed();
-          return;
-        }
-        if (!txt) return;
-        var cmdEl = byId("bug-cmd");
-        var repoEl = byId("bug-repo");
-        var repoVal = repoEl ? repoEl.value.trim() : "";
-        var targetRepo = state.repositoryIds.indexOf(activeRepoName()) !== -1 ? activeRepoName() : (state.repositoryIds[0] || "repo-1");
-        launchRun({
-          kind: "bug",
-          repositoryId: targetRepo,
-          checkSetId: state.checkSetIds[0] || "checks-1",
-          bugInput: {
-            title: txt.split("\n")[0].slice(0, 80),
-            summary: repoVal ? (txt + "\n\nTarget: " + repoVal) : (state.selectedRepo && state.selectedRepo !== state.repositoryIds[0] ? (txt + "\n\nTarget: " + state.selectedRepo) : txt),
-            failingCommand: (cmdEl && cmdEl.value.trim()) || "pytest"
-          }
-        }, repoVal ? (txt + " (" + repoVal + ")") : txt);
-      });
-    }
-
-    var tokInput = byId("token-input");
-    var tokBtn = byId("btn-save-token");
-    if (tokInput) tokInput.value = state.token;
-    if (tokBtn && tokInput) {
-      tokBtn.addEventListener("click", function () {
-        state.token = tokInput.value.trim();
-        sessionStorage.setItem(TOKEN_KEY, state.token);
-        state.tokenOpen = false;
-        loadCatalog();
-      });
-    }
-
-    var tMetrics = byId("tab-btn-metrics");
-    var tCompare = byId("tab-btn-compare");
-    if (tMetrics) tMetrics.addEventListener("click", function () { state.rightTab = "metrics"; renderRightPane(); });
-    if (tCompare) tCompare.addEventListener("click", function () { state.rightTab = "compare"; renderRightPane(); });
-
-    var cmpBtn = byId("btn-run-compare");
-    if (cmpBtn) cmpBtn.addEventListener("click", runCompare);
-  }
-
-  applyTheme(state.theme);
-  applyWallpaper();
-  bindEvents();
-  renderAll();
-  loadCatalog();
 `;
+
+export const WORKSPACE_UI_VIEW_SCRIPT = `${WORKSPACE_UI_FEED_SCRIPT}\n${WORKSPACE_UI_INSPECTOR_SCRIPT}\n${WORKSPACE_UI_EVENTS_SCRIPT}`;

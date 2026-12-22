@@ -17,6 +17,8 @@ import { computeContextDigest } from '../foundation/model.ts';
 import { sanitizeText } from '../foundation/telemetry.ts';
 import { currentPlanBindingDigest, samePaths, trustedExpectedContext } from './graph-validation.ts';
 import { reloadAuthoritativeState } from './graph-transitions.ts';
+import { currentCommentaryTracker, observeSpecialist } from '../runtime/repair-commentary.ts';
+import { roleForPurpose, type ProposalCommentary } from '../runtime/specialist-commentary.ts';
 
 const SUPPLIED_ANSWER_FIELD = { Investigate: 'planDetails', Patch: 'patchContent', Repair: 'repairPatch', AwaitFeedback: 'revisedPlan' } as const;
 
@@ -53,16 +55,37 @@ export function coderContextDigest(task: BugTask, state: TaskState, purpose: Cod
 
 export type CoderPurpose = 'propose-plan' | 'propose-patch' | 'propose-repair' | 'propose-replan';
 
-export type CoderGeneration = { readonly ok: true; readonly proposal: CoderProposal; readonly tool?: CoderToolResult | undefined } | { readonly ok: false; readonly reason: string };
+/** Shared only across proposals in one patch node. Never reuse a provider request. */
+export interface PatchGenerationContext {
+  readonly requests: Set<string>;
+  readonly evidence: Map<string, SourceEvidence>;
+}
+
+export type CoderGeneration =
+  | {
+      readonly ok: true;
+      readonly proposal: CoderProposal;
+      readonly tool?: CoderToolResult | undefined;
+      readonly commentary?: ProposalCommentary | undefined;
+      readonly commentaryDiscarded?: string | undefined;
+    }
+  | { readonly ok: false; readonly reason: string };
 
 /**
  * Resolve the owner admission, validate it against the current state, reserve, then dispatch.
  * Every check happens before `agent.turn`, so a refused or mismatched admission never reaches the
  * model. The reservation is the owner's; this route never fabricates a request.
  */
-export async function generate(config: UC03GraphConfig, task: BugTask, state: TaskState, purpose: CoderPurpose, evidence: readonly SourceEvidence[]): Promise<CoderGeneration> {
+export async function generate(
+  config: UC03GraphConfig,
+  task: BugTask,
+  state: TaskState,
+  purpose: CoderPurpose,
+  evidence: readonly SourceEvidence[],
+  turn?: PatchGenerationContext,
+): Promise<CoderGeneration> {
   const generationV02 = config.generationV02;
-  if (generationV02) return generateObservedPlan(config, generationV02, task, state, purpose, evidence);
+  if (generationV02) return generateObservedPlan(config, generationV02, task, state, purpose, evidence, turn);
   const trusted = trustedExpectedContext(config, task, state);
   const source = config.coderAdmission;
   if (!trusted?.statePort || !source) return { ok: false, reason: 'REAL_PROFILE_GENERATION_UNWIRED: no owner-issued coder admission for this state' };
@@ -79,10 +102,22 @@ export async function generate(config: UC03GraphConfig, task: BugTask, state: Ta
 
   const generation = config.generation;
   if (!generation) return { ok: false, reason: 'REAL_PROFILE_GENERATION_UNWIRED: generation is not configured for this route' };
-  const turn: CoderTurnResult = await generation.agent.turn(task, state, evidence, admission.request);
-  if (turn.outcome === 'proposal') return { ok: true, proposal: turn.proposal };
-  // `waiting` is a human pause, not a failure; `invalid` carries a safe code and no model text.
-  return { ok: false, reason: turn.outcome === 'waiting' ? `HUMAN_WAIT:${turn.reason}` : `REAL_PROFILE_GENERATION_INVALID: ${turn.reason}` };
+  currentCommentaryTracker()?.assign(roleForPurpose(purpose), 'assignment_start', undefined, purpose);
+  return observeSpecialist(admission.request, async () => {
+    const turn: CoderTurnResult = await generation.agent.turn(task, state, evidence, admission.request);
+    if (turn.outcome === 'proposal') {
+      currentCommentaryTracker()?.onProposal({
+        role: roleForPurpose(purpose),
+        proposalKind: turn.proposal.kind,
+        commentary: turn.commentary,
+        commentaryDiscarded: turn.commentaryDiscarded,
+        allowedEvidenceRefs: new Set([...state.evidenceRefs, ...evidence.map(item => item.path)]),
+      });
+      return { ok: true, proposal: turn.proposal };
+    }
+    // `waiting` is a human pause, not a failure; `invalid` carries a safe code and no model text.
+    return { ok: false, reason: turn.outcome === 'waiting' ? `HUMAN_WAIT:${turn.reason}` : `REAL_PROFILE_GENERATION_INVALID: ${turn.reason}` };
+  });
 }
 
 /** Each turn consumes the agent's existing finite call/time budget and a fresh owner admission. */
@@ -93,6 +128,7 @@ async function generateObservedPlan(
   initialState: TaskState,
   purpose: CoderPurpose,
   initialEvidence: readonly SourceEvidence[],
+  turn?: PatchGenerationContext,
 ): Promise<CoderGeneration> {
   const source = config.coderAdmission;
   if (!source) return { ok: false, reason: 'REAL_PROFILE_GENERATION_UNWIRED: no owner-issued coder admission for this state' };
@@ -100,8 +136,8 @@ async function generateObservedPlan(
   const selector = generation.agentFor;
   if ((fixedAgent !== undefined) === (selector !== undefined)) return { ok: false, reason: 'HOST_CODER_CONFIGURATION_INVALID: exactly one agent or run-scoped selector is required' };
   let state = initialState;
-  const evidence = new Map(initialEvidence.map(item => [item.path, item]));
-  const requests = new Set<string>();
+  const evidence = turn?.evidence ?? new Map(initialEvidence.map(item => [item.path, item]));
+  const requests = turn?.requests ?? new Set<string>();
   for (;;) {
     const observed = [...evidence.values()];
     const admission = typeof source === 'function' ? await source({ task, state, purpose, evidence: observed }) : source;
@@ -123,8 +159,23 @@ async function generateObservedPlan(
       return { ok: false, reason: 'HOST_CODER_UNAVAILABLE: selected agent is invalid' };
     }
     const beforeCalls = agent.counters.modelCalls;
-    const result = await generateV02(agent, input);
-    if (!result.ok || result.proposal.kind !== 'inspect') return result;
+    currentCommentaryTracker()?.assign(roleForPurpose(purpose), 'assignment_start', undefined, purpose);
+    const result = await observeSpecialist(admission.request, async () => {
+      const result = await generateV02(agent, input);
+      if (!result.ok) return result;
+      const refs = new Set([...state.evidenceRefs, ...observed.map(item => item.path)]);
+      if (result.tool) for (const item of toolEvidence(result.tool, state.repositoryRevisionDigest)) refs.add(item.path);
+      currentCommentaryTracker()?.onProposal({
+        role: roleForPurpose(purpose),
+        proposalKind: result.proposal.kind,
+        commentary: result.commentary,
+        commentaryDiscarded: result.commentaryDiscarded,
+        allowedEvidenceRefs: refs,
+      });
+      return result;
+    });
+    if (!result.ok) return result;
+    if (result.proposal.kind !== 'inspect') return result;
     if (!result.tool || agent.counters.modelCalls <= beforeCalls) return { ok: false, reason: 'Inspect did not produce a bounded model turn and observation' };
     for (const item of toolEvidence(result.tool, state.repositoryRevisionDigest)) evidence.set(item.path, item);
     const owner = config.trustedExpectedContext?.statePort;
@@ -200,7 +251,15 @@ function validCoderClaim(claim: ClaimReceiptV02 | undefined, admission: Provider
  */
 export async function generateV02(agent: CoderAgentV02, input: CoderTurnInputV02): Promise<CoderGeneration> {
   const turn: CoderTurnResultV02 = await agent.turn(input);
-  if (turn.outcome === 'proposal') return { ok: true, proposal: turn.proposal, tool: turn.tool };
+  if (turn.outcome === 'proposal') {
+    return {
+      ok: true,
+      proposal: turn.proposal,
+      tool: turn.tool,
+      ...(turn.commentary !== undefined ? { commentary: turn.commentary } : {}),
+      ...(turn.commentaryDiscarded !== undefined ? { commentaryDiscarded: turn.commentaryDiscarded } : {}),
+    };
+  }
   // `waiting` is a human pause, not a failure; other outcomes carry a safe code and no model text.
   return { ok: false, reason: turn.outcome === 'waiting' ? `HUMAN_WAIT:${turn.reason}` : `REAL_PROFILE_GENERATION_INVALID: ${turn.reason}` };
 }

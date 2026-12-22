@@ -16,7 +16,8 @@ import { structuredSpawn } from '../../../src/foundation/docker-spawn.ts';
 import { createControlledDockerHost, issueIsolatedDockerHost, validateWorkspaceLifecycleHostConfig, type TrustedDockerHost } from '../../../src/foundation/docker-workspace-host.ts';
 import type { DockerProfile, WorkspaceEffectScope } from '../../../src/foundation/docker-workspace-types.ts';
 import { replayDockerLifecycleTerminal } from '../../../src/foundation/docker-workspace-activity.ts';
-import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
+import { FileStateRecordStorage } from '../../../src/persistence/adapters/state-port-test-support.ts';
+import { StatePortStore } from '../../../src/persistence/adapters/state-port-test-support.ts';
 import { checksum } from '../../../src/persistence/adapters/workspace-authority-records.ts';
 import {
   beginWorkspaceOperation,
@@ -419,8 +420,8 @@ lifecycleTest('T032B launch: an inspect mismatch rejects and removes the exact c
 
 lifecycleTest('T032B launch: a failed durable ID write starts nothing and keeps the operation pending', async w => {
   await allocate(w);
-  const write = StatePortStore.prototype.writeJson;
-  StatePortStore.prototype.writeJson = async function (path, value) {
+  const write = FileStateRecordStorage.prototype.writeJson;
+  FileStateRecordStorage.prototype.writeJson = async function (path, value) {
     const containers = (value as { content?: { containers?: Record<string, { state: string; kind: string }> } }).content?.containers ?? {};
     if (Object.values(containers).some(c => c.kind === 'helper' && c.state === 'created')) throw new Error('disk lost');
     return write.call(this, path, value);
@@ -431,7 +432,7 @@ lifecycleTest('T032B launch: a failed durable ID write starts nothing and keeps 
       /WORKSPACE_EFFECT_UNRESOLVED/u,
     );
   } finally {
-    StatePortStore.prototype.writeJson = write;
+    FileStateRecordStorage.prototype.writeJson = write;
   }
   assert.equal(w.docker.calls.filter(a => a[1] === 'start').length, 0);
   assert.notEqual((await authority(w)).pending, null);
@@ -753,10 +754,10 @@ for (const unknown of [false, true]) {
 
 lifecycleTest('terminal-first-source: A commit precedes B prune and replay of pruned history writes nothing', async w => {
   await allocate(w);
-  const write = StatePortStore.prototype.writeJson;
+  const write = FileStateRecordStorage.prototype.writeJson;
   const order: string[] = [];
   let id = '';
-  StatePortStore.prototype.writeJson = async function (path, value) {
+  FileStateRecordStorage.prototype.writeJson = async function (path, value) {
     const name = basename(path);
     if (name === `workspace-operation-${id}.json`) {
       assert.ok(Object.values(journal(w).content.containers).some(c => c.kind === 'helper' && c.state === 'removed'));
@@ -775,7 +776,7 @@ lifecycleTest('terminal-first-source: A commit precedes B prune and replay of pr
       await w.lifecycle.run(op, 'helper', helper(), OPTS);
     });
   } finally {
-    StatePortStore.prototype.writeJson = write;
+    FileStateRecordStorage.prototype.writeJson = write;
   }
   assert.deepEqual(order, ['A-terminal', 'B-prune']);
   const hashes = durableHashes(w.root);
@@ -799,10 +800,10 @@ lifecycleTest('terminal-first-source: uncertain A end preserves B history and ex
     }),
     /WORKSPACE_EFFECT_UNRESOLVED/u,
   );
-  const write = StatePortStore.prototype.writeJson;
+  const write = FileStateRecordStorage.prototype.writeJson;
   let refuse = true;
   let terminals = 0;
-  StatePortStore.prototype.writeJson = async function (path, value) {
+  FileStateRecordStorage.prototype.writeJson = async function (path, value) {
     if (basename(path) === `workspace-operation-${id}.json`) {
       terminals++;
       if (refuse) throw new Error('controlled terminal write refused');
@@ -822,7 +823,7 @@ lifecycleTest('terminal-first-source: uncertain A end preserves B history and ex
     assert.equal((await authority(w)).pending, null);
     assert.equal(terminals, 2);
   } finally {
-    StatePortStore.prototype.writeJson = write;
+    FileStateRecordStorage.prototype.writeJson = write;
   }
 });
 
@@ -837,10 +838,10 @@ lifecycleTest('PR437 public failed settled start preserves failure despite wait 
 
 lifecycleTest('terminal-first-source: unknown B pruning holds new effects and fresh acknowledgement prunes only retained history', async w => {
   await allocate(w);
-  const write = StatePortStore.prototype.writeJson;
+  const write = FileStateRecordStorage.prototype.writeJson;
   let terminal = false;
   let id = '';
-  StatePortStore.prototype.writeJson = async function (path, value) {
+  FileStateRecordStorage.prototype.writeJson = async function (path, value) {
     const name = basename(path);
     if (name === `workspace-operation-${id}.json`) terminal = true;
     if (terminal && name === 'docker-lifecycle.json') throw new Error('controlled prune uncertainty');
@@ -855,7 +856,7 @@ lifecycleTest('terminal-first-source: unknown B pruning holds new effects and fr
       /controlled prune uncertainty/u,
     );
   } finally {
-    StatePortStore.prototype.writeJson = write;
+    FileStateRecordStorage.prototype.writeJson = write;
   }
   const effects = w.docker.effects();
   await assert.rejects(
@@ -883,10 +884,10 @@ lifecycleTest('terminal-first-source: original retained release survives acknowl
     }),
     /WORKSPACE_EFFECT_UNRESOLVED/u,
   );
-  const write = StatePortStore.prototype.writeJson;
+  const write = FileStateRecordStorage.prototype.writeJson;
   let terminal = false;
   let prunes = 0;
-  StatePortStore.prototype.writeJson = async function (path, value) {
+  FileStateRecordStorage.prototype.writeJson = async function (path, value) {
     await write.call(this, path, value);
     if (basename(path) === `workspace-operation-${id}.json`) terminal = true;
     if (terminal && basename(path) === 'docker-lifecycle.json' && ++prunes === 1) throw new Error('controlled lost prune reply');
@@ -903,7 +904,7 @@ lifecycleTest('terminal-first-source: original retained release survives acknowl
     assert.equal(w.docker.calls.length, calls);
     assert.equal(prunes, 1);
   } finally {
-    StatePortStore.prototype.writeJson = write;
+    FileStateRecordStorage.prototype.writeJson = write;
   }
 });
 
@@ -912,9 +913,9 @@ lifecycleTest('pending-metadata-terminal: rehashed evidence drift refuses before
   const storage = new StatePortStore(w.store, BOUND.taskId);
   const bPath = storage.statePath(BOUND.taskId, 'docker-lifecycle.json');
   const bBytes = readFileSync(bPath);
-  const write = StatePortStore.prototype.writeJson;
+  const write = FileStateRecordStorage.prototype.writeJson;
   let id = '';
-  StatePortStore.prototype.writeJson = async function (path, value) {
+  FileStateRecordStorage.prototype.writeJson = async function (path, value) {
     if (id && basename(path) === 'workspace-authority.json') throw new Error('controlled head acknowledgement lost');
     return write.call(this, path, value);
   };
@@ -926,7 +927,7 @@ lifecycleTest('pending-metadata-terminal: rehashed evidence drift refuses before
       /WORKSPACE_EFFECT_UNRESOLVED/u,
     );
   } finally {
-    StatePortStore.prototype.writeJson = write;
+    FileStateRecordStorage.prototype.writeJson = write;
   }
   const pending = await readWorkspaceAuthority(w.store, BOUND);
   assert.equal(pending.status, 'observed');

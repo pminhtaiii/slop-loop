@@ -16,8 +16,8 @@ import { computeCanonicalSha256, type RepositoryAdmissionContextV02, type SafeRe
 import { createBaselineEvidenceStore } from '../../../src/persistence/adapters/baseline-evidence-store.ts';
 import { DurableReviewEvidenceStore } from '../../../src/persistence/adapters/review-evidence-store.ts';
 import { DurableStatePortV02 } from '../../../src/persistence/adapters/state-port-v02.ts';
-import { baselineIdentityKey, baselineSafeReference, reviewSafeReference } from '../../../src/persistence/adapters/state-port-v02-evidence-revisions.ts';
-import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
+import { baselineIdentityKey, baselineSafeReference, reviewSafeReference } from '../../../src/persistence/adapters/state-port-test-support.ts';
+import { StatePortStore } from '../../../src/persistence/adapters/state-port-test-support.ts';
 import { DurableStore } from '../../../src/persistence/store.ts';
 import { MemoryStatePortV02 } from '../support/uc03/memory-state.ts';
 import {
@@ -36,6 +36,7 @@ import {
   type TestReviewObservationFixtureV02,
 } from '../support/uc03/state-fixtures.ts';
 
+import { seedStatePortV02 } from '../fixtures/state-port-v02-seed.ts';
 const REV_R0 = 'sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 const REV_R1 = 'sha256:1111111111111111111111111111111111111111111111111111111111111111';
 const REV_OTHER = 'sha256:9999999999999999999999999999999999999999999999999999999999999999';
@@ -646,16 +647,15 @@ test('R3 L47 durable: reconcileObservedOutcome uses claim.taskSnapshot.repositor
       initialControl: { controlVersion: ctx.expectedControlVersion, epoch: ctx.expectedEpoch, activeAuthorityRef: ctx.policyAuthorityRef },
       evidenceStores: { baselineBaseDir: storeDir, reviewBaseDir: storeDir },
     });
-    const stateStore = new StatePortStore(store);
     const seeded = createTestAdmissionTaskStateV02(ctx);
     await port.transition({ ...seeded, evidenceRefs: [...seeded.evidenceRefs, reviewR0Ref.reference] }, 0);
     const claim = await port.claim(ctx);
     const attempt = await port.beginAttempt(claim.claimId, createTestExecutorIdentityV02({ payloadDigest: ctx.actionDigest }));
 
     // Simulate pre-outcome task drift so recordOutcome records observed-unsettled without pruning.
-    const currentTask = await stateStore.readTask(ctx.taskId);
+    const currentTask = await port.loadTask(ctx.taskId);
     assert.ok(currentTask);
-    await stateStore.writeTask(ctx.taskId, { ...currentTask, node: 'Repair' });
+    await seedStatePortV02(store, ctx.taskId, [{ record: { kind: 'task' }, value: { ...currentTask, node: 'Repair' } }]);
 
     const outcome = createTestRepositoryOutcomeReceiptV02(claim, attempt, ctx);
     assert.deepEqual(await port.recordOutcome(outcome), { outcome: 'recorded-unsettled', receiptId: outcome.receiptId });
@@ -664,7 +664,7 @@ test('R3 L47 durable: reconcileObservedOutcome uses claim.taskSnapshot.repositor
     // Stage pre-settlement task with observed result revision (observedResultRevisionDigest), leaving claim.taskSnapshot at R0.
     const observedRev = outcome.observedResultRevisionDigest;
     assert.ok(observedRev);
-    await stateStore.writeTask(ctx.taskId, { ...currentTask, repositoryRevisionDigest: observedRev });
+    await seedStatePortV02(store, ctx.taskId, [{ record: { kind: 'task' }, value: { ...currentTask, repositoryRevisionDigest: observedRev } }]);
     const recon = createTestObservedReconciliationReceiptV02(outcome, claim, attempt, ctx, {
       expectedCurrentTaskStateVersion: currentTask.stateVersion,
       expectedCurrentControlVersion: port.readControlHead(ctx.taskId)?.controlVersion ?? 0,

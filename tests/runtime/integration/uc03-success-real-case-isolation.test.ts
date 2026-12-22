@@ -10,9 +10,9 @@ import { controlledDockerDependencies } from '../support/docker-volume-spawn.ts'
  * 4. Successive campaign invocations use distinct roots and cannot load prior campaign state.
  */
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import test from 'node:test';
 
 import { computeCanonicalSha256, computeCommandViewDigest, type BugTask, type CommandView, type TaskState } from '../../../src/contracts/foundation/uc03.ts';
@@ -23,6 +23,8 @@ import type { UC03WorkflowResult } from '../../../src/uc03/graph-types.ts';
 import { parseWorkflowFinalTree, type DerivedWorkflowFacts, type FinalTreeBinding, type TrustedFinalTreeSnapshotPort } from '../../../eval/uc03/workflow-evidence-facts.ts';
 import { createScanFixture } from '../unit/real-tier-scan-fixtures.ts';
 import { createVolumeSpawn } from '../support/docker-volume-spawn.ts';
+import { DurableStore } from '../../../src/persistence/store.ts';
+import { readStatePortSeedV02, seedStatePortV02 } from '../fixtures/state-port-v02-seed.ts';
 
 import { allowedProviderResponse } from './uc03-success-real-c10.ts';
 import type { GraderCapability } from './uc03-success-real-grader.ts';
@@ -199,10 +201,8 @@ function revisionChangingGraphDouble() {
   return async (task: BugTask, ports: { statePort: { loadTask: (id: string) => Promise<unknown> } }, _config: unknown, initial?: TaskState) => {
     const loaded = (initial ?? (await ports.statePort.loadTask(task.taskId))) as TaskState;
     if (initial !== undefined) {
-      const store = (ports.statePort as unknown as { store?: { getClaimPath?: (taskId: string, claimId: string) => string } }).store;
-      if (store?.getClaimPath) {
-        const claimFile = store.getClaimPath(task.taskId, 'claim-cmd-c01');
-        mkdirSync(dirname(claimFile), { recursive: true });
+      const store = (ports.statePort as unknown as { readonly store?: DurableStore }).store;
+      if (store) {
         const commandView: CommandView = {
           viewId: 'view-c01-1',
           viewDigest: `sha256:${'c'.repeat(64)}`,
@@ -215,19 +215,7 @@ function revisionChangingGraphDouble() {
           mountedReadOnly: true,
         };
         const viewDigest = computeCommandViewDigest(commandView);
-        writeFileSync(
-          claimFile,
-          JSON.stringify({
-            status: 'settled',
-            context: { subjectKind: 'repository-action', commandView: { ...commandView, viewDigest }, action: { actionId: 'action-cmd-c01' } },
-            receipt: { claimId: 'claim-cmd-c01' },
-          }),
-          'utf8',
-        );
-
         // Persist C01's revised task state into the durable store
-        const taskFile = join(dirname(claimFile), 'v02', 'task.json');
-        mkdirSync(dirname(taskFile), { recursive: true });
         const revisedState = {
           ...loaded,
           node: 'Deliver',
@@ -235,7 +223,17 @@ function revisionChangingGraphDouble() {
           repositoryRevisionDigest: FINAL_REVISION,
           stateVersion: loaded.stateVersion + 1,
         } as unknown as TaskState;
-        writeFileSync(taskFile, JSON.stringify(revisedState, null, 2), 'utf8');
+        await seedStatePortV02(store, task.taskId, [
+          {
+            record: { kind: 'claim', id: 'claim-cmd-c01' },
+            value: {
+              status: 'settled',
+              context: { subjectKind: 'repository-action', commandView: { ...commandView, viewDigest }, action: { actionId: 'action-cmd-c01' } },
+              receipt: { claimId: 'claim-cmd-c01' },
+            },
+          },
+          { record: { kind: 'task' }, value: revisedState },
+        ]);
       }
       const state = { ...loaded, node: 'Deliver', outcome: 'COMPLETED', repositoryRevisionDigest: FINAL_REVISION } as unknown as TaskState;
       return { outcome: 'COMPLETED', state, finalReport, reasons: [], milestones: [], executionEvidence: { finalState: state } } as unknown as UC03WorkflowResult;
@@ -284,9 +282,8 @@ test('case state isolation: C10 succeeds after completed revision-changing C01 a
   assert.ok(existsSync(c10StateDir), 'C10 state directory must exist under campaign/case root');
 
   // Verify C01 prior state remains intact with FINAL_REVISION under its own root
-  const c01TaskFile = join(c01StateDir, 'store', 'claims', 'task-isolation-001', 'v02', 'task.json');
-  assert.ok(existsSync(c01TaskFile), 'C01 task file must exist in C01 state root');
-  const c01Persisted = JSON.parse(readFileSync(c01TaskFile, 'utf8')) as TaskState;
+  const c01Persisted = await readStatePortSeedV02<TaskState>(new DurableStore(join(c01StateDir, 'store')), 'task-isolation-001', { kind: 'task' });
+  assert.ok(c01Persisted, 'C01 task file must exist in C01 state root');
   assert.equal(c01Persisted.repositoryRevisionDigest, FINAL_REVISION, 'C01 state must retain FINAL_REVISION');
   assert.equal(c01Persisted.outcome, 'COMPLETED');
 

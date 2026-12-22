@@ -1,5 +1,7 @@
 /** Deliver and Incomplete terminal nodes; route assembly lives in graph.ts. */
+import { failureSummary } from './graph-diagnostics.ts';
 import { addMilestone, trustedExpectedContext, trustedOwnerStateMatches, validDiffInfo } from './graph-validation.ts';
+import { traceAgentCall } from '../runtime/langsmith-tracing.ts';
 import { buildFinalReport } from './report.ts';
 import { evaluateDeterministicCompletion } from './verification.ts';
 import { incompleteDelivery, loadCompletionPredicateInput, reportForPredicate } from './graph-completion.ts';
@@ -22,7 +24,8 @@ export function createDeliverNode(ports: UC03GraphPorts, config?: UC03GraphConfi
     if (!trusted || !(await trustedOwnerStateMatches(trusted, current.state))) {
       return incompleteDelivery(state, ['Deliver cannot verify the same authoritative task state across route and host ports']);
     }
-    const diffInfo = await ports.repositoryPort.inspectDiff(state.task.initialRevisionDigest);
+    const { initialRevisionDigest } = state.task;
+    const diffInfo = await traceAgentCall('inspect-diff', () => ports.repositoryPort.inspectDiff(initialRevisionDigest));
     if (!validDiffInfo(diffInfo)) return incompleteDelivery(state, ['Current repository diff response is invalid']);
     const completionInput = await loadCompletionPredicateInput({
       task: state.task,
@@ -111,7 +114,15 @@ export function createIncompleteNode(_ports: UC03GraphPorts, config?: UC03GraphC
       failureReasons: state.reasons ?? [],
       milestones: state.milestones,
     });
-    const milestones = addMilestone(state.milestones ?? [], state.state.taskId, state.state.runId, 'Incomplete', 'task_failed', 'Task terminated without verified completion', 'failure');
+    const milestones = addMilestone(
+      state.milestones ?? [],
+      state.state.taskId,
+      state.state.runId,
+      'Incomplete',
+      'task_failed',
+      failureSummary(state.state.node, report.failureReasons ?? []),
+      'failure',
+    );
     return { state: state.state, finalReport: report, terminalOutcome: report.outcome, reasons: report.failureReasons, milestones };
   };
 }

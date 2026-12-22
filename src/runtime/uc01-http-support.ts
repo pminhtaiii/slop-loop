@@ -5,7 +5,7 @@ import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { isCanonicalRelativePath, isProtectedPath } from '../contracts/foundation/uc03.ts';
 import { isProtectedPathRef } from '../foundation/telemetry.ts';
 import { sha256Text, type Catalog, type Limits } from '../uc01/contracts.ts';
-import type { Pricing } from '../uc01/production-profile.ts';
+import { priceUsage, type Pricing } from '../uc01/production-profile.ts';
 export {
   acceptAssessedOutcome,
   buildPriorAnswerEvidence,
@@ -20,19 +20,19 @@ export {
 } from './uc01-http-store.ts';
 
 export const DEFAULT_UC01_LIMITS: Limits = Object.freeze({
-  modelCalls: 4,
-  toolCalls: 6,
-  evidenceItems: 16,
-  searchResults: 8,
+  modelCalls: 96,
+  toolCalls: 96,
+  evidenceItems: 128,
+  searchResults: 16,
   questions: 4,
-  inputTokens: 4096,
-  outputTokens: 2048,
-  totalTokens: 6144,
-  costUnits: 100000,
-  inputBytes: 32768,
-  outputBytes: 32768,
-  wallTimeMs: 30000,
-  perCallTimeoutMs: 15000,
+  inputTokens: 320000,
+  outputTokens: 64000,
+  totalTokens: 384000,
+  costUnits: 4576, // 4480 at full usage plus at most one rounding unit per call.
+  inputBytes: 8388608,
+  outputBytes: 2097152,
+  wallTimeMs: 1500000,
+  perCallTimeoutMs: 120000,
 });
 
 export const DEFAULT_UC01_PRICING: Pricing = Object.freeze({
@@ -41,6 +41,17 @@ export const DEFAULT_UC01_PRICING: Pricing = Object.freeze({
   outputRate: 2,
   denominator: 100,
 });
+
+function productionCeiling() {
+  // Reconcile each reservation before the next call. The task limits still apply.
+  const input = 65536;
+  const output = 8192;
+  const costUnits = priceUsage(DEFAULT_UC01_PRICING, input, output);
+  if (costUnits === undefined) throw new Error('Invalid UC-01 pricing');
+  return Object.freeze({ inputTokens: input, outputTokens: output, totalTokens: input + output, costUnits, pricingId: DEFAULT_UC01_PRICING.pricingId });
+}
+
+export const DEFAULT_UC01_CEILING = productionCeiling();
 
 export const DEFAULT_UC01_CATALOG: Catalog = Object.freeze({
   id: 'uc01-default-catalog',
@@ -66,12 +77,12 @@ export const DEFAULT_UC01_CATALOG: Catalog = Object.freeze({
   ]),
 });
 
-const MAX_SNAPSHOT_FILES = 2000;
-const MAX_SNAPSHOT_DIRS = 500;
-const MAX_SNAPSHOT_ENTRIES = 10_000;
+const MAX_SNAPSHOT_FILES = 8000;
+const MAX_SNAPSHOT_DIRS = 2000;
+const MAX_SNAPSHOT_ENTRIES = 25_000;
 const MAX_SNAPSHOT_FILE_BYTES = 256 * 1024;
 const MAX_SNAPSHOT_HASH_BYTES = 16 * 1024 * 1024;
-const MAX_SNAPSHOT_TOTAL_BYTES = 32 * 1024 * 1024;
+const MAX_SNAPSHOT_TOTAL_BYTES = 96 * 1024 * 1024;
 
 export class SnapshotLimitError extends Error {
   constructor(message: string) {
@@ -117,7 +128,7 @@ function isDriftErrno(err: unknown): boolean {
   return code === 'ENOENT' || code === 'ENOTDIR';
 }
 
-async function resolveCanonicalPath(targetPath: string): Promise<string> {
+export async function resolveCanonicalPath(targetPath: string): Promise<string> {
   let current = resolve(targetPath);
   const tail: string[] = [];
   while (!existsSync(current)) {
@@ -139,11 +150,16 @@ interface BoundedDirEntry {
   isSymbolicLink(): boolean;
 }
 
+// Generated state is outside the source manifest and cannot be admitted by read/search.
+function excludedEntry(atRoot: boolean, name: string): boolean {
+  return ['.venv', '__pycache__', '.git', 'node_modules', '.slop-loop'].includes(name) || (atRoot && ['.agent-work', '.pytest_cache', '.scratch', 'dist', 'coverage'].includes(name));
+}
+
 function eligibleEntryNames(root: string, dir: string, entries: readonly BoundedDirEntry[], excludedRealDir?: string): string[] {
   const names: string[] = [];
   for (const entry of entries) {
     if (entry.isSymbolicLink()) continue;
-    if (entry.name === '.git' || entry.name === 'node_modules' || entry.name === '.slop-loop') continue;
+    if (excludedEntry(dir === root, entry.name)) continue;
     const full = join(dir, entry.name);
     if (excludedRealDir && (full === excludedRealDir || full.startsWith(excludedRealDir + sep))) continue;
     const rel = relative(root, full).split(sep).join('/');
@@ -246,7 +262,7 @@ async function collectContentDigests(
       state.hasOmittedFiles = true;
       continue;
     }
-    if (entry.name === '.git' || entry.name === 'node_modules' || entry.name === '.slop-loop') continue;
+    if (excludedEntry(dir === root, entry.name)) continue;
     const full = join(dir, entry.name);
     if (excludedRealDir && (full === excludedRealDir || full.startsWith(excludedRealDir + sep))) continue;
     const rel = relative(root, full).split(sep).join('/');

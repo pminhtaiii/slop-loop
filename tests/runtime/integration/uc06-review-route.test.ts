@@ -595,3 +595,19 @@ for (const refusal of ['denied', 'conflict', 'uncertain'] as const) {
     assert.deepEqual(await fixture.owner.loadTask(fixture.task.taskId), retained.state);
   });
 }
+
+test('Verify-failed Repair before first Review never authorizes second dispatch after pre-persist loss', async () => {
+  const { isUnspentReviewRound } = await import('../../../src/uc03/graph-types-v02.ts');
+  const fixture = await completingFixture();
+  const base = await fixture.owner.loadTask(fixture.task.taskId);
+  assert.ok(base);
+  const repairAfterVerifyFail: TaskState = {
+    ...base,
+    node: 'Review',
+    evidenceRefs: (base.evidenceRefs ?? []).filter(ref => !ref.startsWith('review-')),
+    latestReviewRef: undefined,
+    reviewRefs: [],
+    budgetLedgers: base.budgetLedgers?.map(row => (row.kind === 'iteration' ? { ...row, consumed: 1, reservations: [] } : row.kind === 'repair' ? { ...row, consumed: 2, reservations: [] } : row)),
+  };
+  assert.equal(isUnspentReviewRound(repairAfterVerifyFail), false);
+});

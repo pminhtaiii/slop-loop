@@ -31,6 +31,24 @@ const limits = {
 const repositoryLimits = { maxFileBytes: 20000, maxSpanBytes: 4096, maxSpanLines: 60, maxPageEntries: 100, maxSearchHits: 20, maxQueryBytes: 1000, maxPathBytes: 500 };
 const control = () => ({ signal: new AbortController().signal, deadlineEpochMs: Date.now() + 10000 });
 
+test('contextual semantic discovery validates text before any reservation or downstream work', async () => {
+  for (const contextual of ['', '\u0000', '\ud800', 'é'.repeat(32_769)]) {
+    const f = fixture();
+    const retrieval = createQuestionRetrieval(f.options);
+    const before = f.options.budget.snapshot();
+    const result = await retrieval.rank(
+      { schemaVersion: 'question-retrieval/1', identity: f.identity, generationId: 'generation', queryText: 'describe behavior', limits },
+      control(),
+      'bounded-prefix',
+      contextual,
+    );
+    assert.equal(result.status, 'invalid');
+    assert.deepEqual(f.counts(), { reads: 0, scans: 0, embeds: 0 });
+    assert.deepEqual(f.options.budget.snapshot(), before);
+    retrieval.close();
+  }
+});
+
 test('embedding dimension cap is enforced during configuration before downstream effects', () => {
   const f = fixture();
   let embeddingCalls = 0;

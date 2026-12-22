@@ -11,7 +11,7 @@ export interface QuestionProductProfile {
 export const QUESTION_PRODUCT_CONFIG_VERSION = 'question-product-config/1';
 export const QUESTION_DEFAULT_PROFILE_ID = 'large';
 
-function productProfile(limits: readonly [number, number, number, number, number, number, number, number]): QuestionBudgetProfileV1 {
+function productProfile(limits: readonly [number, number, number, number, number, number, number, number], maxIndexDeadlineMs = 120000): QuestionBudgetProfileV1 {
   const [maxToolCalls, maxModelCalls, maxScannedFiles, maxScannedBytes, maxReturnedBytes, maxBillableTokensTask, maxCostMicrosTask, maxElapsedMsTask] = limits;
   return Object.freeze({
     schemaVersion: 'question-budget/1',
@@ -42,7 +42,7 @@ function productProfile(limits: readonly [number, number, number, number, number
       maxSqliteCacheBytes: 33554432,
       maxWorkerMemoryBytes: 1073741824,
       maxExactScanVectors: 20000,
-      maxIndexDeadlineMs: 120000,
+      maxIndexDeadlineMs,
       maxRetrievalDeadlineMs: 10000,
     }),
   });
@@ -51,7 +51,7 @@ function productProfile(limits: readonly [number, number, number, number, number
 export const QUESTION_PRODUCT_PROFILES: Readonly<Record<string, QuestionBudgetProfileV1>> = Object.freeze({
   small: productProfile([12, 16, 100, 2097152, 32768, 32000, 100000, 30000]),
   medium: productProfile([36, 48, 500, 16777216, 98304, 128000, 500000, 120000]),
-  large: productProfile([72, 96, 2000, 67108864, 262144, 384000, 1500000, 300000]),
+  large: productProfile([72, 96, 2000, 67108864, 262144, 384000, 1500000, 1500000], 1200000),
 });
 
 /** Selects a complete host profile only at new-task admission; callers pin the returned digest for continuation. */

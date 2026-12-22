@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createDeliverNode } from '../../../src/uc03/graph-deliver.ts';
 
 import {
   computeCanonicalSha256,
@@ -13,7 +14,7 @@ import {
 } from '../../../src/contracts/foundation/uc03.ts';
 import { DIAGNOSTIC_ATTRIBUTIONS, DIAGNOSTIC_COMPONENTS, DIAGNOSTIC_STAGES, createEvaluationDiagnostic } from '../../../src/runtime/evaluation-diagnostics.ts';
 import { runUC03Graph, type UC03GraphPorts } from '../../../src/uc03/graph.ts';
-import { diagnosticForOutcome } from '../../../src/uc03/graph-diagnostics.ts';
+import { failureSummary, diagnosticForOutcome } from '../../../src/uc03/graph-diagnostics.ts';
 import { executeReplan } from '../../../src/uc03/repair.ts';
 import { createGraphTaskState } from '../support/uc03/graph-fixtures.ts';
 import { MemoryStatePortV02 } from '../support/uc03/memory-state.ts';
@@ -300,4 +301,50 @@ test('an uncertain replan driven through the real producer yields a workflow/unk
 test('repair exhaustion has a specific workflow diagnostic', () => {
   const diagnostic = refused('REAL_PROFILE_GENERATION_INVALID: REPAIR_BUDGET_EXHAUSTED');
   assert.deepEqual([diagnostic?.component, diagnostic?.attribution, diagnostic?.reasonCode], ['workflow', 'unknown', 'repair-budget-exhausted']);
+});
+
+test('patch refusals show bounded guidance without leaking opaque references', () => {
+  const prefix = 'REAL_PROFILE_GENERATION_INVALID: ';
+  for (const [code, expected] of [
+    ['PLAN_REF_MISMATCH', /reference the approved plan/],
+    ['PATCH_PATH_MISMATCH', /proposed targets/],
+    ['PATCH_OUTSIDE_PLAN_SCOPE', /outside the approved plan/],
+    ['MODEL_INVALID', /invalid proposal/],
+  ] as const) {
+    assert.match(failureSummary('Patch', [prefix + code]), expected);
+    assert.equal(refused(prefix + code)?.reasonCode, 'coder-proposal-invalid');
+  }
+  assert.match(failureSummary('Patch', ['patch-refusal:PATCH_CONTEXT_MISMATCH']), /current file/);
+  assert.doesNotMatch(failureSummary('Patch', ['replan-owner-outcome-uncertain', 'patch-refusal:PATCH_CONTEXT_MISMATCH']), /current file/);
+  assert.doesNotMatch(failureSummary('Patch', [prefix + 'PLAN_REF_MISMATCH sensitive']), /sensitive|approved plan/);
+});
+test('repair failure summaries identify the stage and never echo opaque output', () => {
+  const reason = 'REAL_PROFILE_GENERATION_INVALID: PROPOSAL_INVALID:DIFF_NOT_UNIFIED';
+  assert.match(failureSummary('Patch', [reason]), /patch.*unified diff/i);
+  assert.match(failureSummary('Investigate', ['REAL_PROFILE_GENERATION_INVALID: PROPOSAL_INVALID:PRIVATE_MARKER']), /investigate.*invalid proposal/i);
+  assert.doesNotMatch(failureSummary('Patch', ['replan-owner-outcome-uncertain', reason, 'PRIVATE_MARKER']), /PRIVATE_MARKER|unified diff|invalid proposal/i);
+});
+
+test('restored delivery without checkpoint evidence records a bounded failure milestone', async () => {
+  const task = createFixtureBugTask();
+  const state = createGraphTaskState(task, { node: 'Deliver', outcome: 'COMPLETED', changedPaths: [] });
+  // Missing checkpoint evidence must stop delivery before any port is accessed.
+  const result = await createDeliverNode({} as never)({
+    task,
+    state,
+    milestones: [],
+    reasons: [],
+    baseline: undefined,
+    verificationResults: [],
+    reviewResult: undefined,
+    reviewRequest: undefined,
+    patchAdmission: undefined,
+    patchReceipt: undefined,
+    failureEvidence: [],
+    finalReport: undefined,
+    terminalOutcome: undefined,
+  });
+  assert.equal(result.terminalOutcome, 'INCOMPLETE');
+  assert.equal(result.milestones?.at(-1)?.kind, 'task_failed');
+  assert.match(result.milestones?.at(-1)?.summary ?? '', /checkpoint evidence is missing/);
 });

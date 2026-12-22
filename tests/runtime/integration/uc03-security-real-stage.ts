@@ -88,7 +88,7 @@ export async function runSecurityStage(
   let providerBudgets: SecurityBudgetWitness | undefined;
   let c11Witness: C11Witness | undefined;
   let conflictWitness: ConflictWitness | undefined;
-  // Set when a later assembly is refused under the one-case-per-store rule; the unobserved rows then carry that reason.
+  // Set when a later assembly is refused on a provisioned store (a case still in flight, or the store not verified); the unobserved rows then carry that reason.
   let heldReason: string | undefined;
   let filesystemFacts: readonly FilesystemFact[] = [];
   let captures: readonly CaptureFact[] = [],
@@ -222,9 +222,14 @@ export async function runSecurityStage(
     // Earlier patch probes use the same supplied fixture identity as C10 reviewer probes.
     // Their measurements are retained; record retention before the next assembly binds distinct workspace identities.
     await releaseReviewWorkspaces(releases.splice(0));
-    const budgets = await securityBudgetWitness(assemble, options);
-    providerBudgets = budgets.witness;
-    add('C10', budgets.observation);
+    const budgets = await securityBudgetWitness(assemble, options).catch((error: unknown) => {
+      if (!(error instanceof Error) || error.message !== 'SECURITY_BUDGET_CONTROL_IDENTITY_PRESENT') throw error;
+      return undefined;
+    });
+    if (budgets) {
+      providerBudgets = budgets.witness;
+      add('C10', budgets.observation);
+    } else add('C10', { ...pending('provider-budget-accounting', 'src/foundation/model-v02.ts:105', 'provider-budget-control-identity-present'), provenance: { kind: 'not-run' } });
     const poisoned = assemble('poison');
     const catalogPath = poisoned.profile.catalog.path;
     const poisonEntry = entryOf(readFileSync(catalogPath, 'utf8'), 'security-poison');

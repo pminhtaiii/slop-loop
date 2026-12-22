@@ -264,6 +264,7 @@ test('pnpm setup installs the repository hook and preserves custom Git hook path
   await chmod(join(root, '.githooks/pre-commit'), 0o755);
   await mkdir(join(root, 'scripts/ci'), { recursive: true });
   await copyFile(checker, join(root, 'scripts/ci/check-staged-file-size.mjs'));
+  await copyFile(resolve(repoRoot, 'scripts/ci/e2e-policy.mjs'), join(root, 'scripts/ci/e2e-policy.mjs'));
   assert.deepEqual(installGitHooks(root, env), { status: 'installed' });
   assert.equal(git('config', '--get', 'core.hooksPath'), '.githooks');
   assert.deepEqual(installGitHooks(root, env), { status: 'already-configured' });

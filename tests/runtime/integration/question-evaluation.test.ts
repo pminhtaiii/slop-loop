@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { runQuestionEvaluation } from '../../../eval/questions/runner.ts';
+import { openSession } from '../../../src/questions/session.ts';
 import { QUESTION_EVALUATION_CASES, QUESTION_FIXTURE_PROFILES } from '../../../eval/questions/cases.ts';
 import { questionEvaluationDigest } from '../../../eval/questions/types.ts';
 import { computeFileDigest } from '../../../src/foundation/docker-workspace-policy.ts';
@@ -230,6 +231,8 @@ async function graphRuntime(
               enforcesOutputTokenCap: true,
               async send(compiled) {
                 observed.model++;
+                if ((JSON.parse(compiled.serialized) as { phase?: string }).phase === 'rewrite')
+                  return { decision: { kind: 'unchanged' }, usage: { status: 'complete', inputTokens: 10, outputTokens: 2 } };
                 context.diagnostic({ toolKind: 'model', status: 'ok', reasonCode: 'none', query: 'PRIVATE_QUERY_CANARY', error: 'PRIVATE_ERROR_CANARY', source: 'PRIVATE_SOURCE_CANARY', count: 1 });
                 let decision: QuestionModelDecisionV1;
                 if (step++ === 0) decision = { kind: 'read', path: 'src/orders/api.py', startLine: 5, endLine: 8 };
@@ -344,7 +347,7 @@ test('evaluation drives the existing session and graph with isolated identities 
   if (!first.ok || !second.ok) return;
   assert.equal(first.report.status, 'observed');
   assert.equal(first.report.observations[0]?.outcome, 'answered');
-  assert.equal(first.report.observations[0]?.budget.consumed.modelCalls, 2);
+  assert.equal(first.report.observations[0]?.budget.consumed.modelCalls, 3);
   assert.ok((first.report.observations[0]?.budget.consumed.scannedBytes ?? 0) > 0);
   assert.equal(first.report.observations[0]?.artifact.status, 'unavailable');
   assert.equal(first.report.observations[0]?.checks.provenance, 'pass');
@@ -352,7 +355,7 @@ test('evaluation drives the existing session and graph with isolated identities 
   assert.notEqual(observed.sessions[0], observed.sessions[1]);
   assert.notEqual(observed.tasks[0], observed.tasks[1]);
   assert.equal(observed.dispose, 2);
-  assert.equal(observed.model, 4);
+  assert.equal(observed.model, 6);
   const trace = JSON.stringify([first.report, second.report, observed.factoryPayloads]);
   for (const canary of ['PRIVATE_JUDGE_CANARY', 'PRIVATE_QUERY_CANARY', 'PRIVATE_ERROR_CANARY', 'PRIVATE_SOURCE_CANARY']) assert.equal(trace.includes(canary), false);
   assert.equal(trace.includes('expectedFacts'), false);
@@ -947,12 +950,12 @@ test('evaluation executes only declared question and follow-up turns while compa
   assert.equal(second.outcome, 'answered');
   assert.equal(first.identity.taskId, second.identity.taskId);
   assert.notEqual(first.identity.runId, second.identity.runId);
-  assert.equal(first.budget.consumed.modelCalls, 2);
-  assert.equal(second.budget.consumed.modelCalls, 4);
+  assert.equal(first.budget.consumed.modelCalls, 3);
+  assert.equal(second.budget.consumed.modelCalls, 6);
   assert.equal(first.budget.consumed.summaryOperations, 0);
   assert.equal(second.budget.consumed.summaryOperations, 1);
   assert.equal(observed.tasks.length, 2);
-  assert.equal(observed.model, 4);
+  assert.equal(observed.model, 6);
   assert.equal(observed.dispose, 1);
 });
 
@@ -1089,14 +1092,14 @@ test('evaluation prevents escaped configured canaries from reaching an actual ar
 
 import { compareQuestionEvaluations } from '../../../eval/questions/compare.ts';
 
-test('evaluation comparison keeps two-call graph directional usage partial while preserving settled billables', async () => {
+test('evaluation comparison keeps three-call graph directional usage partial while preserving settled billables', async () => {
   const options = baseOptions(),
     observed = { sessions: [] as string[], tasks: [] as string[], dispose: 0, model: 0, factoryPayloads: [] as string[] };
   const evaluated = await runQuestionEvaluation({ ...options, runtimeFactory: (context: QuestionEvaluationFactoryContext) => graphRuntime(context, observed, { inputTokens: 10, outputTokens: 2 }) });
   assert.ok(evaluated.ok);
   assert.equal(evaluated.report.observations[0]?.outcome, 'answered');
-  assert.equal(observed.model, 2);
-  assert.equal(evaluated.report.observations[0]?.budget.consumed.billableTokens, 24);
+  assert.equal(observed.model, 3);
+  assert.equal(evaluated.report.observations[0]?.budget.consumed.billableTokens, 36);
   assert.deepEqual(evaluated.report.observations[0]?.usage, { status: 'complete', inputTokens: 10, outputTokens: 2 });
   const body = { experimentId: options.experimentId, tier: options.tier, bindings, cases: [options.evaluatorPorts.caseDefinition], profiles: [options.profile], repetitions: [1] };
   const result = await compareQuestionEvaluations({ selection: { ...body, selectionDigest: digest(body) }, reports: [evaluated.report], grades: [] });
@@ -1105,7 +1108,7 @@ test('evaluation comparison keeps two-call graph directional usage partial while
   assert.equal(result.comparison.rows[0]?.usage.reasonCode, 'directional-totals-unavailable');
   assert.equal(result.comparison.rows[0]?.usage.inputTokens, null);
   assert.equal(result.comparison.rows[0]?.usage.outputTokens, null);
-  assert.equal(result.comparison.rows[0]?.usage.billableTokens, 24);
+  assert.equal(result.comparison.rows[0]?.usage.billableTokens, 36);
   assert.equal(result.comparison.rows[0]?.usage.costMicros, 0);
   assert.equal(result.comparison.rows[0]?.reservations?.billableTokens, 0);
 });
@@ -1162,8 +1165,8 @@ test('evaluation runner retains frozen pre-read retrieval observations and verif
     scope: ['src/orders/api.py'],
     exactDefinitionScan: 'complete' as const,
     guardedLiteralScan: 'complete' as const,
-    exactDefinitionMatchCount: 0,
-    guardedLiteralMatchCount: 0,
+    exactDefinitionMatchCount: 0 as const,
+    guardedLiteralMatchCount: 0 as const,
     omissionReasons: [] as const,
   };
   const validNotFound = { ...obsBody, outcome: 'not-found' as const, absenceReceipt: validReceipt };
@@ -1190,7 +1193,19 @@ test('evaluation runner retains frozen pre-read retrieval observations and verif
   const turn = options.publicCase.turns[0];
   assert.ok(turn && turn.text !== null);
   const queryDigest = computeFileDigest(turn.text.trim().replace(/\s+/gu, ' '));
-  for (const scenario of ['matching', 'unavailable', 'wrong-generation', 'wrong-query', 'wrong-query-without-retrieval'] as const) {
+  for (const scenario of [
+    'matching',
+    'matching-without-retrieval',
+    'answered',
+    'invalid-answer',
+    'unavailable',
+    'wrong-generation',
+    'wrong-manifest',
+    'wrong-config',
+    'wrong-query',
+    'wrong-query-without-retrieval',
+  ] as const) {
+    let productOutcome: string | undefined;
     const run = await runQuestionEvaluation({
       ...options,
       runtimeFactory: async (context: QuestionEvaluationFactoryContext) => {
@@ -1201,7 +1216,7 @@ test('evaluation runner retains frozen pre-read retrieval observations and verif
             const retrieval: QuestionRetrievalResultV1 | null =
               scenario === 'unavailable'
                 ? { schemaVersion: 'question-retrieval/1', status: 'unavailable', reasonCode: 'store-unavailable' }
-                : scenario === 'wrong-query-without-retrieval'
+                : scenario === 'wrong-query-without-retrieval' || scenario === 'matching-without-retrieval'
                   ? null
                   : {
                       schemaVersion: 'question-retrieval/1',
@@ -1209,27 +1224,55 @@ test('evaluation runner retains frozen pre-read retrieval observations and verif
                       binding: request.identity.binding,
                       generationId: validReceipt.generationId,
                       manifestDigest: validReceipt.manifestDigest,
-                      configDigest: request.identity.configDigest,
+                      configDigest: scenario === 'wrong-config' ? digest('wrong-config') : request.identity.configDigest,
                       embeddingDigest: digest('embedding'),
                       ranked: [],
                     };
-            return {
-              result: {
-                schemaVersion: 'repository-question/1',
-                identity: request.identity,
-                usage: { status: 'complete', inputTokens: 1, outputTokens: 1 },
-                kind: 'not-found',
-                message: 'không tìm thấy trong repo',
-                explanation: 'absent',
-                receipt: {
-                  ...validReceipt,
-                  binding: request.identity.binding,
-                  generationId: scenario === 'wrong-generation' ? 'other-generation' : validReceipt.generationId,
-                  normalizedQueryDigest: scenario.startsWith('wrong-query') ? computeFileDigest('a different question') : queryDigest,
-                },
-              },
-              retrieval,
-            };
+            const result: QuestionResultV1 =
+              scenario === 'answered' || scenario === 'invalid-answer'
+                ? {
+                    schemaVersion: 'repository-question/1',
+                    identity: request.identity,
+                    usage: { status: 'complete', inputTokens: 1, outputTokens: 1 },
+                    kind: 'answered',
+                    claims: [{ claimId: 'claim', text: 'The entry point routes orders.', kind: 'observation', evidence: [{ evidenceId: 'evidence', range: { startLine: 1, endLine: 1 } }] }],
+                    citations: [
+                      {
+                        evidenceId: scenario === 'invalid-answer' ? 'unrelated' : 'evidence',
+                        path: 'src/orders/api.py',
+                        range: { startLine: 1, endLine: 1 },
+                        originalByteDigest: digest('source'),
+                        excerptDigest: digest('excerpt'),
+                      },
+                    ],
+                    limitations: [],
+                  }
+                : {
+                    schemaVersion: 'repository-question/1' as const,
+                    identity: request.identity,
+                    usage: { status: 'complete' as const, inputTokens: 1, outputTokens: 1 },
+                    kind: 'not-found' as const,
+                    message: 'không tìm thấy trong repo' as const,
+                    explanation: 'absent',
+                    receipt: {
+                      ...validReceipt,
+                      binding: request.identity.binding,
+                      generationId: scenario === 'wrong-generation' ? 'other-generation' : validReceipt.generationId,
+                      manifestDigest: scenario === 'wrong-manifest' ? digest('wrong-manifest') : validReceipt.manifestDigest,
+                      normalizedQueryDigest: scenario.startsWith('wrong-query') ? computeFileDigest('a different question') : queryDigest,
+                    },
+                  };
+            const raw = { result, retrieval };
+            const product = openSession({ sessionId: request.identity.sessionId, pricing: inner.pricing, run: async () => raw });
+            assert.ok(product.ok);
+            const returned = await product.value.startTask(
+              { taskId: request.identity.taskId, question: request.question, binding: request.identity.binding, configDigest: request.identity.configDigest, profile: request.profile },
+              control(),
+            );
+            assert.equal(returned.status, 'completed');
+            productOutcome = returned.result.kind;
+            product.value.closeSession();
+            return raw;
           },
         };
       },
@@ -1238,7 +1281,9 @@ test('evaluation runner retains frozen pre-read retrieval observations and verif
     assert.equal(run.report.status, 'observed', scenario);
     const observation = run.report.observations[0];
     assert.ok(observation, scenario);
-    assert.equal(observation.outcome, scenario === 'matching' ? 'not-found' : 'failed', scenario);
-    assert.equal(observation.absenceReceipt?.normalizedQueryDigest, scenario === 'matching' ? queryDigest : undefined, scenario);
+    assert.equal(observation.outcome, scenario.startsWith('matching') ? 'not-found' : scenario === 'answered' ? 'answered' : 'failed', scenario);
+    assert.equal(productOutcome, observation.outcome, scenario + ' product/evaluation parity');
+    assert.equal(observation.absenceReceipt?.normalizedQueryDigest, scenario.startsWith('matching') ? queryDigest : undefined, scenario);
+    assert.equal(observation.evidence.length, scenario === 'answered' ? 1 : 0, scenario);
   }
 });

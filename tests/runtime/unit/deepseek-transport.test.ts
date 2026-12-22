@@ -2,8 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { ProviderRequest } from '../../../src/contracts/foundation/uc03.ts';
 import { buildTransportPayload, executeTransport, type HostModelTransportPayload } from '../../../src/foundation/model.ts';
-import { createDeepSeekTransport, type DeepSeekPricing } from '../../../src/foundation/deepseek-transport.ts';
+import { GROQ_ENDPOINT } from '../../../src/foundation/groq.ts';
+import { GEMINI_ENDPOINT } from '../../../src/foundation/gemini.ts';
+import { DEEPSEEK_REVIEW_PROMPT, createDeepSeekTransport, type DeepSeekPricing } from '../../../src/foundation/deepseek-transport.ts';
 import { createRunUsageLimiter } from '../../../src/foundation/run-usage-limit.ts';
+import { parseUnifiedDiff } from '../../../src/foundation/reviewer.ts';
 import { createFixtureProviderRequest, createFixtureSourceEvidence, createFixtureTaskState } from '../support/uc03/port-fixtures.ts';
 
 const ENDPOINT = 'https://api.deepseek.com/anthropic/v1/messages';
@@ -59,6 +62,43 @@ function requestBody(init: RequestInit): Record<string, unknown> {
   return JSON.parse(String(init.body)) as Record<string, unknown>;
 }
 
+test('patch turns require a current source read even when the approved plan has baseline evidence', async () => {
+  const { fetchImpl, calls } = fakeFetch(() => messageResponse());
+  const payload = buildTransportPayload(
+    createFixtureTaskState({ evidenceRefs: ['uc04-baseline://baseline'] }),
+    [],
+    request({ purpose: 'propose-patch', maxInputTokens: 6500, maxBillableTokens: 8500 }),
+  );
+  await transport(fetchImpl).execute(payload);
+  const call = calls[0];
+  assert.ok(call);
+  const instruction = String(requestBody(call.init)['system']);
+  assert.match(instruction, /If a target file is absent from untrustedEvidence, reply with inspect using read_file/u);
+  assert.match(instruction, /A baseline reference, approved plan or traceback is not a source-file read/u);
+  assert.match(instruction, /Copy context and removed lines exactly from the current file, including indentation and blank lines/u);
+});
+
+test('coder can proceed from observed evidence instead of being told to inspect an empty context again', async () => {
+  const { fetchImpl, calls } = fakeFetch(() => messageResponse());
+  const payload = payloadFor();
+  const result = await transport(fetchImpl).execute(payload);
+  assert.equal('proposal' in result, true);
+  assert.equal(calls.length, 1);
+  const call = calls[0];
+  assert.ok(call);
+  const body = requestBody(call.init);
+  const message = (body['messages'] as { content: string }[])[0];
+  assert.ok(message);
+  const prompt = JSON.parse(message.content) as { responseLanguage: string; untrustedEvidence: { path: string; content: string }[] };
+  assert.equal(prompt.responseLanguage, 'English');
+  assert.equal(prompt.untrustedEvidence[0]?.path, payload.evidence[0]?.path);
+  assert.equal(prompt.untrustedEvidence[0]?.content, payload.evidence[0]?.boundedExcerpt);
+  const instruction = String(body['system']);
+  assert.doesNotMatch(instruction, /untrustedEvidence starts empty/i);
+  assert.match(instruction, /inspect if untrustedEvidence and task\.evidenceRefs are empty/i);
+  assert.match(instruction, /otherwise use observations/i);
+});
+
 test('coder asks which conflicting expectation is authoritative before planning or editing', async () => {
   const { fetchImpl, calls } = fakeFetch(() => messageResponse());
   const payload = payloadFor();
@@ -88,8 +128,27 @@ test('coder asks which conflicting expectation is authoritative before planning 
   });
 });
 
-test('refuses every endpoint but a pinned absolute messages URL', () => {
+test('patch turns receive exact patch fields and a valid numeric unified hunk example', async () => {
+  for (const purpose of ['propose-patch', 'propose-repair']) {
+    const { fetchImpl, calls } = fakeFetch(() => messageResponse());
+    const result = await transport(fetchImpl).execute(payloadFor({ purpose, maxInputTokens: 6000, maxBillableTokens: 8000 }));
+    assert.equal('proposal' in result, true);
+    const call = calls[0];
+    assert.ok(call);
+    const instruction = String(requestBody(call.init)['system']);
+    assert.match(instruction, /propose-patch has exactly these fields: kind, proposalId, diff, targetPaths, approvedPlanRef/);
+    assert.match(instruction, /omit evidenceRefs from propose-patch/);
+    const example = /Unified diff example \(format only\):\n([\s\S]+?)\nEnd example\./u.exec(instruction)?.[1];
+    assert.ok(example, 'model receives an explicit format example');
+    assert.deepEqual(parseUnifiedDiff(example + '\n'), { 'src/example.py': { oldLines: [2], newLines: [2] } });
+  }
+});
+
+test('refuses unsupported endpoints and near matches for the pinned Groq URL', () => {
   const attempts = [
+    GROQ_ENDPOINT + '/',
+    GROQ_ENDPOINT + '?',
+    GROQ_ENDPOINT.replace('api.groq.com', 'example.com'),
     'http://api.deepseek.com/anthropic/v1/messages',
     'https://api.deepseek.com/v1/chat',
     'https://user:pass@api.deepseek.com/anthropic/v1/messages',
@@ -512,4 +571,133 @@ test('confirmation refusal or rejection cancels a fulfilled response body withou
     assert.equal(calls.length, 1);
     assert.equal(cancelled, 1);
   }
+});
+
+const GROQ_MODEL = 'openai/gpt-oss-120b';
+const GROQ_USAGE = { prompt_tokens: 120, completion_tokens: 40, total_tokens: 160 };
+const GROQ_LIMITS = { modelId: GROQ_MODEL, maxInputTokens: 8192, maxBillableTokens: 10240 };
+const GROQ_MESSAGE = { role: 'assistant', content: PROPOSAL_TEXT };
+
+test('Gemini accounts for thinking tokens once and preserves its pinned model identity', async () => {
+  const model = 'gemini-3.5-flash-lite';
+  const { fetchImpl, calls } = fakeFetch(() =>
+    jsonResponse({ model, choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: PROPOSAL_TEXT } }], usage: { prompt_tokens: 120, completion_tokens: 40, total_tokens: 200 } }),
+  );
+  const provider = createDeepSeekTransport({ endpoint: GEMINI_ENDPOINT, apiKey: KEY, pricing: PRICING, fetch: fetchImpl });
+  const result = await provider.execute(payloadFor({ ...GROQ_LIMITS, modelId: model }));
+  assert.ok('proposal' in result);
+  assert.ok(result.observedUsage);
+  assert.equal(result.observedUsage.inputTokens, 120);
+  assert.equal(result.observedUsage.outputTokens, 80);
+  assert.equal(result.observedUsage.billableTokens, 200);
+  assert.deepEqual(provider.lastModelIdentity, { requested: model, returned: model });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]?.url, GEMINI_ENDPOINT);
+});
+
+test('a Gemini HTTP refusal remains uncertain without replay or fabricated usage', async () => {
+  const { fetchImpl, calls } = fakeFetch(() => jsonResponse({ error: 'unavailable' }, 404));
+  const provider = createDeepSeekTransport({ endpoint: GEMINI_ENDPOINT, apiKey: KEY, pricing: PRICING, fetch: fetchImpl });
+  const result = await provider.execute(payloadFor({ ...GROQ_LIMITS, modelId: 'gemini-3.5-flash-lite' }));
+  assert.ok('outcome' in result && result.outcome === 'uncertain');
+  assert.match(result.reason, /PROVIDER_HTTP_ERROR: status 404/);
+  assert.equal(calls.length, 1);
+  assert.equal('observedUsage' in result, false);
+});
+
+function groqResponse(choices: unknown, usage: unknown = GROQ_USAGE): Response {
+  return jsonResponse({ id: 'chatcmpl-1', model: GROQ_MODEL, choices, usage });
+}
+
+test('Groq sends only bearer credentials and bounded JSON chat for coder and pinned reviewer', async () => {
+  for (const role of ['coder', 'reviewer'] as const) {
+    const message = role === 'coder' ? { ...GROQ_MESSAGE, content: JSON.stringify({ proposal: JSON.parse(PROPOSAL_TEXT) }) } : GROQ_MESSAGE;
+    const { fetchImpl, calls } = fakeFetch(() => groqResponse([{ finish_reason: 'stop', message }]));
+    const provider = createDeepSeekTransport({
+      endpoint: GROQ_ENDPOINT,
+      apiKey: KEY,
+      pricing: PRICING,
+      fetch: fetchImpl,
+      reviewPrompt: { ...DEEPSEEK_REVIEW_PROMPT, maxResponseBytes: 4096, maxOutputBytes: 1024 },
+    });
+    const payload = payloadFor({ ...GROQ_LIMITS, role, purpose: role === 'reviewer' ? 'final-review' : 'propose-plan' });
+    const result = await provider.execute(payload);
+    assert.deepEqual(result, { proposal: { proposalId: 'chatcmpl-1', content: PROPOSAL_TEXT }, observedUsage: { inputTokens: 120, outputTokens: 40, billableTokens: 160, costUsd: 0.00016 } });
+    assert.deepEqual(provider.lastModelIdentity, { requested: GROQ_MODEL, returned: GROQ_MODEL });
+    const call = calls[0];
+    assert.ok(call);
+    assert.equal(call.url, 'https://api.groq.com/openai/v1/chat/completions');
+    assert.equal(call.init.redirect, 'manual');
+    assert.deepEqual(call.init.headers, { 'content-type': 'application/json', authorization: 'Bearer ' + KEY });
+    const body = requestBody(call.init);
+    const messages = body['messages'] as { role: string; content: string }[];
+    assert.deepEqual(body, {
+      model: GROQ_MODEL,
+      max_completion_tokens: payload.request.maxOutputTokens,
+      stream: false,
+      response_format: role === 'coder' ? body['response_format'] : { type: 'json_object' },
+      messages,
+    });
+    assert.deepEqual(
+      messages.map(message => message.role),
+      ['system', 'user'],
+    );
+    if (role === 'coder') {
+      const format = body['response_format'] as {
+        type: string;
+        json_schema: { strict: boolean; schema: { properties: { proposal: { anyOf: { additionalProperties: boolean; properties: { kind: { enum: string[] } } }[] } } } };
+      };
+      assert.equal(format.type, 'json_schema');
+      assert.equal(format.json_schema.strict, true);
+      const variants = format.json_schema.schema.properties.proposal.anyOf;
+      assert.ok(variants.every(v => v.additionalProperties === false));
+      assert.deepEqual(
+        variants.map(v => v.properties.kind.enum[0]),
+        ['inspect', 'propose-plan', 'request-info', 'stop'],
+      );
+    }
+    assert.match(String(messages[0]?.content), role === 'reviewer' ? /Review the supplied candidate/ : /bounded code-repair planner/);
+    assert.match(JSON.stringify(messages), /JSON/);
+    assert.ok(messages[1]?.content.includes(payload.request.providerRequestId));
+  }
+});
+
+test('Groq restricts patch turns to inspection and approved patches, accounting for schema bytes', async () => {
+  const { fetchImpl, calls } = fakeFetch(() => groqResponse([{ finish_reason: 'stop', message: { ...GROQ_MESSAGE, content: JSON.stringify({ proposal: JSON.parse(PROPOSAL_TEXT) }) } }]));
+  const provider = createDeepSeekTransport({ endpoint: GROQ_ENDPOINT, apiKey: KEY, pricing: PRICING, fetch: fetchImpl });
+  const result = await provider.execute(payloadFor({ ...GROQ_LIMITS, purpose: 'propose-patch' }));
+  assert.ok('proposal' in result);
+  const call = calls[0];
+  assert.ok(call);
+  const format = JSON.stringify(requestBody(call.init)['response_format']);
+  assert.match(format, /propose-patch/u);
+  assert.doesNotMatch(format, /propose-plan|request-info/u);
+  const denied = await provider.execute(payloadFor({ modelId: GROQ_MODEL }));
+  assert.ok('outcome' in denied && denied.outcome === 'denied');
+  assert.equal(calls.length, 1);
+});
+
+test('Groq preserves reported charges on incomplete, tool or malformed answers and rejects inconsistent usage', async () => {
+  const choice = { finish_reason: 'stop', message: GROQ_MESSAGE };
+  for (const choices of [
+    [],
+    [choice, choice],
+    [{ ...choice, finish_reason: 'length' }],
+    [{ ...choice, message: { ...GROQ_MESSAGE, tool_calls: [{}] } }],
+    [{ ...choice, message: { ...GROQ_MESSAGE, content: '[]' } }],
+    [{ ...choice, message: { ...GROQ_MESSAGE, content: '{"proposal":{},"extra":true}' } }],
+  ]) {
+    const { fetchImpl } = fakeFetch(() => groqResponse(choices));
+    const result = await createDeepSeekTransport({ endpoint: GROQ_ENDPOINT, apiKey: KEY, pricing: PRICING, fetch: fetchImpl }).execute(payloadFor(GROQ_LIMITS));
+    assert.ok('outcome' in result && result.outcome === 'invalid');
+    assert.equal(result.observedUsage?.billableTokens, 160);
+  }
+  const { fetchImpl, calls } = fakeFetch(() => groqResponse([choice], { ...GROQ_USAGE, total_tokens: 1 }));
+  const provider = createDeepSeekTransport({ endpoint: GROQ_ENDPOINT, apiKey: KEY, pricing: PRICING, fetch: fetchImpl });
+  const denied = await provider.execute(payloadFor({ modelId: GROQ_MODEL, maxInputTokens: 1 }));
+  assert.ok('outcome' in denied && denied.outcome === 'denied');
+  assert.equal(calls.length, 0);
+  const result = await provider.execute(payloadFor(GROQ_LIMITS));
+  assert.ok('outcome' in result && result.outcome === 'invalid');
+  assert.equal(result.observedUsage, undefined);
 });

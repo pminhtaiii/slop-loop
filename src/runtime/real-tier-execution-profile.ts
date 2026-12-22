@@ -9,8 +9,8 @@
 import type { BugTask } from '../contracts/foundation/uc03.ts';
 import { computeWorkspaceVolumeIds } from '../foundation/docker-workspace-policy.ts';
 import { DEFAULT_EXCLUSIONS_POLICY_VERSION } from '../foundation/docker-view-builder.ts';
-import { ADMISSION_PROFILE_FACTS } from '../persistence/adapters/state-port-v02-admission.ts';
-import type { ExecutionProfileV02 } from '../persistence/adapters/state-port-v02-admission.ts';
+import { ADMISSION_PROFILE_FACTS } from '../persistence/adapters/state-operations.ts';
+import type { ExecutionProfileV02 } from '../persistence/adapters/state-operations.ts';
 import type { SeededTaskIds } from './real-tier-task-seed.ts';
 
 /** Every profile value except the scratch identity, which depends on the ids the port reads. */

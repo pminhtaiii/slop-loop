@@ -1,4 +1,5 @@
 /** Review stage: one node factory hides admission, dispatch, and completion handling. */
+import { currentCommentaryTracker, observeSpecialist } from '../runtime/repair-commentary.ts';
 import {
   computeCanonicalSha256,
   computeCheckSetDigest,
@@ -12,6 +13,7 @@ import {
   type ProviderRequest,
   type StateTransitionOptions,
 } from '../contracts/foundation/uc03.ts';
+import { traceAgentCall } from '../runtime/langsmith-tracing.ts';
 import { retainReviewFindings } from '../foundation/review-findings.ts';
 import { reviewerContextDigest } from '../foundation/reviewer.ts';
 import { evaluateDeterministicCompletion } from './verification.ts';
@@ -59,7 +61,8 @@ export function createReviewNode(ports: ReviewPorts, config?: ReviewConfig): UC0
     ) {
       return { state: current.state, terminalOutcome: 'IMPLEMENTED_UNVERIFIED' as const, reasons: ['Review requires current issuer-approved D1 and owner-validated D0 patch ancestry'] };
     }
-    const diffInfo = await ports.repositoryPort.inspectDiff(state.task.initialRevisionDigest);
+    const { initialRevisionDigest } = state.task;
+    const diffInfo = await traceAgentCall('inspect-diff', () => ports.repositoryPort.inspectDiff(initialRevisionDigest));
     if (!validDiffInfo(diffInfo)) return { state: current.state, terminalOutcome: 'IMPLEMENTED_UNVERIFIED' as const, reasons: ['Current repository diff response is invalid'] };
     if (!trusted) return { state: current.state, terminalOutcome: 'IMPLEMENTED_UNVERIFIED' as const, reasons: ['Reviewer requires the current owner StatePortV02 boundary'] };
     if (!(await trustedOwnerStateMatches(trusted, current.state)))
@@ -136,7 +139,11 @@ export function createReviewNode(ports: ReviewPorts, config?: ReviewConfig): UC0
       }
       const beforeReview = await reloadAuthoritativeState(current.state, ports.statePort);
       if (!beforeReview.ok) return { state: current.state, terminalOutcome: 'IMPLEMENTED_UNVERIFIED' as const, reasons: [beforeReview.reason] };
-      const result = await ports.reviewerPort.review(state.task, diffInfo.diff, evidence, reviewAdmission.request, reviewAdmission.context, undefined, current.state.clarification);
+      currentCommentaryTracker()?.assign('reviewer', 'assignment_start');
+      const task = state.task;
+      const result = await observeSpecialist(reviewAdmission.request, () =>
+        ports.reviewerPort.review(task, diffInfo.diff, evidence, reviewAdmission.request, reviewAdmission.context, undefined, current.state.clarification),
+      );
       const afterReview = await reloadAuthoritativeState(current.state, ports.statePort, { allowAccountingChange: true });
       if (!afterReview.ok) return { state: current.state, terminalOutcome: 'IMPLEMENTED_UNVERIFIED' as const, reasons: [afterReview.reason] };
       const ownerState = afterReview.state;
@@ -193,6 +200,7 @@ export function createReviewNode(ports: ReviewPorts, config?: ReviewConfig): UC0
         nextAction: 'repair-review-findings',
       };
       const persisted = await transitionState(ports.statePort, repairState, ownerState.stateVersion);
+      currentCommentaryTracker()?.confirmed('revision_requested');
       return { state: persisted, reviewResult: result, reviewRequest, failureEvidence: [result], milestones };
     }
 

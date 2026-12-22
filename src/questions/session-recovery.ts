@@ -8,7 +8,7 @@ import type { QuestionSourceReference } from './graph-types.ts';
 import { copyQuestionSourceReferences } from './graph-continuation.ts';
 import type { QuestionSession, QuestionSessionProjection, QuestionSessionTurn } from './session-types.ts';
 import type { QuestionRepositoryOperationControl } from '../foundation/repository-types.ts';
-import { copySessionConstraints, projectQuestionSession, safeSessionText } from './session-projection.ts';
+import { copyConversation, copySessionConstraints, projectQuestionSession, safeSessionText } from './session-projection.ts';
 import { QUESTION_MODEL_QUESTION_MAX_BYTES } from './model-compiler.ts';
 
 export interface RecoverableQuestionTask {
@@ -25,7 +25,7 @@ export interface RecoverableQuestionTask {
   ownerBlocked: boolean;
 }
 export interface QuestionSessionCheckpoint {
-  readonly schemaVersion: 'question-session-checkpoint/1';
+  readonly schemaVersion: 'question-session-checkpoint/2';
   readonly sessionId: string;
   readonly sequence: number;
   readonly closed: boolean;
@@ -78,7 +78,7 @@ export function captureQuestionSessionState(
 ): QuestionSessionCheckpoint {
   const budget = task ? captureQuestionBudget(task.budget) : undefined;
   if (task && !budget) throw new TypeError('Question ledger checkpoint unavailable');
-  return structuredClone({ schemaVersion: 'question-session-checkpoint/1', sessionId, sequence, closed, usedTasks: [...usedTasks], task: task && budget ? { ...task, budget } : null });
+  return structuredClone({ schemaVersion: 'question-session-checkpoint/2', sessionId, sequence, closed, usedTasks: [...usedTasks], task: task && budget ? { ...task, budget } : null });
 }
 
 /** Restores only validated task data and a fresh owner-created ledger. No operation or provider is replayed. */
@@ -90,7 +90,7 @@ export function restoreQuestionSessionState(
   if (
     !isRecord(input) ||
     Object.keys(input).some(k => !['schemaVersion', 'sessionId', 'sequence', 'closed', 'usedTasks', 'task'].includes(k)) ||
-    input['schemaVersion'] !== 'question-session-checkpoint/1' ||
+    (input['schemaVersion'] !== 'question-session-checkpoint/2' && input['schemaVersion'] !== 'question-session-checkpoint/1') ||
     input['sessionId'] !== sessionId ||
     !Number.isSafeInteger(input['sequence']) ||
     (input['sequence'] as number) < 0 ||
@@ -121,6 +121,7 @@ export function restoreQuestionSessionState(
     !profile.ok ||
     !binding.ok ||
     !isRecord(p) ||
+    Object.keys(p).sort().join(',') !== 'binding,constraints,conversation,intent,pendingClarification,taskId' ||
     p['taskId'] !== raw['id'] ||
     !safeSessionText(p['intent'], QUESTION_MODEL_QUESTION_MAX_BYTES) ||
     !Array.isArray(p['conversation']) ||
@@ -132,11 +133,8 @@ export function restoreQuestionSessionState(
   const projectedBinding = validateRepositoryBinding(p['binding']),
     constraints = copySessionConstraints(p['constraints'], profile.value.runtime.maxConversationBytes);
   if (!projectedBinding.ok || JSON.stringify(projectedBinding.value) !== JSON.stringify(binding.value) || !constraints) return undefined;
-  const conversation: { role: 'user'; text: string }[] = [];
-  for (const row of p['conversation'] as unknown[]) {
-    if (!isRecord(row) || row['role'] !== 'user' || !safeSessionText(row['text'], profile.value.runtime.maxConversationBytes)) return undefined;
-    conversation.push({ role: 'user', text: row['text'] });
-  }
+  const conversation = copyConversation(p['conversation'], profile.value.runtime.maxConversationBytes, input['schemaVersion'] === 'question-session-checkpoint/1');
+  if (!conversation || Buffer.byteLength(JSON.stringify(p)) > profile.value.runtime.maxConversationBytes) return undefined;
   const projection = projectQuestionSession(
     { taskId: raw['id'] as string, binding: binding.value, intent: p['intent'], constraints, pendingClarification: p['pendingClarification'] as string | null, conversation },
     profile.value.runtime.maxConversationBytes,

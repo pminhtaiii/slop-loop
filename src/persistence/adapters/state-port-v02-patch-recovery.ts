@@ -6,26 +6,27 @@ import { isSafeStorageId } from '../store.ts';
 import { equal } from './state-port-v02-admission.ts';
 import type { StatePortStore } from './state-port-v02-storage.ts';
 import { resolveAttemptTaskId } from './state-port-v02-journal.ts';
-import type { ControlRecordV02 } from './state-port-v02-types.ts';
+import type { ControlRecordV02, StoredAttemptV02, StoredClaimV02 } from './state-port-v02-types.ts';
+import { outcomeContext } from './trusted-context.ts';
 
 const digest = /^sha256:[0-9a-f]{64}$/u;
 
-export async function readPatchRecoveryIntent(store: StatePortStore, taskId: string | undefined, attemptId: string): Promise<PatchRecoveryIntentV02 | null> {
-  if (store.taskId !== undefined && taskId !== undefined && taskId !== store.taskId) return null;
-  taskId ??= store.taskId ?? (await resolveAttemptTaskId(store, attemptId)) ?? undefined;
-  if (!taskId || !isSafeStorageId(taskId) || !isSafeStorageId(attemptId)) return null;
-  const attempt = await store.readAttempt(taskId, attemptId);
-  const claim = attempt ? await store.readClaim(taskId, attempt.claimId) : null;
+/** Validates a patch-intent record against its owning patch claim, attempt, digest, and receipt binding. */
+export function validatePatchRecoveryIntentRecord(
+  raw: unknown,
+  claim: StoredClaimV02,
+  attempt: StoredAttemptV02,
+  attemptId: string,
+  allowedClaimStatuses: readonly StoredClaimV02['status'][] = ['attempting', 'dispatched', 'uncertain'],
+): PatchRecoveryIntentV02 | null {
   if (
-    !attempt ||
-    !claim ||
-    !['attempting', 'dispatched', 'uncertain'].includes(claim.status) ||
+    !allowedClaimStatuses.includes(claim.status) ||
     claim.context.subjectKind !== 'repository-action' ||
     claim.context.action.kind !== 'apply_patch' ||
-    claim.attemptId !== attemptId
+    claim.attemptId !== attemptId ||
+    attempt.claimId !== claim.receipt.claimId
   )
     return null;
-  const raw: unknown = await store.readJson(store.statePath(taskId, `patch-intent-${attemptId}.json`));
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const record = raw as Record<string, unknown>;
   const producerPid = record['producerPid'];
@@ -40,15 +41,10 @@ export async function readPatchRecoveryIntent(store: StatePortStore, taskId: str
     return null;
   const body = { expectedRevision: record['expectedRevision'], outcome: record['outcome'], producerPid };
   if (record['intentDigest'] !== computeCanonicalSha256(body)) return null;
-  const checked = validateRepositoryActionOutcomeReceiptV02(record['outcome'], {
-    trustedAdmission: claim.context,
-    trustedClaim: claim.receipt,
-    trustedAttempt: attempt.receipt,
-    currentClaimStatus: 'attempting',
-    currentTaskStateVersion: attempt.receipt.postBeginTaskStateVersion,
-    currentControlVersion: attempt.receipt.postBeginControlVersion,
-    currentEpoch: attempt.receipt.epoch,
-  });
+  const checked = validateRepositoryActionOutcomeReceiptV02(
+    record['outcome'],
+    outcomeContext(claim, attempt, { stateVersion: attempt.receipt.postBeginTaskStateVersion }, { controlVersion: attempt.receipt.postBeginControlVersion, epoch: attempt.receipt.epoch }),
+  );
   if (!checked.ok || checked.value.outcome !== 'uncertain' || checked.value.attemptId !== attemptId) return null;
   return {
     admission: claim.context,
@@ -58,6 +54,17 @@ export async function readPatchRecoveryIntent(store: StatePortStore, taskId: str
     expectedRevision: record['expectedRevision'],
     producerPid,
   };
+}
+
+export async function readPatchRecoveryIntent(store: StatePortStore, taskId: string | undefined, attemptId: string): Promise<PatchRecoveryIntentV02 | null> {
+  if (store.taskId !== undefined && taskId !== undefined && taskId !== store.taskId) return null;
+  taskId ??= store.taskId ?? (await resolveAttemptTaskId(store, attemptId)) ?? undefined;
+  if (!taskId || !isSafeStorageId(taskId) || !isSafeStorageId(attemptId)) return null;
+  const attempt = await store.readAttempt(taskId, attemptId);
+  const claim = attempt ? await store.readClaim(taskId, attempt.claimId) : null;
+  if (!attempt || !claim) return null;
+  const raw: unknown = await store.readJson(store.statePath(taskId, `patch-intent-${attemptId}.json`));
+  return validatePatchRecoveryIntentRecord(raw, claim, attempt, attemptId);
 }
 
 export async function recordPatchRecoveryIntent(store: StatePortStore, initialControl: ControlRecordV02, outcome: RepositoryActionOutcomeReceiptV02, expectedRevision: string): Promise<boolean> {
@@ -84,15 +91,7 @@ export async function recordPatchRecoveryIntent(store: StatePortStore, initialCo
       control.holdRef !== null
     )
       return false;
-    const checked = validateRepositoryActionOutcomeReceiptV02(outcome, {
-      trustedAdmission: claim.context,
-      trustedClaim: claim.receipt,
-      trustedAttempt: attempt.receipt,
-      currentClaimStatus: claim.status,
-      currentTaskStateVersion: task.stateVersion,
-      currentControlVersion: control.controlVersion,
-      currentEpoch: control.epoch,
-    });
+    const checked = validateRepositoryActionOutcomeReceiptV02(outcome, outcomeContext(claim, attempt, task, control));
     if (!checked.ok) return false;
     const path = store.statePath(located.taskId, `patch-intent-${outcome.attemptId}.json`);
     const body = { expectedRevision, outcome: checked.value, producerPid: process.pid };

@@ -4,7 +4,6 @@ import { computeCanonicalSha256, validateAttemptOutcomeReceiptV02, validateAttem
 import type {
   AdmissionContextV02,
   AttemptOutcomeReceiptV02,
-  AttemptOutcomeValidationContextV02,
   AttemptReceiptV02,
   BudgetLedger,
   ClaimReceiptV02,
@@ -15,7 +14,8 @@ import type {
 import { inspectPossibleLaunchEvidence } from '../../contracts/foundation/uc03/v02/provider-launch-evidence.ts';
 import { isSafeStorageId } from '../store.ts';
 import { isConfirmedDispatch, type StatePortStore } from './state-port-v02-storage.ts';
-import type { ControlRecordV02, StoredAttemptV02, StoredClaimV02 } from './state-port-v02-types.ts';
+import type { ControlRecordV02, StoredAttemptV02 } from './state-port-v02-types.ts';
+import { outcomeContext } from './trusted-context.ts';
 import { DEFAULT_CONTROL, NEUTRAL_ATTEMPT_RECEIPT_V02, NEUTRAL_CLAIM_RECEIPT_V02, NEUTRAL_OUTCOME_RECORD_RESULT_V02 } from './state-port-v02-types.ts';
 import {
   actorPayloadDigest,
@@ -45,18 +45,6 @@ export interface ClaimOperationOptions {
   readonly initialControl: ControlRecordV02;
   /** The owner-held execution profile; absent applies the port's own admission constants. */
   readonly executionProfile?: ExecutionProfileSourceV02 | undefined;
-}
-
-function outcomeContext(claim: StoredClaimV02, attempt: StoredAttemptV02, task: TaskState, control: ControlRecordV02): AttemptOutcomeValidationContextV02 {
-  return {
-    trustedAdmission: claim.context,
-    trustedClaim: claim.receipt,
-    trustedAttempt: attempt.receipt,
-    currentClaimStatus: claim.status === 'dispatched' ? 'dispatched' : 'attempting',
-    currentTaskStateVersion: task.stateVersion,
-    currentControlVersion: control.controlVersion,
-    currentEpoch: control.epoch,
-  };
 }
 
 export async function claim(options: ClaimOperationOptions, context: AdmissionContextV02): Promise<ClaimReceiptV02> {
@@ -140,9 +128,9 @@ export async function beginAttempt(store: StatePortStore, claimId: string, execu
     return NEUTRAL_ATTEMPT_RECEIPT_V02;
   }
   if (!validExecutorIdentity(actor)) return NEUTRAL_ATTEMPT_RECEIPT_V02;
-  const located = await store.findClaimTask(claimId);
-  if (!located) return NEUTRAL_ATTEMPT_RECEIPT_V02;
-  const taskId = located.taskId;
+  if (!isSafeStorageId(claimId)) return NEUTRAL_ATTEMPT_RECEIPT_V02;
+  const taskId = store.taskId ?? (await store.findClaimTask(claimId))?.taskId;
+  if (!taskId || !isSafeStorageId(taskId)) return NEUTRAL_ATTEMPT_RECEIPT_V02;
   return store.locked(taskId, async () => {
     const control = await store.readControl(taskId, DEFAULT_CONTROL);
     const claimRecord = await store.readClaim(taskId, claimId);
@@ -159,6 +147,12 @@ export async function beginAttempt(store: StatePortStore, claimId: string, execu
       actor.payloadDigest !== actorPayloadDigest(claimRecord.context)
     )
       return NEUTRAL_ATTEMPT_RECEIPT_V02;
+    for (const name of await store.listStateNames(taskId)) {
+      if (!name.startsWith('fence-') || !name.endsWith('.json')) continue;
+      const proof = await store.readFence(taskId, name.slice(6, -5));
+      if (!proof || proof.recipientIdentity.adapterIdentity !== actor.adapterIdentity) continue;
+      if (proof.recipientIdentity.processIncarnation === actor.processIncarnation || actor.fencingGeneration < proof.fencingGeneration) return NEUTRAL_ATTEMPT_RECEIPT_V02;
+    }
     const task = await store.readTask(taskId);
     if (!task || !contextMatchesTask(claimRecord.context, task, ownerExecutionProfile(executionProfile, task)) || !equal(taskSemantic(task), taskSemantic(claimRecord.taskSnapshot)))
       return NEUTRAL_ATTEMPT_RECEIPT_V02;

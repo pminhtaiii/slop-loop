@@ -27,7 +27,7 @@ import { HostModelPortV02 } from '../../../src/foundation/model-v02.ts';
 import { DEEPSEEK_REVIEW_PROMPT } from '../../../src/foundation/deepseek-review-profile.ts';
 import { admit } from '../../../src/foundation/deepseek-transport-request.ts';
 import { seedLedgers } from '../../../src/runtime/real-tier-task-seed.ts';
-import { bindIssuedDecision } from '../../../src/persistence/adapters/state-port-v02-verification-records.ts';
+import { bindIssuedDecision } from '../../../src/persistence/adapters/state-port-test-support.ts';
 import { TASK, POLICY, createFixture, makeAssembly, makeBinding, makeTaskState } from '../support/uc03/real-tier-admission-fixture.ts';
 import { REVIEW_DIFFS, REVIEW_FILES, writeReviewRepository, type ReviewCandidate } from './uc03-review-real-diffs.ts';
 import { judgeReview, reviewCandidate, runReviewCases, type ReviewObservation } from './uc03-review-real-cases.ts';

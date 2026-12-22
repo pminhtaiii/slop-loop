@@ -3,7 +3,7 @@ import { computeActionDigest, computeCanonicalSha256 } from '../contracts/founda
 import type { ActionDecisionReceiptV02, BugTask, RunCommandAction, TaskState } from '../contracts/foundation/uc03.ts';
 import type { TrustedHostExpectedContext } from '../uc03/investigation-types.ts';
 import type { HostActionContext } from './host-action-context.ts';
-import { currentAuthority, pinnedTestPath } from './real-tier-admissions.ts';
+import { buildRoleAdmission, pinnedTestPath } from './real-tier-role-admission.ts';
 import type { RealTierAssembly } from './real-tier-assembly.ts';
 import type { RealTierBoundOwners } from './real-tier-owners.ts';
 import { repositoryActionDecision } from './real-tier-patch-gate.ts';
@@ -100,8 +100,9 @@ export async function constrainedCommandAdmission(
     return { outcome: 'pending-approval', decisionId: pendingId };
   }
 
-  const owner = await currentAuthority(owners.statePort, state);
-  if (!owner) return undefined;
+  const admission = await buildRoleAdmission(task, owners.statePort, { role: 'command', state });
+  if (!admission.ok) return undefined;
+  const { owner } = admission;
   const source = owners.contextSource as Partial<HostActionContext>;
   if (typeof source.register !== 'function') return undefined;
   const facts = approvedPlanFacts(task, state, plan, decisionRef, owner, planBindingDigest, action);
@@ -109,7 +110,7 @@ export async function constrainedCommandAdmission(
     action: `${action.executable} ${action.argv.join(' ')}`,
     necessity: plan.strategy,
     targets: [testPath],
-    consequences: 'Runs constrained pytest command in read-only repository container',
+    consequences: 'Risk: HIGH. Runs constrained pytest command in read-only repository container',
     verificationStatus: 'Command has not executed; container remains read-only',
   };
   await source.register({ action, facts, elements });
@@ -147,12 +148,7 @@ export async function constrainedCommandAdmission(
   }
 
   const view = await admitCommandView(assembly, state, testPath);
-  if (
-    !view ||
-    computeCanonicalSha256((await currentAuthority(owners.statePort, state)) ?? null) !== computeCanonicalSha256(owner) ||
-    computeCanonicalSha256(executorIdentityOf(assembly)) !== computeCanonicalSha256(view.executor)
-  )
-    return undefined;
+  if (!view || !(await admission.isCurrent()) || computeCanonicalSha256(executorIdentityOf(assembly)) !== computeCanonicalSha256(view.executor)) return undefined;
   return {
     outcome: 'admitted',
     context: buildCommandAdmissionContext({

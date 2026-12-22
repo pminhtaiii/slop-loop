@@ -5,8 +5,6 @@
  * `outcome-<receiptId>.json`, detects corrupted or torn outcomes claiming the active attempt, and
  * keeps unlinked legacy corrupted JSON files non-fatal to active lookup.
  */
-import { readdir } from 'node:fs/promises';
-import { dirname } from 'node:path';
 import { isSafeStorageId } from '../store.ts';
 import { isRecord, parseJsonOrNull } from './state-port-v02-evidence-intent.ts';
 import type { StatePortStore } from './state-port-v02-storage.ts';
@@ -64,10 +62,7 @@ export async function inspectAttemptOutcomeFiles(store: StatePortStore, taskId: 
       }
     }
   }
-  const names = await readdir(dirname(store.statePath(taskId, 'x'))).catch((err: unknown) => {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [] as string[];
-    throw err;
-  });
+  const names = await store.listStateNames(taskId);
   const outcomeFiles = names.filter(name => name.startsWith('outcome-') && name.endsWith('.json') && isSafeStorageId(name.slice('outcome-'.length, -'.json'.length))).sort();
   const matches: { readonly fileReceiptId: string; readonly raw: Record<string, unknown> }[] = [];
   for (const name of outcomeFiles) {

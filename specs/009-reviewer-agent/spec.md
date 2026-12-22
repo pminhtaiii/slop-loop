@@ -2,7 +2,7 @@
 
 **Feature Branch**: `feat/uc06-reviewer-planning`
 **Created**: 2026-11-12 (Asia/Saigon)
-**Status**: [Decisions](contracts/decisions.md) govern controlled releases and the 2026-11-26 Phase 6 release. The 2026-12-09 correction reopens full T011–T013 acceptance; T012 is controlled grader calibration only, real quality not-run, G-QUALITY open. Tasks record progress and candidate-bound evidence; authorization alone does not establish real acceptance.
+**Status**: [Decisions](contracts/decisions.md) govern controlled releases, the 2026-11-26 Phase 6 release, the 2026-12-09 reassessment, and the 2026-12-14 Phase 6 real acceptance (`T011`–`T013` passing on Docker `29.10.1` + DinD + Groq `openai/gpt-oss-120b` `12/12` `Q01`–`Q12` and joined-PID `SIGKILL` recovery; host default `profile.json` still pins `20b` at 11/12; `placeholder-unverified` pricing and human merge gates remain). Tasks record progress and candidate-bound evidence.
 **Input**: Product reviewer checks a diff against requirements, acceptance criteria, repository conventions and verification evidence, returning located, reasoned findings under shared read-only authority and finite accounting.
 
 ## User Scenarios & Testing *(mandatory)*

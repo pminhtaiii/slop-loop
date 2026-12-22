@@ -123,3 +123,15 @@ A durable acknowledgement that the question service accepted one identified life
 ## Unsettled question accounting
 
 Consumed work and outstanding reservations whose final outcome or usage is not fully known. Restart, cancellation and conversation compaction retain those holds; only the trusted accounting owner can settle them using the bound operation and reservation evidence.
+
+## Live acceptance campaign
+
+A multi-run evaluation sequence exercising pinned behavior and isolated held-out cases against a live language-model provider under declared budget and quota rules. Completing a campaign gathers observations and automated checks; human semantic judgment remains separate.
+
+## Campaign checkpoint
+
+A durable progress record tracking completed, pending, and quota-paused runs across a live acceptance campaign so interrupted work can resume without repeating finished runs or resetting daily quota counters.
+
+## Human adjudication record
+
+A person's bound semantic verdict and rationale for one observed evaluation turn, cryptographically tied to the exact case, observation, report, and rubric identities. It cannot be forged by a model or reused after those inputs change.

@@ -22,6 +22,26 @@ const gitAt = (cwd, ...args) => {
 };
 const gates = calls => calls.filter(call => call[0] === process.execPath || call[0] === packageScriptCommand('test:contributors').command);
 
+test('observed Studio checks surface current failures for repair without blocking documentation skips', () => {
+  for (const name of ['e2e-policy', 'e2e-core', 'e2e-integration']) {
+    const e = evidence();
+    const job = { ...e.checks[0], name, id: 101, conclusion: 'failure' };
+    e.checks.push(job);
+    assert.equal(assess(e).status, 'READY_FOR_HUMAN');
+    e.studio = [job];
+    assert.equal(assess(e).status, 'NEEDS_FIX');
+    assert.ok(assess(e).failedChecks.some(check => check.name === name));
+    e.studio = [{ ...job, id: 102, status: 'in_progress', conclusion: null }];
+    assert.equal(assess(e).status, 'WAITING_CI');
+    e.studio = [{ ...job, id: 103, conclusion: 'skipped' }];
+    assert.equal(assess(e).status, 'NEEDS_FIX');
+    e.studio = [undefined];
+    assert.equal(assess(e).status, 'WAITING_CI');
+    e.studio = [];
+    assert.equal(assess(e).status, 'READY_FOR_HUMAN');
+  }
+});
+
 test('push-only readiness waits for exact-head regressions and exposes failures for repair', () => {
   for (const name of ['build', 'contributor-tooling-tests', 'runtime-tests']) {
     const e = evidence();

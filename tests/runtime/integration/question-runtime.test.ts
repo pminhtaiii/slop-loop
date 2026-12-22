@@ -21,6 +21,7 @@ import { QUESTION_EMBEDDING_PASSAGE_FORMAT_VERSION } from '../../../src/question
 import { createQuestionInvestigation } from '../../../src/questions/graph.ts';
 import { createQuestionIndex } from '../../../src/questions/index.ts';
 import { renderValidatedQuestionNotFound } from '../../../src/questions/presentation.ts';
+import { computeAbsenceQueryDigest } from '../../../src/questions/retrieval-absence.ts';
 import { projectQuestionSession } from '../../../src/questions/session-projection.ts';
 import { openSession } from '../../../src/questions/session.ts';
 import type { QuestionSessionRunRequest } from '../../../src/questions/session-types.ts';
@@ -78,9 +79,8 @@ for (const { assembledBytes, cancelled } of [
   { assembledBytes: 65_537, cancelled: true },
 ]) {
   test('continuation question ' + assembledBytes + ' UTF-8 bytes uses the compiler ceiling before IO' + (cancelled ? ' with cancellation' : ''), async () => {
-    const question = 'é'.repeat(12);
-    const labels = 'Original task goal:\n\nCurrent user turn:\n';
-    const intent = 'g'.repeat(assembledBytes - Buffer.byteLength(labels) - Buffer.byteLength(question));
+    const question = 'é'.repeat(12) + 'g'.repeat(assembledBytes - 24);
+    const intent = 'Earlier question';
     const f = fixture([context => answer(context, ['entry.py'])], undefined, undefined, { maxConversationBytes: 100000, maxInputTokensPerCall: 100000 });
     const profile = { ...f.profile, repository: { ...f.profile.repository, maxQueryBytes: 100000 } };
     const budget = createQuestionBudgetLedger(profile, { pricing: { inputMicrosPerMillionTokens: 0, outputMicrosPerMillionTokens: 0 } });
@@ -91,7 +91,17 @@ for (const { assembledBytes, cancelled } of [
       profile,
       budget: budget.value,
       repository: guarded.repository,
-      continuation: { context: { taskId: 'task', binding: f.options.identity.binding, intent, constraints: [], pendingClarification: null, conversation: [] }, sourceReferences: [] },
+      continuation: {
+        context: {
+          taskId: 'task',
+          binding: f.options.identity.binding,
+          intent,
+          constraints: [],
+          pendingClarification: null,
+          conversation: [],
+        },
+        sourceReferences: [],
+      },
     });
     assert.ok(graph.ok);
     const cancellation = new AbortController();
@@ -101,11 +111,10 @@ for (const { assembledBytes, cancelled } of [
       assert.equal(run.result.kind, 'answered');
       const sent = JSON.parse(f.requests[0]?.serialized ?? '{}') as { question: string };
       assert.equal(Buffer.byteLength(sent.question), 65_536);
-      assert.equal(sent.question, 'Original task goal:\n' + intent + '\nCurrent user turn:\n' + question);
+      assert.equal(sent.question, question);
     } else {
-      assert.equal(run.result.kind, cancelled ? 'cancelled' : 'blocked');
-      if (run.result.kind === 'blocked') assert.equal(run.result.reasonCode, 'context-limit');
-      if (cancelled) assert.equal(budget.value.snapshot().status, 'cancelled');
+      assert.equal(run.result.kind, 'failed');
+      if (run.result.kind === 'failed') assert.equal(run.result.reasonCode, 'invalid-decision');
       assert.ok(!('claims' in run.result) && !('citations' in run.result));
       assert.deepEqual(f.counts(), { modelCalls: 0, scans: 0 });
       assert.equal(f.bindingChecks(), 0);
@@ -138,7 +147,7 @@ test('direct graph continuation snapshots constraint elements once before valida
   assert.ok(!f.requests[0]?.serialized.includes('MARKER_SECRET_CONSTRAINT'));
 });
 
-test('session follow-up reissues earlier supplemental spans and sends mandatory goal and constraints to the model', async () => {
+test('session follow-up reads supplemental spans only on demand and preserves constraints', async () => {
   let firstEvidenceId = '';
   const f = fixture([
     () => ({ kind: 'read', path: 'process.py', startLine: 1, endLine: 2 }),
@@ -147,11 +156,18 @@ test('session follow-up reissues earlier supplemental spans and sends mandatory 
       return answer(context, ['process.py']);
     },
     context => {
+      assert.equal(
+        context.evidence.spans.some(item => item.path === 'process.py'),
+        false,
+      );
+      return { kind: 'read', path: 'process.py', startLine: 1, endLine: 2 };
+    },
+    context => {
       const span = context.evidence.spans.find(item => item.path === 'process.py');
-      assert.ok(span, 'same-task prior evidence must be re-read even when absent from the new ranking');
+      assert.ok(span, 'explicit read must issue current-run evidence');
       assert.notEqual(span.evidenceId, firstEvidenceId);
       const request = JSON.parse(f.requests.at(-1)?.serialized ?? '{}') as { question: string; constraints: string[] };
-      assert.match(request.question, /Explain the processing flow/);
+      assert.doesNotMatch(request.question, /Explain the processing flow/);
       assert.match(request.question, /What does its callee do/);
       assert.deepEqual(request.constraints, ['Use source inspection only']);
       return answer(context, ['process.py']);
@@ -252,13 +268,17 @@ test('session drift requires explicit rebind and retains spent ledger when admit
   );
   assert.ok(next.status === 'completed' && next.result.kind === 'answered', JSON.stringify(next));
   assert.equal(seen[0]?.budget, seen[2]?.budget);
-  assert.equal(created.value.snapshot().budget?.consumed.modelCalls, (consumed ?? 0) + 1);
+  assert.equal(created.value.snapshot().budget?.consumed.modelCalls, (consumed ?? 0) + 2);
   assert.equal(next.result.identity.binding.revisionDigest, digest('new-revision'));
   assert.equal(seen.length, 3);
 });
 
 test('follow-up cannot relabel changed snapshot bytes as the unchanged current-workspace revision', async () => {
-  const f = fixture([() => ({ kind: 'read', path: 'process.py', startLine: 1, endLine: 2 }), context => answer(context, ['process.py'])]);
+  const f = fixture([
+    () => ({ kind: 'read', path: 'process.py', startLine: 1, endLine: 2 }),
+    context => answer(context, ['process.py']),
+    () => ({ kind: 'read', path: 'process.py', startLine: 1, endLine: 2 }),
+  ]);
   const created = openSession({
     sessionId: 'session',
     pricing: { inputMicrosPerMillionTokens: 0, outputMicrosPerMillionTokens: 0 },
@@ -274,7 +294,7 @@ test('follow-up cannot relabel changed snapshot bytes as the unchanged current-w
   const next = await created.value.continueTask({ taskId: 'task', turnId: first.turnId, question: 'Explain it again.' }, control());
   assert.ok(next.status === 'completed' && next.result.kind === 'stale-repository', JSON.stringify(next));
   assert.ok(!('claims' in next.result));
-  assert.equal(f.counts().modelCalls, 2, 'corrupt re-admission must stop before another model call');
+  assert.equal(f.counts().modelCalls, 3, 'corrupt current read must stop before another model call');
   assert.deepEqual(await created.value.continueTask({ taskId: 'task', turnId: next.turnId, question: 'Try again' }, control()), { status: 'refused', reasonCode: 'rebind-required' });
 });
 
@@ -990,6 +1010,7 @@ function fixture(
   ]),
   chunks: readonly { path: string; startLine: number; endLine: number; symbol: string; definitionEnd?: number }[] = [{ path: 'entry.py', startLine: 1, endLine: 2, symbol: 'start' }],
   runtimeOverrides: Partial<QuestionRuntimeBudgetV1> = {},
+  rewrite: unknown = { kind: 'unchanged' },
 ) {
   const binding = { repositoryId: 'repo', workspaceId: 'workspace', revisionDigest: digest('revision'), policyDigest: digest('policy') };
   const identity = { sessionId: 'session', taskId: 'task', runId: 'run', questionId: 'question', binding, configDigest: digest('config') };
@@ -1131,6 +1152,8 @@ function fixture(
         kind: 'controlled' as const,
         enforcesOutputTokenCap: true as const,
         async send(request: QuestionCompiledRequestV1): Promise<unknown> {
+          if ((JSON.parse(request.serialized) as { phase?: string }).phase === 'rewrite')
+            return { decision: rewrite, usage: { status: 'complete', inputTokens: request.inputTokens, outputTokens: 10 } };
           requests.push(request);
           const step = steps[modelCalls++];
           assert.ok(step, 'script must cover every admitted model call');
@@ -1171,6 +1194,160 @@ function answer(context: VisibleContext, paths: readonly string[]): QuestionMode
     limitations: [],
   };
 }
+
+test('follow-up without retained context does not infer a referent from the old task goal', async () => {
+  const files = new Map(Array.from({ length: 6 }, (_, i) => [`aaa-noise-${i}.py`, `def unrelated_${i}():\n    return 0`]));
+  files.set('entry.py', 'def start():\n    return 7');
+  const chunks = [...files].map(([path], i) => ({ path, startLine: 1, endLine: 2, symbol: path === 'entry.py' ? 'start' : `unrelated_${i}` }));
+  const f = fixture(
+    [
+      context =>
+        context.evidence.spans.some(span => span.path === 'entry.py') ? answer(context, ['entry.py']) : { kind: 'insufficient', explanation: 'The ranked source does not identify the referent.' },
+    ],
+    files,
+    chunks,
+  );
+  const graph = createQuestionInvestigation({
+    ...f.options,
+    embedding: createControlledQuestionEmbedding(
+      { id: 'controlled/1', dimension: 2, maxTokens: 512 },
+      text => [text.includes('start') ? 1 : 0, 2],
+      tokens => (tokens[0] === 1 ? [1, 0] : [0, 1]),
+    ),
+    index: {
+      ...f.options.index,
+      async read() {
+        const result = await f.options.index.read();
+        assert.equal(result.status, 'ok');
+        return { ...result, chunks: result.chunks.map(row => ({ ...row, vector: row.metadata.path === 'entry.py' ? [1, 0] : [0, 1] })) };
+      },
+    },
+    continuation: {
+      context: { taskId: 'task', binding: f.options.identity.binding, intent: 'Explain start.', constraints: [], pendingClarification: null, conversation: [] },
+      sourceReferences: [],
+    },
+  });
+  assert.ok(graph.ok);
+  const run = await graph.value.run('What value does it return now?', control());
+  assert.equal(run.result.kind, 'insufficient-evidence');
+  assert.equal(run.retrieval?.status, 'complete');
+  if (run.retrieval?.status === 'complete') assert.ok(run.retrieval.ranked.every(hit => hit.path !== 'entry.py'));
+});
+
+test('fresh directory results survive context pressure and permit supplemental source investigation', async () => {
+  const f = fixture(
+    [
+      () => ({ kind: 'list', path: '.' }),
+      context => {
+        const page = context.observations.items.map(item => JSON.parse(item) as { kind: string; entries?: { path: string }[] }).find(item => item.kind === 'list');
+        if (!page) return { kind: 'insufficient', explanation: 'The directory result was not supplied.' };
+        assert.ok(page.entries?.some(entry => entry.path === 'delivery.py'));
+        return { kind: 'read', path: 'delivery.py', startLine: 1, endLine: 2 };
+      },
+      context => {
+        const source = context.evidence.spans.find(span => span.path === 'delivery.py');
+        assert.ok(source);
+        return {
+          kind: 'answer',
+          claims: [{ claimId: 'delivery', kind: 'observation', text: 'Delivery returns the supplied message.', evidence: [{ evidenceId: source.evidenceId, range: source.range }] }],
+          limitations: [],
+        };
+      },
+    ],
+    new Map([
+      ['entry.py', 'def start():\n    return "entry"'],
+      ['delivery.py', 'def deliver(message):\n    return message'],
+    ]),
+    undefined,
+    { maxInputTokensPerCall: 230 },
+  );
+  const graph = createQuestionInvestigation({
+    ...f.options,
+    model: {
+      ...f.options.model,
+      counter: {
+        kind: 'controlled',
+        countRequest: serialized => {
+          const payload = JSON.parse(serialized) as VisibleContext;
+          return 100 + payload.evidence.spans.length * 90 + payload.observations.items.length * 60;
+        },
+      },
+    },
+  });
+  assert.ok(graph.ok);
+  const run = await graph.value.run('Explain the delivery flow.', control());
+  assert.equal(run.result.kind, 'answered');
+  assert.equal(run.turnUsage?.calls, 3);
+  if (run.result.kind === 'answered') assert.equal(run.result.citations[0]?.path, 'delivery.py');
+});
+
+test('model source presentation labels absolute lines without changing issued source bytes', async () => {
+  const lines = [...Array.from({ length: 70 }, () => '# prelude'), 'def deliver(message):', '', '    return message'];
+  const f = fixture([context => answer(context, ['delivery.py'])], new Map([['delivery.py', lines.join('\n')]]), [{ path: 'delivery.py', startLine: 71, endLine: 73, symbol: 'deliver' }]);
+  const graph = createQuestionInvestigation(f.options);
+  assert.ok(graph.ok);
+  const run = await graph.value.run('Explain the delivery definition.', control());
+  assert.equal(run.result.kind, 'answered');
+  const request = JSON.parse(f.requests[0]?.serialized ?? '{}') as { evidence: { spans: { excerpt: string; sourceLines?: { line: number; text: string }[] }[] } };
+  const span = request.evidence.spans[0];
+  assert.equal(span?.excerpt, lines.slice(70).join('\n'));
+  assert.deepEqual(span?.sourceLines, [
+    { line: 71, text: 'def deliver(message):' },
+    { line: 72, text: '' },
+    { line: 73, text: '    return message' },
+  ]);
+});
+
+for (const kind of ['list', 'search'] as const) {
+  test('unfitting fresh ' + kind + ' results stop before another provider dispatch', async () => {
+    const f = fixture([() => (kind === 'list' ? { kind, path: '.' } : { kind, query: 'return' })], undefined, undefined, { maxInputTokensPerCall: 150 });
+    const graph = createQuestionInvestigation({
+      ...f.options,
+      model: {
+        ...f.options.model,
+        counter: {
+          kind: 'controlled',
+          countRequest: serialized => {
+            const payload = JSON.parse(serialized) as VisibleContext;
+            return 100 + payload.evidence.spans.length * 20 + payload.observations.items.length * 100;
+          },
+        },
+      },
+    });
+    assert.ok(graph.ok);
+    const run = await graph.value.run('Inspect the available source.', control());
+    assert.equal(run.result.kind, 'blocked');
+    if (run.result.kind === 'blocked') assert.equal(run.result.reasonCode, 'context-limit');
+    assert.equal(f.requests.length, 1);
+    assert.equal(f.budget.snapshot().consumed.modelCalls, 1);
+    assert.equal(f.budget.snapshot().reserved.modelCalls, 0);
+  });
+}
+
+test('unfitting optional line labels retain raw source and valid citation authority', async () => {
+  const f = fixture([context => answer(context, ['entry.py'])], undefined, undefined, { maxInputTokensPerCall: 150 });
+  const graph = createQuestionInvestigation({
+    ...f.options,
+    model: {
+      ...f.options.model,
+      counter: {
+        kind: 'controlled',
+        countRequest: serialized => {
+          const payload = JSON.parse(serialized) as { evidence: { spans: { sourceLines?: unknown }[] } };
+          return 100 + payload.evidence.spans.length * 20 + (payload.evidence.spans.some(span => span.sourceLines !== undefined) ? 100 : 0);
+        },
+      },
+    },
+  });
+  assert.ok(graph.ok);
+  const run = await graph.value.run('Explain the entry point.', control());
+  assert.equal(run.result.kind, 'answered');
+  const payload = JSON.parse(f.requests[0]?.serialized ?? '{}') as { evidence: { spans: { excerpt: string; sourceLines?: unknown }[] } };
+  assert.equal(payload.evidence.spans[0]?.excerpt, f.texts.get('entry.py'));
+  assert.equal(payload.evidence.spans[0]?.sourceLines, undefined);
+  assert.equal(f.requests[0]?.inputTokens, 120);
+  if (run.result.kind === 'answered') assert.equal(run.result.citations[0]?.originalByteDigest, digest(f.texts.get('entry.py') ?? ''));
+});
 
 test('investigation delivers guarded ranked evidence with final citations through the actual graph', async () => {
   const f = fixture([context => answer(context, ['entry.py'])]);
@@ -1937,7 +2114,10 @@ test('a malicious final claim canary is suppressed without leaking or final sour
 
 test('direct continuation validates bounded indexed arrays without asking for their iterators', async () => {
   const f = fixture([context => answer(context, ['entry.py'])]);
-  const conversation = [{ role: 'user' as const, text: 'Indexed turn' }];
+  const conversation = [
+    { role: 'user' as const, text: 'Indexed turn' },
+    { role: 'assistant' as const, outcome: 'answered' as const, text: 'Done' },
+  ];
   const sourceReferences: [] = [];
   for (const array of [conversation, sourceReferences]) {
     Object.defineProperty(array, Symbol.iterator, { get: () => assert.fail('borrowed iterator must not run') });
@@ -1971,7 +2151,7 @@ test('continuation control characters are rejected before repository work', asyn
 });
 
 for (const reuse of [false, true]) {
-  test('definition hint reflects saved span re-admission: ' + reuse, async () => {
+  test('definition hint ignores saved span metadata: ' + reuse, async () => {
     const lines = ['def calculate():', ...Array.from({ length: 79 }, (_, i) => '    value_' + i + ' = ' + i)];
     const body = lines.join('\n');
     const f = fixture([context => answer(context, ['long.py'])], new Map([['long.py', body]]), [{ path: 'long.py', startLine: 61, endLine: 80, symbol: 'calculate', definitionEnd: 80 }]);
@@ -2003,12 +2183,12 @@ for (const reuse of [false, true]) {
     const sent = JSON.parse(f.requests[0]?.serialized ?? '{}') as VisibleContext;
     assert.equal(
       sent.evidence.spans.some(span => span.range.startLine === 1 && span.range.endLine === 60),
-      reuse,
+      false,
     );
     const hints = sent.observations.items.map(item => JSON.parse(item) as { kind: string; nextRead: unknown }).filter(item => item.kind === 'definition-continuation');
     assert.deepEqual(
       hints.map(hint => hint.nextRead),
-      reuse ? [] : [{ kind: 'read', path: 'long.py', startLine: 1, endLine: 60 }],
+      [{ kind: 'read', path: 'long.py', startLine: 1, endLine: 60 }],
     );
   });
 }
@@ -2021,12 +2201,15 @@ test('session projection trims oldest optional turns to the direct graph limit',
     intent: 'Explain start.',
     constraints: ['Read source'],
     pendingClarification: 'Which entry?',
-    conversation: Array.from({ length: 1001 }, (_, i) => ({ role: 'user' as const, text: 'Turn ' + i })),
+    conversation: Array.from({ length: 501 }, (_, i) => [
+      { role: 'user' as const, text: 'Turn ' + i },
+      { role: 'assistant' as const, outcome: 'answered' as const, text: 'Reply' },
+    ]).flat(),
   };
   assert.deepEqual(createQuestionInvestigation({ ...f.options, continuation: { context } }), { ok: false, reasonCode: 'invalid-config' });
   const projected = projectQuestionSession(context, f.profile.runtime.maxConversationBytes);
   assert.ok(projected);
-  assert.deepEqual(projected, { ...context, conversation: context.conversation.slice(1) });
+  assert.deepEqual(projected, { ...context, conversation: context.conversation.slice(2) });
   assert.ok(createQuestionInvestigation({ ...f.options, continuation: { context: projected } }).ok);
 });
 
@@ -2071,6 +2254,26 @@ test('host-verified static absence delivers scoped not-found while refusing part
     const rendered = renderValidatedQuestionNotFound(absentRun.result.receipt, absentRun.result.explanation);
     assert.ok(rendered?.includes('không tìm thấy trong repo'));
     assert.ok(rendered?.includes('`entry.py`') && rendered?.includes('`process.py`'));
+  }
+
+  // Continuation may guide semantic discovery, but absence authority belongs to the current question alone.
+  for (const question of ['Where is encrypt_order defined?', 'What about now?']) {
+    const continued = fixture([() => ({ kind: 'absence', explanation: 'Attempt scoped absence.' })], texts);
+    const graph = createQuestionInvestigation({
+      ...continued.options,
+      staticLookup: 'encrypt_order',
+      index: makeComplete(continued),
+      continuation: {
+        context: { taskId: 'task', binding: continued.options.identity.binding, intent: 'Locate encrypt_order.', constraints: [], pendingClarification: null, conversation: [] },
+        sourceReferences: [],
+      },
+    });
+    assert.ok(graph.ok);
+    const run = await graph.value.run(question, control());
+    if (question.includes('encrypt_order')) {
+      assert.equal(run.result.kind, 'not-found');
+      if (run.result.kind === 'not-found') assert.equal(run.result.receipt.normalizedQueryDigest, computeAbsenceQueryDigest(question));
+    } else assert.equal(run.result.kind, 'insufficient-evidence', 'history cannot establish current-question static eligibility');
   }
 
   // 2. Partial coverage cannot deliver not-found
@@ -2524,3 +2727,47 @@ test('real on-disk index reuses unchanged vectors across physical restart and up
     }
   }
 });
+
+for (const phase of ['rewrite', 'rewrite clarification', 'answer clarification', 'read'] as const)
+  test('last available call closes the durable ledger before subsequent work: ' + phase, async () => {
+    const prompt = { question: 'Which recovery?', explanation: 'The referent is unclear.', unresolvedReferents: ['task', 'process'] };
+    const limit = phase.startsWith('rewrite') ? 1 : 2;
+    const f = fixture(
+      [() => (phase === 'read' ? { kind: 'read', path: 'process.py', startLine: 1, endLine: 2 } : { kind: 'clarify', ...prompt })],
+      undefined,
+      undefined,
+      { maxModelCalls: limit },
+      phase === 'rewrite clarification' ? { kind: 'clarification', ...prompt } : undefined,
+    );
+    let runs = 0;
+    const options = {
+      sessionId: 'session',
+      pricing: { inputMicrosPerMillionTokens: 0, outputMicrosPerMillionTokens: 0 },
+      run: (request: QuestionSessionRunRequest, bounded: QuestionRepositoryOperationControl) => {
+        runs++;
+        return runSessionFixture(f, request, bounded);
+      },
+    };
+    const made = openSession(options);
+    assert.ok(made.ok);
+    const result = await made.value.startTask(
+      { taskId: 'task', question: 'Explain process.', binding: f.options.identity.binding, configDigest: f.options.identity.configDigest, profile: f.profile },
+      control(),
+    );
+    assert.ok(result.status === 'completed' && result.result.kind === 'budget-exhausted' && result.result.reasonCode === 'model-limit');
+    const { captureQuestionSession } = await import('../../../src/questions/session-recovery.ts');
+    const restore = captureQuestionSession(made.value);
+    assert.ok(restore);
+    const restored = openSession({ ...options, durability: { restore, persist: async () => undefined } });
+    assert.ok(restored.ok);
+    for (const session of [made.value, restored.value]) {
+      const budget = session.snapshot().budget;
+      assert.equal(budget?.consumed.modelCalls, limit);
+      assert.equal(budget?.status, 'exhausted');
+      assert.equal(budget?.consumed.retrievalQueries, limit - 1);
+      assert.equal(budget?.consumed.clarificationRounds, 0);
+      assert.ok(!f.guarded.reads.includes('process.py'));
+      assert.deepEqual(await session.continueTask({ taskId: 'task', turnId: result.turnId, question: 'Try again' }, control()), { status: 'refused', reasonCode: 'budget-closed' });
+    }
+    assert.equal(runs, 1);
+  });

@@ -53,7 +53,7 @@ export class ApprovalJournalControl {
   private write(changes: Pick<ControlRecordV02, 'mode' | 'holdRef' | 'holdEventDigest'>): void {
     const next = { ...this.head, ...changes, controlVersion: this.head.controlVersion + 1, epoch: this.head.epoch + 1 };
     if (!Number.isSafeInteger(next.controlVersion) || !Number.isSafeInteger(next.epoch)) throw new Error('shared-control-exhausted');
-    writeJsonAtomic(this.state.statePath(this.taskId, 'control.json'), next);
+    this.state.writeControlLockedSync(this.taskId, next);
     this.head = next;
   }
 

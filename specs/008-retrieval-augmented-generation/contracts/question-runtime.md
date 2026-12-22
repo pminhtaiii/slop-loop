@@ -1,5 +1,7 @@
 # Read-only question runtime — repository-question/1
 
+The [final decision](decisions.md) keeps this contract frozen. Multiple claim references may cite different subranges of the same issued span. Each still requires independent range and identity validation. Offline evaluation cannot issue evidence or change runtime state.
+
 ## Entry and ownership
 
 Initial delivery was an internal library. The 2026-12-06 amendment adds the [host](runtime-integration.md), [durable sessions](durable-sessions.md) and [HTTP API](http-api.md) while retaining the existing library surface. Host `openSession`, `submitQuestion`, `continueTask`, `startTask`, `switchRepository`, `compactSession`, `cancelTask`, `closeSession` use validated inputs. Model cannot invoke lifecycle/configuration methods. One in-flight turn per session; concurrent submission returns busy without effects. Runtime contracts/validators live in `src/contracts/questions/`; model, graph, budget, session, evidence and presentation implementations in `src/questions/`.
@@ -55,3 +57,7 @@ Contracts malformed inputs/decision/usage, unknown tools, injection, forbidden e
 ## Retrieval and scoped absence
 
 After question/binding admission and before supplemental investigation, the host queries the committed compatible generation, freezes the final hybrid ranking for evaluation, and admits bounded source evidence through the guarded reader. Subsequent source reads do not alter that ranking. Index/query embedding work and candidate reads require finite admission budgets and cancellation. A missing or stale generation has a typed unavailable/stale outcome. A model may propose an absence investigation; only the host can issue scoped not-found using current matching generation and complete guarded coverage for the specific lookup. Keep clarification and incomplete outcomes for uncertainty. The citation validator checks source/authority, while semantic review evaluates support without requiring a literal keyword in the excerpt.
+
+## Post-acceptance conversation revision (2026-12-13)
+
+T043 supersedes assembled goal limits and automatic historical reads. Retain the 65536-byte ceiling separately for the original question and standalone retrieval text. Use the same accounted model and deadline for exactly one rewrite per admitted session turn. Accept only closed JSON variants {kind:"unchanged"}, {kind:"rewritten",query:string} or {kind:"clarification",question:string,explanation:string,unresolvedReferents:string[]}. Require safe nonempty bounded fields, history for rewrites, preserved explicit code identifiers and grounded references. Reject invalid responses without fallback. Clarification consumes the existing round allowance and ends before ranking. Pass a distinct rewrite as advisory metadata only. Rank once using the resolved text and reread hits under current guards. Retain mandatory constraints and recent whole exchanges within existing limits. No summaries or previous evidence. Semantic equivalence beyond structural checks requires live assessment.

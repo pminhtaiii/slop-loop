@@ -85,6 +85,7 @@ export interface ControlledReviewVerdict {
 }
 
 export interface ControlledFixtureOptions {
+  readonly wrapModel?: boolean;
   readonly taskState?: Partial<TaskState> | undefined;
   /** Initial owner-issued fix-plan decision; defaults to pending for the approval barrier fixtures. */
   readonly initialPlanDecision?: 'approved' | 'pending' | 'rejected' | undefined;
@@ -306,7 +307,12 @@ export async function controlledGeneratedPlanFixture(options: ControlledFixtureO
     }),
     { providerRole: 'reviewer' as const },
   );
-  const agent = createCoderAgentV02({ model, repository: repositoryPort, budget: { ...BUDGET, maxReplans: options.maxReplans ?? BUDGET.maxReplans }, guardedRead });
+  const agent = createCoderAgentV02({
+    model: options.wrapModel ? { provenance: model.provenance, propose: model.propose.bind(model) } : model,
+    repository: repositoryPort,
+    budget: { ...BUDGET, maxReplans: options.maxReplans ?? BUDGET.maxReplans },
+    guardedRead,
+  });
   let admissionId = 0;
   const trustedExpectedContext = route.config.trustedExpectedContext;
   if (!trustedExpectedContext) throw new Error('Controlled route is missing its trusted expected context');

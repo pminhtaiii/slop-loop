@@ -15,8 +15,13 @@ import {
 } from '../../../src/foundation/docker-workspace-provisioning.ts';
 import type { StructuredSpawn } from '../../../src/foundation/docker-controller.ts';
 import { callPinnedHost } from '../../../src/foundation/docker-spawn.ts';
+import { observeIssuedDockerCalls } from '../../../src/foundation/docker-issued-call-observer.ts';
 import { createControlledDockerHost, issueIsolatedDockerHost, pinnedHostOf, type PinnedDockerHost } from '../../../src/foundation/docker-workspace-host.ts';
 import type { DurableStore } from '../../../src/persistence/store.ts';
+import { createDockerOwnedLifecycle, isDockerOwnedLifecycle } from '../../../src/foundation/docker-owned-lifecycle.ts';
+import { computeWorkspaceVolumeIds } from '../../../src/foundation/docker-workspace-policy.ts';
+import { initializeWorkspaceAuthority, type WorkspaceRecipientHandle } from '../../../src/persistence/adapters/workspace-operation-authority.ts';
+import { BINDING, FIXTURE_IMAGE, openStore, seedFixture } from '../support/uc03/workspace-operation-authority-child.ts';
 
 const ID = 'a'.repeat(64);
 const hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
@@ -43,7 +48,8 @@ function fixture() {
       Set-Acl -LiteralPath $path -AclObject $acl;
     `,
       ],
-      { input: root, windowsHide: true, timeout: 5000 },
+      // PowerShell startup under parallel worker load can exceed five seconds before ACL setup starts.
+      { input: root, windowsHide: true, timeout: 60_000 },
     );
     assert.equal(preparation.status, 0, 'disposable trusted parent preparation');
   }
@@ -187,6 +193,158 @@ test('G1 issuance: original capability loads through a new operator and stays co
   }
 });
 
+test('G1 readiness reads: exactly the version and image-id forms are observations; every near variant needs a scope and is refused', async () => {
+  const f = fixture();
+  try {
+    const capability = await provisionWorkspace(createControlledWorkspaceProvisioner(f.config, f.transport));
+    assert.ok('kind' in capability);
+    const pinned = pinnedHostOf(await issueIsolatedDockerHost(undefined, { baseDir: f.config.selectedStore } as DurableStore, capability));
+    assert.ok(pinned);
+    const options = { timeoutMs: 100, maxOutputBytes: 100 };
+    const image = `sha256:${'2'.repeat(64)}`;
+    for (const args of [
+      ['version', '--format', '{{.Server.Version}}'],
+      ['image', 'inspect', '--format', '{{.Id}}', image],
+    ]) {
+      const before = f.calls.length;
+      assert.notEqual(await callPinnedHost(pinned, args, options), null, args.join(' '));
+      // The issued daemon verifies its own identity first; the read itself is issued exactly once.
+      assert.equal(f.calls.slice(before).filter(call => JSON.stringify(call.slice(-args.length)) === JSON.stringify(args)).length, 1);
+    }
+    for (const args of [
+      ['version'],
+      ['version', '--format'],
+      ['version', '--format', '{{json .}}'],
+      ['version', '--format', '{{.Server.Version}}', '--short'],
+      ['version', '--format', '{{.Server.Version}}', 'extra'],
+      ['version', '--short', '{{.Server.Version}}'],
+      ['image', 'inspect', image],
+      ['image', 'inspect', '--format', '{{.Id}}'],
+      ['image', 'inspect', '--format', '{{json .}}', image],
+      ['image', 'inspect', '--format', '{{.Id}}', image, 'extra'],
+      ['image', 'inspect', '--format', '{{.Id}}', '--force'],
+      ['image', 'inspect', '--format', '{{.Id}}', ''],
+      ['image', 'rm', image],
+      ['image', 'rm', '--format', '{{.Id}}', image],
+      ['image', 'ls'],
+      ['image', 'ls', '--format', '{{.Id}}'],
+      ['image', 'pull', image],
+      ['image', 'load'],
+    ]) {
+      const before = f.calls.length;
+      assert.equal(await callPinnedHost(pinned, args, options), null, args.join(' '));
+      assert.equal(f.calls.length, before, `no Docker call for: ${args.join(' ')}`);
+    }
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('G1 issued-call observer: it sees only the argv of calls actually issued and cannot widen, refuse or alter any decision', async () => {
+  const f = fixture();
+  try {
+    const capability = await provisionWorkspace(createControlledWorkspaceProvisioner(f.config, f.transport));
+    assert.ok('kind' in capability);
+    const pinned = pinnedHostOf(await issueIsolatedDockerHost(undefined, { baseDir: f.config.selectedStore } as DurableStore, capability));
+    assert.ok(pinned);
+    const options = { timeoutMs: 100, maxOutputBytes: 100 };
+    const image = `sha256:${'2'.repeat(64)}`;
+    const allowed = [
+      ['version', '--format', '{{.Server.Version}}'],
+      ['image', 'inspect', '--format', '{{.Id}}', image],
+    ];
+    // Without a scope an effect or a near variant of a read is refused; this must not change once observed.
+    const refused = [['container', 'create', 'anything'], ['volume', 'create', 'v'], ['version'], ['image', 'inspect', image], ['container', 'rm', '--force', ID]];
+    const decide = async () => [...allowed, ...refused].map(async args => (await callPinnedHost(pinned, args, options)) !== null);
+    const before = await Promise.all(await decide());
+    assert.deepEqual(before, [true, true, false, false, false, false, false]);
+    const seen: string[][] = [];
+    const frozen: boolean[] = [];
+    const appended: boolean[] = [];
+    const stop = observeIssuedDockerCalls(capability, args => {
+      seen.push([...args]);
+      frozen.push(Object.isFrozen(args));
+      // A hostile observer cannot append to the argv the transport receives, and a throwing one never fails the call.
+      appended.push(Reflect.set(args, args.length, '--privileged'));
+      throw new Error('OBSERVER_FAILED');
+    });
+    const callsBefore = f.calls.length;
+    const after = await Promise.all(await decide());
+    assert.deepEqual(after, before, 'the same calls are allowed and refused with an observer');
+    assert.deepEqual(
+      [frozen, appended],
+      [
+        [true, true],
+        [false, false],
+      ],
+    );
+    // Only issued calls are reported, as bare argv: no host, TLS or endpoint option, and nothing that was refused.
+    assert.deepEqual(seen, allowed);
+    assert.equal(
+      seen.flat().some(arg => arg.startsWith('--') && arg !== '--format'),
+      false,
+    );
+    for (const args of allowed) assert.ok(f.calls.slice(callsBefore).some(call => JSON.stringify(call.slice(-args.length)) === JSON.stringify(args) && !call.includes('--privileged')));
+    assert.equal(
+      f.calls.slice(callsBefore).some(call => ['container', 'volume'].includes(call.find(arg => !arg.startsWith('--')) ?? '') && call.includes('create')),
+      false,
+    );
+    stop();
+    seen.length = 0;
+    assert.notEqual(await callPinnedHost(pinned, allowed[0] ?? [], options), null);
+    assert.deepEqual(seen, [], 'a stopped observer sees nothing');
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('G1 issued-call observer: an observer that holds the owning lifecycle stops the call before it reaches the transport', async () => {
+  const f = fixture();
+  try {
+    await seedFixture(f.config.selectedStore);
+    const capability = await provisionWorkspace(createControlledWorkspaceProvisioner(f.config, f.transport));
+    assert.ok('kind' in capability);
+    const store = openStore(f.config.selectedStore);
+    const host = await issueIsolatedDockerHost(undefined, store, capability);
+    const pinned = pinnedHostOf(host);
+    assert.ok(pinned && !('status' in host));
+    const binding = { ...BINDING, daemon: { endpoint: pinned.endpoint, identity: pinned.daemonIdentity } };
+    const initialized = await initializeWorkspaceAuthority(store, binding);
+    const { repoVolumeId, scratchVolumeId } = computeWorkspaceVolumeIds(binding.taskId, binding.workspaceId);
+    const profile = {
+      profileId: FIXTURE_IMAGE.label,
+      image: FIXTURE_IMAGE.base,
+      imageDigest: FIXTURE_IMAGE.imageId,
+      user: '1000:1000',
+      readOnlyRootFilesystem: true,
+      network: 'none' as const,
+      limits: { timeoutMs: 60_000, maxMemoryBytes: 536_870_912, maxCpuCores: 1, maxPids: 64, maxOutputBytes: 65_536 },
+      mounts: [
+        { source: repoVolumeId, target: '/workspace/repo', readOnly: true },
+        { source: scratchVolumeId, target: '/workspace/scratch', readOnly: false },
+      ],
+    };
+    const lifecycle = await createDockerOwnedLifecycle({ store, binding, recipient: (initialized as { handle: WorkspaceRecipientHandle }).handle, host, profile });
+    assert.ok(isDockerOwnedLifecycle(lifecycle));
+    const options = { timeoutMs: 100, maxOutputBytes: 100 };
+    const created = (name: string) => f.calls.some(call => call.includes('volume') && call.includes('rm') && call.includes(name));
+    await assert.rejects(
+      lifecycle.withOperation('observer-hold', async scope => {
+        assert.notEqual(await callPinnedHost(pinned, ['volume', 'rm', 'first-volume'], options, scope), null, 'an unobserved effect inside the open scope is issued');
+        assert.equal(created('first-volume'), true);
+        // The observer runs after the scope was checked; the lifecycle it holds no longer owns the call.
+        const stop = observeIssuedDockerCalls(capability, () => lifecycle.hold('observer-hold'));
+        assert.equal(await callPinnedHost(pinned, ['volume', 'rm', 'second-volume'], options, scope), null, 'the call is refused once the observer closed the scope');
+        stop();
+        assert.equal(created('second-volume'), false, 'no transport call follows the hold');
+      }),
+      /^Error: WORKSPACE_EFFECT_UNRESOLVED/u,
+    );
+  } finally {
+    f.cleanup();
+  }
+});
+
 test('G1 raw-host: forged and copied transport facts cannot invoke Docker; genuine effects still require a B operation', async () => {
   let calls = 0;
   const spawn: StructuredSpawn = async () => {
@@ -216,6 +374,7 @@ test('G1 lifetime: changed retained start permanently holds capability and fresh
     const issued = readFileSync(join(f.config.authorityRoot, '05-issued.json'));
     f.facts.startedAt = '2026-12-09T02:03:04.000000Z';
     assert.equal(await pinned.verify(), 'provisioning-lifetime-held');
+    assert.deepEqual(JSON.parse(readFileSync(join(f.config.authorityRoot, '06-held.json'), 'utf8')), { schema: 1, reason: 'original-lifetime-held', cause: 'original-verification-failed' });
     f.facts.startedAt = '2026-12-09T01:02:03.000000Z';
     assert.equal(await pinned.verify(), 'provisioning-lifetime-held');
     assert.equal('status' in (await loadWorkspaceProvisioning(createControlledWorkspaceProvisioner(f.config, f.transport))), true);

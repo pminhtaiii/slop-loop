@@ -11,6 +11,7 @@ import { isCanonicalRelativePath } from '../../src/contracts/questions/validatio
 import { COUNTER_KEYS } from '../../src/questions/budget-ledger-counters.ts';
 import { freezeQuestionEvaluation, questionEvaluationDigest, QUESTION_CASE_VERSION, QUESTION_EVALUATION_CATEGORIES, QUESTION_EVALUATION_VERSION, QUESTION_PROFILE_VERSION } from './types.ts';
 import type { QuestionEvaluationCaseV1, QuestionEvaluationProfileV1, QuestionPublicEvaluationCaseV1, QuestionEvaluationValidation, QuestionEvaluationReportV1 } from './types.ts';
+import { LIVE_REPORT_NOT_RUN_REASONS, validateHeldOutBinding, validateTurnUsage } from './validation-live.ts';
 
 function requireValue(value: unknown): asserts value {
   if (!value) throw new TypeError('Invalid evaluation input');
@@ -152,7 +153,7 @@ function evaluationCase(input: unknown): QuestionEvaluationCaseV1 {
 }
 function profile(input: unknown): QuestionEvaluationProfileV1 {
   const item = object(input, ['profileVersion', 'profileId', 'profileDigest', 'purpose', 'ioChunkBytes', 'profile']);
-  requireValue(item['profileVersion'] === QUESTION_PROFILE_VERSION && item['purpose'] === 'controlled-fixture');
+  requireValue(item['profileVersion'] === QUESTION_PROFILE_VERSION && (item['purpose'] === 'controlled-fixture' || item['purpose'] === 'live-large'));
   id(item['profileId']);
   integer(item['ioChunkBytes'], true);
   requireValue(validateQuestionBudgetProfile(item['profile']).ok);
@@ -205,7 +206,7 @@ function observation(input: unknown, report: Record<string, unknown>): void {
   const item = object(
     input,
     ['observationDigest', 'turnIndex', 'identity', 'outcome', 'resultDigest', 'durationMs', 'usage', 'budget', 'evidence', 'diagnostics', 'artifact', 'checks'],
-    ['retrieval', 'absenceReceipt'],
+    ['retrieval', 'absenceReceipt', 'turnUsage', 'rateLimitWaitMs'],
   );
   const identity = validateQuestionIdentity(item['identity']);
   requireValue(identity.ok);
@@ -220,6 +221,8 @@ function observation(input: unknown, report: Record<string, unknown>): void {
   integer(item['durationMs']);
   const usage = validateQuestionUsage(item['usage']);
   requireValue(usage.ok);
+  if (item['turnUsage'] !== undefined) validateTurnUsage(item['turnUsage'], requireValue, object, integer);
+  if (item['rateLimitWaitMs'] !== undefined) integer(item['rateLimitWaitMs']);
   budget(item['budget']);
   artifact(item['artifact']);
   const evidence = array(item['evidence']);
@@ -264,28 +267,33 @@ function observation(input: unknown, report: Record<string, unknown>): void {
   matchingDigest(item, 'observationDigest');
 }
 function report(input: unknown): QuestionEvaluationReportV1 {
-  const item = object(input, [
-    'reportVersion',
-    'experimentId',
-    'caseId',
-    'caseDigest',
-    'category',
-    'sizeBand',
-    'required',
-    'repositoryId',
-    'repositoryDigest',
-    'rubricDigest',
-    'profileId',
-    'profileDigest',
-    'bindings',
-    'repetition',
-    'tier',
-    'status',
-    'reasonCode',
-    'turnBindings',
-    'observations',
-  ]);
+  const item = object(
+    input,
+    [
+      'reportVersion',
+      'experimentId',
+      'caseId',
+      'caseDigest',
+      'category',
+      'sizeBand',
+      'required',
+      'repositoryId',
+      'repositoryDigest',
+      'rubricDigest',
+      'profileId',
+      'profileDigest',
+      'bindings',
+      'repetition',
+      'tier',
+      'status',
+      'reasonCode',
+      'turnBindings',
+      'observations',
+    ],
+    ['heldOutBinding'],
+  );
   requireValue(item['reportVersion'] === QUESTION_EVALUATION_VERSION);
+  if (item['heldOutBinding'] !== undefined) validateHeldOutBinding(item['heldOutBinding'], requireValue, object, digest, integer);
   ['experimentId', 'caseId', 'repositoryId', 'profileId'].forEach(key => id(item[key]));
   ['caseDigest', 'repositoryDigest', 'rubricDigest', 'profileDigest'].forEach(key => digest(item[key]));
   oneOf(item['category'], QUESTION_EVALUATION_CATEGORIES);
@@ -307,14 +315,7 @@ function report(input: unknown): QuestionEvaluationReportV1 {
   });
   const observations = array(item['observations'], 128);
   if (item['status'] === 'not-run') {
-    oneOf(item['reasonCode'], [
-      'live-prerequisites-unavailable',
-      'held-out-material-unavailable',
-      'held-out-isolation-unavailable',
-      'invalid-input',
-      'runtime-unavailable',
-      'artifact-policy-unavailable',
-    ]);
+    oneOf(item['reasonCode'], LIVE_REPORT_NOT_RUN_REASONS);
     requireValue(observations.length === 0);
   } else {
     requireValue(item['status'] === 'observed' && item['reasonCode'] === 'none' && observations.length > 0);

@@ -1,10 +1,12 @@
 /** Same-process console composition over one already-validated UC-03 readiness object. */
 
 import { createConsoleServer, type ConsoleAddress, type ConsoleApprovalPort, type ConsoleArtifact, type ConsoleUc01Port } from './console-server.ts';
+import type { ConsoleUc06Port } from './reviewer-http.ts';
 import { createEvaluationService, type EvaluationService, type ServiceControl } from './evaluation-service.ts';
 import { createUC03EvaluationGraph, type UC03EvaluationGraphRoute } from './evaluation-graph.ts';
 import { isAdmittedEvaluationProfile, type CatalogEntry, type EvaluationProfile } from './evaluation-profile.ts';
 import { catalogDigestOf } from './evaluation-profile-primitives.ts';
+import { createLangSmithTracer } from './langsmith-tracing.ts';
 import type { UC03ControlledHostReadiness, UC03HostReadiness } from './uc03-host-bootstrap.ts';
 
 type ReadyHost = Extract<UC03HostReadiness, { readonly status: 'ready' }> | Extract<UC03ControlledHostReadiness, { readonly status: 'controlled-ready' }>;
@@ -27,6 +29,7 @@ export interface EvaluationConsoleAssembly {
   readonly approval: ConsoleApprovalPort;
   readonly artifacts?: ReadonlyMap<string, ConsoleArtifact> | undefined;
   readonly uc01?: ConsoleUc01Port | undefined;
+  readonly uc06?: ConsoleUc06Port | undefined;
   readonly routesFor: (readiness: ReadyHost, catalog: readonly CatalogEntry[]) => ReadonlyMap<string, UC03EvaluationGraphRoute>;
   readonly customRoute?: UC03EvaluationGraphRoute | undefined;
   readonly operatorToken: () => string;
@@ -135,6 +138,7 @@ export async function createEvaluationConsoleHost(
   configuration: EvaluationConsoleConfiguration,
   factory: EvaluationConsoleFactory,
   operatorToken?: string,
+  trace = createLangSmithTracer(process.env),
 ): Promise<EvaluationConsoleHostResult> {
   let server: ReturnType<typeof createConsoleServer> | undefined;
   let closePromise: Promise<void> | undefined;
@@ -163,6 +167,7 @@ export async function createEvaluationConsoleHost(
       repositoryIds: assembly.repositoryIds,
       checkSetIds: assembly.checkSetIds,
       control: assembly.control,
+      trace,
       graph,
     });
     const token = operatorToken ?? assembly.operatorToken();
@@ -171,9 +176,14 @@ export async function createEvaluationConsoleHost(
     server = createConsoleServer({
       service,
       catalog: assembly.catalog,
+      profileId: assembly.profile.profileId,
+      model: assembly.profile.model,
+      repositoryIds: assembly.repositoryIds,
+      checkSetIds: assembly.checkSetIds,
       operatorToken: token,
       approval: assembly.approval,
       ...(assembly.uc01 === undefined ? {} : { uc01: assembly.uc01 }),
+      ...(assembly.uc06 === undefined ? {} : { uc06: assembly.uc06 }),
       ...(controlVersions === undefined ? {} : { controlVersions }),
       ...(assembly.artifacts === undefined ? {} : { artifacts: assembly.artifacts }),
       workflowReportLookup: {

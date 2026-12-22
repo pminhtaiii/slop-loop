@@ -1,5 +1,7 @@
 # Frontend HTTP API — question-http/1
 
+For examples see the [operator guide](../../../docs/api/uc02.md). Final [UC-02 acceptance](../checklists/live-quality-acceptance.md) covers the frozen version with exceptions. Offline regrading adds no route, response field, evidence authority or automatic retry.
+
 Approved Q6/Q7/Q10/Q11, 2026-12-06, with the subsequent Frontend Q10 amendment below. Implement using `node:http`, bound to loopback. Frontend uses same-origin or a dev proxy. Authenticated operator scope applies to every read and mutation; exact Host checks, and every POST requires an allowed Origin and `Content-Type: application/json` (optional charset parameter). Reject missing/disallowed Origin and non-JSON content types including `text/plain` before any lifecycle/storage/provider effect. No wildcard CORS, redirects or credential URLs. Operator token uses `x-operator-token`, supplied out of band, never query strings/logs/results. JSON body is bounded to 512 KiB while question text remains 65,536 UTF-8 bytes and all smaller conversation/token limits still apply. Lists/history have bounded opaque pagination. No streaming or network deployment is released.
 
 ## Routes

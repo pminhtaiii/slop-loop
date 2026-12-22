@@ -12,7 +12,7 @@ import { type RealTierAssembly, hostDeliveries } from './real-tier-assembly.ts';
 import { REAL_TIER_DELIVERY_CONTRACT } from './real-tier-owners.ts';
 import { retainedDiffSource } from './real-tier-task-producers.ts';
 import { entryOf, loadFixture, validateCustomTaskOverride } from './real-tier-fixture.ts';
-import { CorruptRecordError } from '../persistence/adapters/state-port-v02-storage.ts';
+import { CorruptRecordError } from '../persistence/adapters/state-operations.ts';
 import { TrustedHostSnapshotError } from './trusted-host-snapshot.ts';
 import { prepareUC03Host } from './uc03-host-bootstrap.ts';
 import { createWorkingCopyRoot, inspectWorkingCopy, withWorkingCopyRecord, workingCopyRoot, WorkingCopyInvalidError, WorkingCopyPublicationError } from './real-tier-working-copy.ts';

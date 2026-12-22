@@ -1,3 +1,7 @@
+import { executeRepair as postStudioRepair } from '../../../src/runtime/workspace-ui-repair-request.ts';
+import { DEFAULT_CONSOLE_TOKEN, withControlledConsole } from '../support/uc03/controlled-console-journey.ts';
+import { observeCommentary } from '../../../src/runtime/repair-commentary.ts';
+import type { BoundCommentaryUpdate } from '../../../src/runtime/specialist-commentary.ts';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -31,6 +35,7 @@ import {
 import { sha256Text } from '../../../src/uc01/contracts.ts';
 import { computeCanonicalSha256, computeCheckSetDigest, type ApprovalBinding, type StateTransitionOptions } from '../../../src/contracts/foundation/uc03.ts';
 import { validateTaskState } from '../../../src/contracts/foundation/uc03.ts';
+import { MemoryStatePortV02 } from '../support/uc03/memory-state.ts';
 import type { UC03CompletionContextRequest, UC03TrustedCompletion } from '../../../src/uc03/graph-types.ts';
 import { isSafeStorageId } from '../../../src/persistence/store.ts';
 import { askClarification, recordClarificationAnswer } from '../../../src/uc03/clarification.ts';
@@ -368,6 +373,17 @@ test('the controlled EvaluationService drives one bound graph run through owner 
     assert.equal(persisted.node, 'Review', 'the graph resolver reads the live owner state after the review transition');
     assert.equal(persisted.stateVersion + 1, input.state.stateVersion, 'the owner context is minted for the exact proposed Deliver CAS version');
     completionContexts.set(input.state.stateVersion, structuredClone(context));
+    let available = true;
+    const queued = new MemoryStatePortV02({ initialTaskState: persisted, transitionContextFor: () => (available ? context : undefined) });
+    let pending!: ReturnType<typeof queued.transition>;
+    await queued.getRecordStorage().store.locked(persisted.taskId, async () => {
+      pending = queued.transition(input.state, persisted.stateVersion);
+      available = false;
+    });
+    await assert.rejects(pending, /State transition validation failed/u);
+    assert.deepEqual(await queued.loadTask(persisted.taskId), persisted);
+    available = true;
+    assert.equal((await queued.transition(input.state, persisted.stateVersion)).outcome, 'COMPLETED');
     return structuredClone(record);
   };
   Object.assign(readiness.config, { completionContextFor });
@@ -755,23 +771,13 @@ test('a generated material replan reaches the controlled owner transaction and w
           assert.equal(current.replanCount, request.priorReplanCount);
           assert.equal(computeCanonicalSha256(request.candidatePlan), request.candidatePlanDigest);
 
-          const reservationId = await fixture.statePort.getUnderlying().reserve('task', 'replan', 1, request.proposalId);
           const renewedDecisionId = `renewed-${sha256Text(request.proposalId).slice(0, 24)}`;
           const planWithoutDecision = {
             ...request.candidatePlan,
             planVersion: request.priorPlanVersion + 1,
             decisionRef: undefined,
           };
-          const trustedReplan = {
-            replanReservation: {
-              proposalId: request.proposalId,
-              taskId: current.taskId,
-              configurationId: fixture.task.configId,
-              priorCount: request.priorReplanCount,
-              nextCount: request.expectedNextReplanCount,
-              reservationId,
-            },
-          };
+          assert.equal(request.expectedNextReplanCount, current.replanCount + 1);
           const investigate = {
             ...current,
             stateVersion: current.stateVersion + 1,
@@ -785,8 +791,7 @@ test('a generated material replan reaches the controlled owner transaction and w
             replanCount: request.expectedNextReplanCount,
             budgetLedgers: fixture.statePort.getLedgers(),
           };
-          transitionContexts.set(investigate.stateVersion, trustedReplan);
-          const investigated = await fixture.statePort.transition(investigate, current.stateVersion);
+          const { investigated, reservationId, trustedReplan } = await fixture.statePort.reserveReplanAndTransition(current, investigate, request.proposalId, fixture.task.configId);
           const renewedPlan = { ...planWithoutDecision, decisionRef: renewedDecisionId };
           const pendingBinding: ApprovalBinding = {
             decisionId: renewedDecisionId,
@@ -1054,7 +1059,27 @@ function assertRepairTraversal(fixture: ControlledFixture, repaired: Awaited<Ret
 
 test('a reviewer finding sends the controlled route back to Repair for a second patch', async () => {
   const probe = await controlledGeneratedPlanFixture({ reviewVerdict: REPAIR_VERDICTS });
-  const probeRepaired = await driveRepairRound(probe);
+  const updates: BoundCommentaryUpdate[] = [];
+  const probeRepaired = await observeCommentary(
+    'review-loop',
+    event => updates.push(event),
+    () => driveRepairRound(probe),
+  );
+  assert.deepEqual(
+    updates.filter(event => event.confirmedOutcome).map(event => event.text),
+    [
+      'Assigned to Investigator. Investigate the reported bug and propose a fix.',
+      'Handed off to Coder. Prepare the patch.',
+      'Handed off to Reviewer. Review the verified patch.',
+      'Review requested changes to the patch.',
+      'Handed off to Coder. Address the review findings.',
+      'Handed off to Reviewer. Review the verified patch.',
+    ],
+  );
+  assert.deepEqual(
+    updates.filter(event => !event.confirmedOutcome).map(event => [event.role, event.transition, event.fallback]),
+    [['coder', 'revision_requested', true]],
+  );
   assertRepairTraversal(probe, probeRepaired);
   // Without the owner completion record the repair run halts after both patches with its evidence intact.
   assert.equal(probeRepaired.outcome, 'IMPLEMENTED_UNVERIFIED', JSON.stringify({ reasons: probeRepaired.reasons, node: probeRepaired.state?.node }));
@@ -1205,7 +1230,7 @@ test('the clarification pair: an ask pauses with one claim, and an answered reco
   );
 });
 
-test('a substituted clarification answer is refused at the graph tier with zero model calls', async () => {
+test('a substituted clarification answer is refused at the graph tier with zero model calls', async context => {
   // Every other substitution row in this file mutates `goal`; this one mutates the clarification
   // `answerDigest`, which is the input §8 binds the resumed coder turn to. The generic graph reason
   // does not name the cause, so the row also asserts the validator code that produced it — otherwise
@@ -1232,8 +1257,7 @@ test('a substituted clarification answer is refused at the graph tier with zero 
   const substituted = structuredClone(answered.state) as { clarification?: { answer?: { answerDigest: string } } };
   assert.ok(substituted.clarification?.answer);
   substituted.clarification.answer.answerDigest = `sha256:${'0'.repeat(64)}`;
-  // The one non-validating write on this fixture; a re-transition would be refused at the seed.
-  fixture.statePort.getUnderlying().internalSetTask(substituted as typeof answered.state);
+  const substitutedRead = context.mock.method(readiness.ports.statePort, 'loadTask', async () => structuredClone(substituted));
   const validation = validateTaskState(substituted as typeof answered.state);
   assert.ok(!validation.ok && validation.errors.some(error => error.code === 'CLARIFICATION_ANSWER_DIGEST_MISMATCH'), JSON.stringify(validation));
 
@@ -1250,7 +1274,7 @@ test('a substituted clarification answer is refused at the graph tier with zero 
 
   // Positive sibling on the same fixture: restore the correct answer and the same invoke dispatches,
   // so the zero above is the refusal and not a branch that was never reached.
-  fixture.statePort.getUnderlying().internalSetTask(answered.state);
+  substitutedRead.mock.restore();
   const resumed = await runControlledUC03GraphV02(fixture.task, readiness.ports, readiness.config);
   assert.ok(resumed.state, JSON.stringify(resumed.reasons));
   assert.ok(fixture.modelCalls.length >= 1, JSON.stringify({ modelCalls: fixture.modelCalls, reasons: resumed.reasons }));
@@ -1339,7 +1363,7 @@ test('an uncertain provider dispatch stops the run without a completion record',
   assert.equal(state?.plan, undefined, 'an uncertain dispatch must not persist a plan');
 });
 
-test('a substituted authoritative task is refused, with a positive sibling on the same fixture', async () => {
+test('a substituted authoritative task is refused, with a positive sibling on the same fixture', async context => {
   const fixture = await controlledGeneratedPlanFixture({ taskState: { node: 'NeedsInfo', nextAction: 'request-info' } });
   const readiness = prepareControlledUC03Host(fixture.host.inputs);
   assert.equal(readiness.status, 'controlled-ready');
@@ -1351,7 +1375,7 @@ test('a substituted authoritative task is refused, with a positive sibling on th
 
   const authoritative = await fixture.statePort.loadTask(fixture.task.taskId);
   assert.ok(authoritative);
-  fixture.statePort.getUnderlying().internalSetTask({ ...structuredClone(authoritative), goal: 'A substituted goal the supplied task does not carry' });
+  context.mock.method(readiness.ports.statePort, 'loadTask', async () => ({ ...structuredClone(authoritative), goal: 'A substituted goal the supplied task does not carry' }));
   const refused = await runControlledUC03GraphV02(fixture.task, readiness.ports, readiness.config);
   assert.equal(refused.outcome, 'INCOMPLETE');
   assert.ok(refused.reasons.includes('Authoritative task state does not match the supplied task'), JSON.stringify(refused.reasons));
@@ -1590,4 +1614,211 @@ test('the baseline producers refuse an absent owner fact instead of inventing on
   const binding = { taskId: 'task-1', workspaceId: 'ws-1', repositoryId: 'repo-1', baseRevision: DIGEST };
   await assert.rejects(() => retained.loadManifest(binding), /MISSING_FILE/u);
   await assert.rejects(() => retained.loadManifest({ ...binding, baseRevision: `sha256:${'e'.repeat(64)}` }), /REVISION_MISMATCH/u);
+});
+
+test('the authenticated console sends a complete finding alongside tool activity and keeps the same owner result for legacy readers', async () => {
+  const finding = 'The divisor may be zero.';
+  const firstResponse = {
+    proposalId: 'controlled-inspect-1',
+    content: JSON.stringify({
+      kind: 'inspect',
+      proposalId: 'controlled-inspect-1',
+      operation: 'read_file',
+      args: { path: 'src/calculator.py' },
+      commentary: { purpose: 'observation', text: finding },
+    }),
+  };
+  await withControlledConsole({ firstResponse }, async ({ origin, client, composed }) => {
+    const url = new URL('/api/experiments', origin);
+    const body = { source: { kind: 'catalog', caseIds: ['C01'] }, profileId: composed.profile.profileId, idempotencyKey: 'milestone-start' };
+    const headers = { origin, 'content-type': 'application/json' };
+    const denied = await postStudioRepair(url, headers, JSON.stringify(body), AbortSignal.timeout(30000), () => assert.fail('unauthorized progress'));
+    assert.equal(denied.status, 403);
+    await denied.text();
+    const updates: unknown[] = [];
+    const tools: string[] = [];
+    const response = await postStudioRepair(url, { ...headers, 'x-operator-token': DEFAULT_CONSOLE_TOKEN }, JSON.stringify(body), AbortSignal.timeout(30000), (_, operation, tool, update) => {
+      assert.ok(!JSON.stringify([operation, tool]).includes(finding));
+      if (typeof tool === 'string') tools.push(tool);
+      if (update) updates.push(update);
+    });
+    assert.equal(response.status, 200);
+    const legacy = await client.post('/api/experiments', body);
+    assert.equal(legacy.status, 200);
+    const experiment = legacy.body.result.experiment;
+    assert.equal(experiment.status, 'waiting-approval');
+    assert.deepEqual(JSON.parse(await response.text()).result.experiment, experiment);
+    assert.deepEqual(updates, experiment.commentary);
+    assert.equal(experiment.commentary?.filter(item => item.text === finding).length, 1);
+    assert.ok(tools.some(tool => tool.includes(':read-file:start:')));
+    assert.deepEqual(composed.fixture.modelCalls, ['coder:propose-plan', 'coder:propose-plan']);
+  });
+});
+
+import { createWorkspaceActivityRegistry } from '../../../src/runtime/workspace-ui-activity.ts';
+import { emitRepairOutcomeNotice, progressProjector } from '../../../src/runtime/workspace-ui-repair-projection.ts';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+
+test('authorized previews bypass replay and cursor even with a stalled subscriber and over 256 updates', async () => {
+  async function run(previews: boolean) {
+    const registry = createWorkspaceActivityRegistry({ now: () => 123, ids: () => 'act-1' });
+    const slot = registry.allocate({ workflow: 'repair', ownerScope: 'owner', bindingKey: 'binding' });
+    assert.ok(slot.ok);
+    const aid = slot.activityId;
+    let evicted = false;
+    const server = createServer((req, res) => {
+      registry.stream(req, res, aid, req.url === '/foreign' ? 'other' : 'owner');
+      if (req.url === '/slow') {
+        res.cork();
+        res.on('close', () => {
+          evicted = !res.writableEnded;
+        });
+      }
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const addr = server.address();
+    assert.ok(addr && typeof addr === 'object');
+    const base = 'http://127.0.0.1:' + addr.port;
+    const headers = { 'x-studio-preview': 'reader1' };
+    try {
+      assert.ok([403, 404].includes((await fetch(base + '/foreign', { headers })).status));
+      const slow = await fetch(base + '/slow', { headers });
+      const healthy = await fetch(base, { headers });
+      const wire = healthy.text();
+      const legacy = (await fetch(base)).text();
+      const project = progressProjector(registry, 'controlled', new Set());
+      const send = (update: unknown) => project(aid, 'experiment', undefined, undefined, update, false);
+      send({
+        runId: 'run',
+        role: 'runtime',
+        transition: 'assignment_start',
+        eventId: 'run:assign:1:investigator',
+        confirmedOutcome: true,
+        text: 'Assigned to Investigator. Investigate the reported bug and propose a fix.',
+      });
+      for (let turn = 1; turn <= 160; turn++) {
+        const message = { runId: 'run', role: 'investigator', turn, assignment: 1, preview: true, eventId: 'run:preview:1:' + turn + ':investigator' };
+        if (previews) {
+          send({ ...message, revision: 1, text: 'I will inspect the failure.' });
+          await new Promise(resolve => setImmediate(resolve));
+          send({ ...message, revision: 2, text: 'I will inspect the failure. I will trace the cause.' });
+          send({ ...message, revision: 1, text: 'I will inspect the failure.' });
+          send({ ...message, revision: 3, text: 'private' });
+          await new Promise(resolve => setImmediate(resolve));
+        }
+        if (!previews) await new Promise(resolve => setImmediate(resolve));
+        registry.emit(aid, { kind: 'progress', stage: 'confirmed', summary: 'Retained ' + turn });
+      }
+      registry.emit(aid, { kind: 'completed', stage: 'done', summary: 'Terminal' });
+      const frames = (await wire).split('\n\n').filter(Boolean);
+      const ephemeral = frames.filter(frame => frame.startsWith('event: preview'));
+      const bindings = frames.filter(frame => frame.startsWith('event: repair-run'));
+      assert.equal(bindings.length, previews ? 1 : 0);
+      if (previews) {
+        assert.ok(bindings[0] && ephemeral[0]);
+        assert.ok(frames.indexOf(bindings[0]) < frames.indexOf(ephemeral[0]));
+        assert.match(bindings[0], /"runId":"run"/u);
+        assert.doesNotMatch(bindings[0], /^id:|"text":/mu);
+      }
+      assert.equal(ephemeral.length, previews ? 320 : 0);
+      for (const frame of ephemeral) {
+        assert.doesNotMatch(frame, /^id:|private/mu);
+        assert.ok(Buffer.byteLength(frame + '\n\n') <= 4096);
+      }
+      assert.match(frames.at(-1) ?? '', /^id: 161\n.*Terminal/u);
+      const retained = await legacy;
+      assert.equal(frames.filter(frame => frame.startsWith('id:')).join('\n\n') + '\n\n', retained);
+      assert.equal(await (await fetch(base, { headers })).text(), retained);
+      for (let i = 0; i < 2; i++) assert.equal(await (await fetch(base, { headers: { ...headers, 'Last-Event-ID': '160' } })).text(), frames.at(-1) + '\n\n');
+      if (previews) assert.equal(evicted, true);
+      await slow.body?.cancel().catch(() => undefined);
+      return retained;
+    } finally {
+      registry.closeAll();
+      server.closeAllConnections();
+      server.close();
+    }
+  }
+  assert.equal(await run(true), await run(false));
+});
+
+test('confirmed Assistant clauses are ephemeral and leave the deterministic terminal record intact', async () => {
+  async function run(mode: 'whole' | 'stream' | 'cancel' | 'timeout' | 'unverified') {
+    const first = 'The repair is complete.';
+    const second = 'Verification succeeded.';
+    const cancel = new AbortController();
+    let late: ((text: string) => void) | undefined;
+    const registry = createWorkspaceActivityRegistry({
+      now: () => 123,
+      ids: () => 'answer',
+      ...(mode === 'whole'
+        ? {}
+        : {
+            controlledAnswer: {
+              timeoutMs: mode === 'timeout' ? 50 : 5000,
+              signal: cancel.signal,
+              async produce(write: (text: string) => void) {
+                late = write;
+                write('Private credential.');
+                write('Approval granted.');
+                write(first);
+                await new Promise(resolve => setImmediate(resolve));
+                if (mode === 'cancel') cancel.abort();
+                if (mode === 'timeout') await Promise.withResolvers<never>().promise;
+                write(second);
+                await new Promise(resolve => setImmediate(resolve));
+              },
+            },
+          }),
+    });
+    const slot = registry.allocate({ workflow: 'repair', ownerScope: 'owner', bindingKey: 'binding' });
+    assert.ok(slot.ok);
+    const id = slot.activityId;
+    const server = createServer((req, res) => registry.stream(req, res, id, 'owner'));
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const addr = server.address();
+    assert.ok(addr && typeof addr === 'object');
+    const read = async () => (await fetch('http://127.0.0.1:' + addr.port, { headers: { 'x-studio-preview': 'reader1' } })).text();
+    try {
+      const response = await fetch('http://127.0.0.1:' + addr.port, { headers: { 'x-studio-preview': 'reader1' } });
+      const wire = response.text();
+      const project = progressProjector(registry, 'controlled', new Set());
+      const send = (role: string, text: string, turn: number) =>
+        project(id, 'exp', undefined, undefined, { preview: true, role, runId: 'run', assignment: 1, turn, revision: 1, eventId: 'run:preview:1:' + turn + ':' + role, text }, false);
+      project(id, 'exp', undefined, undefined, { role: 'runtime', confirmedOutcome: true, transition: 'assignment_start', runId: 'run', eventId: 'run:assign:1:investigator' }, false);
+      send('assistant', first, 1);
+      send('investigator', 'I will inspect the failure.', 1);
+      await new Promise(resolve => setImmediate(resolve));
+      if (registry.completedAnswer) {
+        await registry.completedAnswer(id, 'exp', 'foreign', true);
+        assert.equal(late, undefined);
+        await registry.completedAnswer(id, 'exp', 'run', mode !== 'unverified');
+      }
+      late?.(second);
+      if (mode !== 'whole') send('investigator', 'I will trace the cause.', 999);
+      await new Promise(resolve => setImmediate(resolve));
+      emitRepairOutcomeNotice(registry, id, 'exp', 'completed');
+      registry.emit(id, { kind: 'completed', stage: 'deliver', summary: 'Completed.' });
+      const frames = (await wire).split('\n\n').filter(Boolean);
+      const drafts = frames.filter(frame => frame.startsWith('event: preview')).map(frame => JSON.parse(frame.slice(frame.indexOf('data: ') + 6)));
+      assert.deepEqual(
+        drafts.map(d => [d.kind, d.text]),
+        [['specialist', 'I will inspect the failure.'], ...(mode === 'whole' ? [] : [['answer', first]]), ...(mode === 'stream' ? [['answer', first + ' ' + second]] : [])],
+      );
+      const replay = await read();
+      assert.equal(replay, frames.filter(frame => frame.startsWith('id:')).join('\n\n') + '\n\n');
+      assert.equal(replay.match(/Confirmed outcome: completed\./gu)?.length, 1);
+      assert.doesNotMatch(replay, /The repair is complete|Verification succeeded|preview/u);
+      return replay;
+    } finally {
+      registry.closeAll();
+      server.closeAllConnections();
+      server.close();
+    }
+  }
+  const baseline = await run('whole');
+  for (const mode of ['stream', 'cancel', 'timeout', 'unverified'] as const) assert.equal(await run(mode), baseline);
 });

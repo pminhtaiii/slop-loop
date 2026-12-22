@@ -33,7 +33,7 @@ import {
   text,
 } from './evaluation-profile-primitives.ts';
 import type { CatalogEntry, EvaluationLimits, EvaluationPricing, EvaluationProfile } from './evaluation-profile-types.ts';
-import { DEFAULT_REAL_TIER_ENDPOINT, PROFILE_SCHEMA, type RealTierImage, type RealTierProfile, type RealTierRunLimits } from './real-tier-profile.ts';
+import { confirmedFreeProfile, DEFAULT_REAL_TIER_ENDPOINT, PROFILE_SCHEMA, type RealTierImage, type RealTierProfile, type RealTierRunLimits } from './real-tier-profile.ts';
 
 export const REAL_TIER_PROFILE_ID = 'uc03-runtime-evaluation-v1' as const;
 export const REAL_TIER_ADAPTER_VERSIONS: readonly string[] = Object.freeze(['uc03-real-tier/1']);
@@ -173,7 +173,7 @@ function verifyRealTierProfile(value: unknown): VerifiedRealProfile {
   const model = text(ep.model, `${p}.endpoint.model`, 128);
   if (!isModelId(model)) deny('INVALID_MODEL', `${p}.endpoint.model`);
 
-  const pricing = pricingOf(rec.pricing, `${p}.pricing`);
+  const pricing = pricingOf(rec.pricing, `${p}.pricing`, confirmedFreeProfile(value));
   const rl = keysOf(rec.runLimits, RUN_LIMIT_KEYS, `${p}.runLimits`);
   const runLimits: RealTierRunLimits = Object.freeze({
     perRunInputTokens: positiveInteger(rl.perRunInputTokens, `${p}.runLimits.perRunInputTokens`, 'INVALID_LIMIT'),

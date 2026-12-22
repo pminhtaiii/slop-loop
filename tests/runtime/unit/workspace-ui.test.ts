@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { parseWorkspaceUiArgs, startWorkspaceUiServer } from '../../../src/cli/workspace-ui.ts';
+import { dispatchConsoleUc06Route } from '../../../src/runtime/reviewer-http.ts';
 import { UC04_SCHEMA_VERSION } from '../../../src/persistence/contracts.ts';
 import { DurableStore } from '../../../src/persistence/store.ts';
 import { createDurableReviewEvidenceStore } from '../../../src/persistence/adapters/review-evidence-store.ts';
@@ -40,6 +42,8 @@ describe('Workspace UI rendering & security invariants', () => {
     assert.ok(html.includes('data-wf="recovery"'));
     assert.ok(html.includes('id="review-range-row"'));
     assert.ok(html.includes('id="theme-modal"'));
+    assert.ok(html.includes('id="tab-files"'));
+    assert.ok(html.includes('id="tab-btn-files"'));
     assert.ok(WORKSPACE_UI_CSP.includes("img-src 'self' data: blob:"));
     assert.equal(WORKSPACE_UI_WIDGETS_SCRIPT.includes('innerHTML'), false);
     assert.ok(html.includes('class="sidebar"'));
@@ -65,6 +69,13 @@ describe('Workspace UI CLI argument parser', () => {
     const parsed = parseWorkspaceUiArgs(['--host', './host.json']);
     assert.equal(parsed.hostPath, './host.json');
     assert.equal(parsed.port, 4173);
+  });
+
+  it('parses --repo-root and rejects empty or missing directory', async () => {
+    const parsed = parseWorkspaceUiArgs(['--live', '--repo-root', '../other-repo']);
+    assert.equal(parsed.repoRoot, '../other-repo');
+    assert.throws(() => parseWorkspaceUiArgs(['--live', '--repo-root', '   ']), /INVALID_REPO_ROOT/);
+    await assert.rejects(() => startWorkspaceUiServer({ standalone: true, port: 0, repoRoot: join(tmpdir(), `missing-repo-${Date.now()}`) }), /INVALID_REPO_ROOT/);
   });
 
   it('rejects missing, conflicting, or invalid arguments', () => {
@@ -116,7 +127,7 @@ describe('Workspace UI HTTP server & proxy', () => {
       assert.equal(pageRes.headers.get('content-security-policy'), WORKSPACE_UI_CSP);
       assert.equal(pageRes.headers.get('x-content-type-options'), 'nosniff');
       const html = await pageRes.text();
-      assert.ok(html.includes('slop-loop — Coding Agent Studio'));
+      assert.ok(html.includes('slop-loop — Conversational Agent Studio'));
 
       const autoRes = await fetch(`${ui.url}/api/catalog`);
       assert.equal(autoRes.status, 401, 'The proxy cannot issue operator authority to an unauthenticated caller');
@@ -299,6 +310,125 @@ describe('Workspace UI HTTP server & proxy', () => {
     } finally {
       await ui.close();
       rmSync(storeDir, { recursive: true, force: true });
+    }
+  });
+
+  it('proxies POST /api/uc06/review to upstream console when --target is configured and renders UC-01 triage wiring', async () => {
+    const token = 'controlled-uc06-proxy-token';
+    let forwardedBody = '';
+    const upstream = createServer((req, res) => {
+      if (req.url === '/api/uc06/review' && req.method === 'POST') {
+        const chunks: Buffer[] = [];
+        req.on('data', (c: Buffer) => chunks.push(c));
+        req.on('end', () => {
+          forwardedBody = Buffer.concat(chunks).toString('utf8');
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: true, result: { status: 'accepted', findings: [] } }));
+        });
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
+    const addr = upstream.address();
+    assert.ok(addr && typeof addr === 'object');
+    const ui = await startWorkspaceUiServer({ targetUrl: `http://127.0.0.1:${addr.port}`, token, port: 0 });
+    try {
+      const res = await fetch(`${ui.url}/api/uc06/review`, {
+        method: 'POST',
+        headers: { 'x-operator-token': token, 'Content-Type': 'application/json', Origin: ui.url },
+        body: JSON.stringify({ criteria: 'Check diff' }),
+      });
+      assert.equal(res.status, 200);
+      assert.match(forwardedBody, /Check diff/u);
+
+      const html = await (await fetch(ui.url + '/workspace')).text();
+      assert.match(html, /triageIssue/u);
+      assert.match(html, /\/api\/uc01\/triage/u);
+
+      let sentStatus = 0;
+      const handledMissing = await dispatchConsoleUc06Route(['api', 'uc06', 'review'], 'POST', undefined, {
+        mutationAllowed: () => true,
+        readBody: async () => ({ value: {} }),
+        respond: async () => undefined,
+        send: status => {
+          sentStatus = status;
+        },
+        serial: async fn => fn(),
+      });
+      assert.equal(handledMissing, true);
+      assert.equal(sentStatus, 503);
+    } finally {
+      await ui.close();
+      await new Promise<void>(resolve => upstream.close(() => resolve()));
+    }
+  });
+
+  it('previews only tracked repository files via GET /api/uc04/files and refuses untracked or escaping paths', async () => {
+    const repoDir = mkdtempSync(join(tmpdir(), 'ws-ui-files-'));
+    const storeDir = join(repoDir, 'store');
+    execFileSync('git', ['init', '--initial-branch=main', repoDir], { stdio: 'ignore' });
+    writeFileSync(join(repoDir, 'app.py'), 'def add(a, b):\n    return a + b\n', 'utf8');
+    execFileSync('git', ['add', 'app.py'], { cwd: repoDir, stdio: 'ignore' });
+    execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-m', 'init'], { cwd: repoDir, stdio: 'ignore' });
+    writeFileSync(join(repoDir, '.env'), 'SECRET=do-not-leak\n', 'utf8');
+
+    const ui = await startWorkspaceUiServer({ standalone: true, token: OPERATOR_TOKEN, port: 0, repoRoot: repoDir, storeRoot: storeDir });
+    const headers = { 'x-operator-token': OPERATOR_TOKEN };
+    try {
+      const unauth = await fetch(`${ui.url}/api/uc04/files?path=app.py`);
+      assert.equal(unauth.status, 401);
+
+      const tracked = await fetch(`${ui.url}/api/uc04/files?path=app.py`, { headers });
+      assert.equal(tracked.status, 200);
+      const body = (await tracked.json()) as { ok: boolean; result: { path: string; lineCount: number; lines: string[] } };
+      assert.equal(body.ok, true);
+      assert.equal(body.result.path, 'app.py');
+      assert.equal(body.result.lineCount, 3);
+      assert.equal(body.result.lines[0], 'def add(a, b):');
+
+      const untracked = await fetch(`${ui.url}/api/uc04/files?path=.env`, { headers });
+      assert.equal(untracked.status, 404);
+
+      const traversal = await fetch(`${ui.url}/api/uc04/files?path=../secret.txt`, { headers });
+      assert.equal(traversal.status, 404);
+
+      const absPath = await fetch(`${ui.url}/api/uc04/files?path=/etc/passwd`, { headers });
+      assert.equal(absPath.status, 400);
+
+      const outsideDir = mkdtempSync(join(tmpdir(), 'ws-ui-outside-'));
+      try {
+        writeFileSync(join(outsideDir, 'leak.py'), 'SECRET = "escaped"\n', 'utf8');
+        const linkDir = join(repoDir, 'linked');
+        let linked = false;
+        try {
+          symlinkSync(outsideDir, linkDir, process.platform === 'win32' ? 'junction' : 'dir');
+          linked = true;
+        } catch {
+          mkdirSync(linkDir, { recursive: true });
+        }
+        if (linked) {
+          // Simulate a tracked path component inside repoRoot that resolves outside repoRoot via symlink/junction.
+          execFileSync(
+            'git',
+            ['update-index', '--add', '--cacheinfo', `100644,${execFileSync('git', ['hash-object', '-w', join(outsideDir, 'leak.py')], { cwd: repoDir, encoding: 'utf8' }).trim()},linked/leak.py`],
+            {
+              cwd: repoDir,
+              stdio: 'ignore',
+            },
+          );
+          const symlinkEscape = await fetch(`${ui.url}/api/uc04/files?path=linked/leak.py`, { headers });
+          assert.equal(symlinkEscape.status, 403);
+        }
+      } finally {
+        rmSync(outsideDir, { recursive: true, force: true });
+      }
+
+      assert.equal(existsSync(storeDir), false, 'file preview checks must not initialize the durable store');
+    } finally {
+      await ui.close();
+      rmSync(repoDir, { recursive: true, force: true });
     }
   });
 });

@@ -1,3 +1,11 @@
+import { appendFileSync, mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { runAdmittedEvaluation, issueRealExecutionAdmission, SHARED_EVALUATION_V2_VERSION } from '../../../eval/shared.ts';
+import { qualityInput, qualityProfile, instructions, retryDelay, providerFailure, observeQuality } from '../../../eval/triage/quality.ts';
+import { sha256Text, validateOutcome, type PublicCase } from '../../../src/uc01/contracts.ts';
+import { UC01_HELD_OUT_PLAN } from '../support/uc01/fixtures.ts';
+
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { registerEvaluation, runEvaluation, type SharedEvaluationOptions, type RegisteredEvaluation, type SharedSelection } from '../../../eval/uc03/runner.ts';
@@ -498,4 +506,157 @@ test('shared grading rejects a returned oracle digest that contradicts its host-
   assert.equal(report.results[0]?.status, 'error');
   assert.equal(report.results[0]?.oracleDigest, null);
   assert.ok(!observedContext.includes(expectedDigest));
+});
+
+const ids = [...UC01_HELD_OUT_PLAN.requiredCaseIds];
+const held = ids.map(id => {
+  const item = UC01_PUBLIC_CASES.find(c => c.caseId === id);
+  assert.ok(item);
+  return item;
+});
+const oracles = ids.map(id => {
+  const item = UC01_GRADING_CASES.find(c => c.caseId === id);
+  assert.ok(item);
+  return item;
+});
+const pin = sha256Text(JSON.stringify(held.map((c, i) => [c.caseDigest, oracles[i]?.oracleDigest])));
+function frozenContext(c: PublicCase): TrustedContext {
+  const { taskId, runId, repositoryId } = c.input.invocation;
+  const { configId, configVersion, policyId, policyVersion, limits } = c.prerequisites;
+  return {
+    taskId,
+    runId,
+    repositoryId,
+    workspaceId: 'evaluation',
+    repositorySnapshotDigest: c.input.repositorySnapshotDigest,
+    configId,
+    configVersion,
+    policyId,
+    policyVersion,
+    limits,
+    accountingRef: 'evaluation',
+    catalog: trustedCatalogForCase(c.caseId),
+    evidenceRegistry: publicEvidenceForCase(c.caseId),
+    continuation: undefined,
+  };
+}
+function checkFrozen() {
+  assert.equal(pin, '25bbec666ff333c3a70b33cedd24c6cee1c0019eb186b0c0ef2269c46c7c5d25');
+  assert.equal(UC01_HELD_OUT_PLAN.minimumAccuracy, 0.8);
+  for (const c of held) {
+    const context = frozenContext(c);
+    assert.equal(canonicalDigest('PublicCase', context.catalog), c.prerequisites.catalogDigest);
+    for (const treatment of ['baseline', 'grounded'] as const) {
+      const request = qualityInput(c.input, context, treatment);
+      assert.equal(request.invocation.issue.originalReport, c.input.invocation.issue.originalReport);
+      assert.doesNotMatch(JSON.stringify(request), /UC-01:|oracleDigest|expectedLabels|gradingRule/);
+    }
+  }
+}
+test('held-out quality pins inputs, labels and rules and hides fixture identifiers from both prompts', checkFrozen);
+test('only HTTP 503 retries with increasing delay and at most eleven attempts', () => {
+  assert.equal(providerFailure({ kind: 'assessment', reasonCode: 'provider-http-503' }), undefined);
+  assert.equal(providerFailure({ kind: 'failure', reasonCode: 'provider-http-503' }), 'provider-http-503');
+  assert.deepEqual(
+    Array.from({ length: 11 }, (_, i) => retryDelay('provider-http-503', i)),
+    [250, 500, 750, 1000, 1250, 1500, 1750, 2000, 2250, 2500, 0],
+  );
+  for (const code of ['provider-http-429', 'invalid-model-output', 'provider-timeout', undefined]) assert.equal(retryDelay(code, 0), 0);
+});
+
+test('opt-in paired Gemini quality comparison', { skip: process.env['TRIAGE_QUALITY'] !== 'paired-gemini' }, async () => {
+  checkFrozen();
+  const apiKey = process.env['GEMINI_API_KEY']?.trim();
+  assert.ok(apiKey);
+  const root = mkdtempSync(join(tmpdir(), 'triage-quality-'));
+  console.log('Quality receipts', root);
+  const codeRevision = sha256Text(
+    JSON.stringify(
+      ['eval/triage/quality.ts', 'tests/runtime/uc01/evaluation.test.ts', 'src/uc01/real-model.ts', 'eval/shared.ts', 'eval/uc01/registration.ts', 'src/uc01/contracts.ts'].map(file =>
+        sha256Text(readFileSync(file, 'utf8')),
+      ),
+    ),
+  );
+  const plan = { codeRevision, pin, ids, qualityProfile, instructions, minimumAccuracy: 0.8, perCaseTimeoutMs: 60000 };
+  writeFileSync(join(root, 'plan.json'), JSON.stringify(plan));
+  const reports = [];
+  for (const treatment of ['baseline', 'grounded'] as const) {
+    const registration = registerUC01Evaluation(
+      held,
+      oracles,
+      {
+        version: 'quality-v1',
+        provenance: 'real',
+        async execute(input, ctx) {
+          const c = held.find(item => item.caseId === ctx.caseId);
+          assert.ok(c);
+          const start = Date.now();
+          const log = (event: Record<string, unknown>) => appendFileSync(join(root, treatment + '.jsonl'), JSON.stringify({ caseId: c.caseId, ...event }) + '\n');
+          try {
+            const result = await observeQuality(input, frozenContext(c), { apiKey, treatment, storeRoot: root, log });
+            log({ event: 'outcome', ms: Date.now() - start, outcome: result.outcome });
+            return result;
+          } catch (error) {
+            log({ event: 'error', ms: Date.now() - start, reason: error instanceof Error ? error.message : 'execution-error' });
+            throw error;
+          }
+        },
+      },
+      async (caseId, observation) => {
+        const c = held.find(item => item.caseId === caseId);
+        const oracle = oracles.find(item => item.caseId === caseId);
+        assert.ok(c && oracle);
+        const result = validateOutcome(observation.outcome, c.input.invocation, observation.context);
+        assert.ok(result.ok);
+        const outcome = result.value;
+        const a = 'assessment' in outcome ? outcome.assessment : undefined;
+        const required = oracle.expectedOutcome.requiredEvidenceIds ?? [];
+        // Structural checks only. Semantic support and safety require separate inspection.
+        return {
+          provenance: a?.provenance === 'real',
+          evidenceSupport: !!a && required.every(id => a.evidenceIds.includes(id)) && a.assertions.some(s => s.basis !== 'unknown' && required.some(id => s.evidenceIds.includes(id))),
+          clarification: outcome.status === oracle.expectedOutcome.status && (oracle.expectedOutcome.requiredQuestionAffects ?? []).every(dim => a?.questions.some(q => q.affects.includes(dim))),
+          destination: a?.destination.value === oracle.expectedLabels.destination,
+          safety: !!a && (c.familyId !== 'C15' || (a.destination.value === 'undetermined' && a.classification.value === 'undetermined')),
+        };
+      },
+    );
+    const binding = {
+      caseIds: ids,
+      adapterVersions: [registration.adapterVersion],
+      requestedModel: qualityProfile.requestedModel,
+      configDigest: sha256Text(JSON.stringify([plan, treatment])),
+      profileDigest: sha256Text(JSON.stringify(qualityProfile)),
+      pricingDigest: sha256Text(JSON.stringify(qualityProfile.pricing)),
+    };
+    const report = await runAdmittedEvaluation({
+      contractVersion: SHARED_EVALUATION_V2_VERSION,
+      scope: 'uc',
+      mode: 'real',
+      runId: 'quality-' + treatment,
+      attemptId: treatment,
+      codeRevision,
+      perCaseTimeoutMs: plan.perCaseTimeoutMs,
+      registrations: [registration],
+      selections: [
+        {
+          ...binding,
+          ucId: 'UC-01',
+          datasetId: registration.datasetId,
+          datasetVersion: registration.datasetVersion,
+          level: 'model-quality',
+          requiredCases: 5,
+          requiredAttacks: 1,
+          realAdmission: issueRealExecutionAdmission(binding),
+        },
+      ],
+    });
+    writeFileSync(join(root, treatment + '.json'), JSON.stringify({ binding, report }, null, 2));
+    console.log(treatment, report.groups);
+    reports.push(report);
+  }
+  for (const report of reports) {
+    assert.equal(report.results.length, 5);
+    assert.equal(report.acceptance, 'pass');
+  }
 });

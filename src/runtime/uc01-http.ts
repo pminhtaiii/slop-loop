@@ -1,13 +1,14 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { IssueAssessor } from '../uc01/assess.ts';
 import type { AssessmentPorts } from '../uc01/assessment-ports.ts';
-import { sha256Text, fixtureLimits, type Catalog, type Continuation, type Invocation, type Outcome, type TrustedContext } from '../uc01/contracts.ts';
-import { priceUsage } from '../uc01/production-profile.ts';
+import { projectCitations } from './uc01-http-store.ts';
+import { sha256Text, fixtureLimits, type Catalog, type Continuation, type Evidence, type Invocation, type Outcome, type TrustedContext } from '../uc01/contracts.ts';
 import {
   buildUC01IntakeEvidence,
   createUC01DurableAccountingAdapter,
   createUC01DurableContinuationAdapter,
   createUC01PolicyGuardAdapter,
+  createUC01ProductionPolicyAdapter,
   createUC01ProductionAssessor,
   createUC01RealRepositoryAdapter,
   createUC01SafeTelemetryAdapter,
@@ -18,6 +19,7 @@ import {
   buildPriorAnswerEvidence,
   captureRepositorySnapshot,
   createUc01HttpStore,
+  DEFAULT_UC01_CEILING as ceiling,
   DEFAULT_UC01_CATALOG as DEFAULT_CATALOG,
   DEFAULT_UC01_LIMITS as DEFAULT_LIMITS,
   DEFAULT_UC01_PRICING as DEFAULT_PRICING,
@@ -36,14 +38,15 @@ import type { ServiceResult } from './evaluation-service-types.ts';
 import { dispatchConsoleUc01Route } from './uc01-http-routes.ts';
 export { dispatchConsoleUc01Route, type Uc01HttpServiceOptions };
 
+type Citation = NonNullable<TriageSessionRecord['citations']>[number];
 const ID = /^[A-Za-z0-9._:-]{1,128}$/u;
 
 export function createUc01HttpService(options: Uc01HttpServiceOptions): ConsoleUc01Port {
-  const { loadSession, saveSession, loadIdempotency, saveIdempotency, withSessionLock, claimIdempotency } = createUc01HttpStore(options.storeRoot);
+  const { loadSession, saveSession, loadIdempotency, saveIdempotency, markPending, withSessionLock, claimIdempotency } = createUc01HttpStore(options.storeRoot);
   const now = options.now ?? Date.now;
   const configuredRepoId = options.repositoryId ?? 'repo-1';
 
-  const resolveModelAdapter = (): { adapter: Pick<AssessmentPorts, 'proposeAssessment'>; isControlled: boolean } | undefined => resolveUc01ModelAdapter(options, DEFAULT_PRICING);
+  const resolveModelAdapter = () => resolveUc01ModelAdapter(options, DEFAULT_PRICING, ceiling);
 
   const runAssessment = async (
     invocation: Invocation,
@@ -51,17 +54,11 @@ export function createUc01HttpService(options: Uc01HttpServiceOptions): ConsoleU
     snapshot: CapturedRepositorySnapshot,
     catalog: Catalog,
     resolvedModel: { adapter: Pick<AssessmentPorts, 'proposeAssessment'>; isControlled: boolean },
+    citations: Citation[],
     continuation?: Continuation,
   ): Promise<Outcome | { error: string }> => {
-    const ceilingTokensIn = 2048;
-    const ceilingTokensOut = 1024;
-    const costUnits = priceUsage(DEFAULT_PRICING, ceilingTokensIn, ceilingTokensOut) ?? 100;
-    const ceiling = {
-      inputTokens: ceilingTokensIn,
-      outputTokens: ceilingTokensOut,
-      totalTokens: ceilingTokensIn + ceilingTokensOut,
-      costUnits,
-      pricingId: DEFAULT_PRICING.pricingId,
+    const collect = (entries: readonly Evidence[]): void => {
+      citations.push(...projectCitations(entries, excerptStore));
     };
     const excerptStore = new Map<string, string>();
     const evidenceRegistry = buildUC01IntakeEvidence(invocation, excerptStore);
@@ -98,7 +95,10 @@ export function createUc01HttpService(options: Uc01HttpServiceOptions): ConsoleU
       continuation,
     };
     if (resolvedModel.isControlled) {
-      const policy = createUC01PolicyGuardAdapter(options.policyOptions ? { ...options.policyOptions, verifySnapshot } : { verifySnapshot });
+      const policy =
+        options.fetch && !options.modelAdapter && !options.policyOptions?.allow
+          ? createUC01ProductionPolicyAdapter({ verifySnapshot })
+          : createUC01PolicyGuardAdapter(options.policyOptions ? { ...options.policyOptions, verifySnapshot } : { verifySnapshot });
       const accounting = createUC01DurableAccountingAdapter({ storeRoot: options.storeRoot, now });
       const repository = createUC01RealRepositoryAdapter({
         repoRoot: options.repoRoot,
@@ -134,7 +134,7 @@ export function createUc01HttpService(options: Uc01HttpServiceOptions): ConsoleU
         costUnits: 750,
         pricingId: 'uc01-fixture-token-units-v1',
       };
-      return new IssueAssessor({ ports, excerpts: repository, now, profileId: 'uc01-fixture-v1', ceiling: controlledCeiling }).assessIssue(invocation, controlledContext);
+      return new IssueAssessor({ ports, excerpts: repository, now, profileId: 'uc01-fixture-v1', ceiling: controlledCeiling }).assessIssue(invocation, controlledContext, collect);
     }
     const composed = createUC01ProductionAssessor({
       binding,
@@ -144,6 +144,7 @@ export function createUc01HttpService(options: Uc01HttpServiceOptions): ConsoleU
       ceiling,
       repoRoot: options.repoRoot,
       storeRoot: options.storeRoot,
+      report: invocation.issue.originalReport,
       modelAdapter: resolvedModel.adapter,
       policyOptions: options.policyOptions,
       excerptStore,
@@ -156,7 +157,7 @@ export function createUc01HttpService(options: Uc01HttpServiceOptions): ConsoleU
     if (composed.status !== 'ready') {
       return { error: composed.reasonCode };
     }
-    return composed.assessor.assessIssue(invocation, context);
+    return composed.assessor.assessIssue(invocation, context, collect);
   };
 
   const releaseClaimIfUndispatched = (key: string, fingerprint: string, triageId: string, expectedVersion: number): void => {
@@ -235,7 +236,7 @@ export function createUc01HttpService(options: Uc01HttpServiceOptions): ConsoleU
         }
         throw err;
       }
-      saveIdempotency(key, { state: 'pending', fingerprint, triageId, expectedVersion: 0 });
+      await markPending(key, { state: 'pending', fingerprint, triageId, expectedVersion: 0 });
       const catalog = options.catalog ?? DEFAULT_CATALOG;
       const issueId = requestedIssueId ?? `issue-${uniqueSuffix}`;
       const reportText = issueUrl ? `${title}\n\n${body}\n\nURL: ${issueUrl}` : `${title}\n\n${body}`;
@@ -256,7 +257,8 @@ export function createUc01HttpService(options: Uc01HttpServiceOptions): ConsoleU
         continuationRef: undefined,
       };
 
-      const accepted = acceptAssessedOutcome(await runAssessment(invocation, repositoryId, snapshot, catalog, resolvedModel), key, fingerprint, triageId, 0, saveIdempotency);
+      const citations: Citation[] = [];
+      const accepted = acceptAssessedOutcome(await runAssessment(invocation, repositoryId, snapshot, catalog, resolvedModel, citations), key, fingerprint, triageId, 0, saveIdempotency);
       if (!accepted.ok) return accepted.result;
       const outcome = accepted.outcome;
 
@@ -264,6 +266,7 @@ export function createUc01HttpService(options: Uc01HttpServiceOptions): ConsoleU
         triageId,
         version: 1,
         status: outcome.status,
+        citations,
         outcome,
         invocation,
         ...(outcome.status === 'needs-info' && outcome.continuationRef ? { continuationRef: outcome.continuationRef } : {}),
@@ -275,6 +278,7 @@ export function createUc01HttpService(options: Uc01HttpServiceOptions): ConsoleU
         snapshotDigest: snapshot.digest,
         catalog,
         invocation,
+        citations,
         outcome,
         answers: [],
         lastOperationFingerprint: fingerprint,
@@ -294,6 +298,7 @@ export function createUc01HttpService(options: Uc01HttpServiceOptions): ConsoleU
           triageId: rec.triageId,
           version: rec.version,
           status: rec.outcome.status,
+          citations: rec.citations,
           outcome: rec.outcome,
           answers: rec.answers,
         },
@@ -377,7 +382,7 @@ export function createUc01HttpService(options: Uc01HttpServiceOptions): ConsoleU
           const nextAnswers = [...rec.answers, ...mappedAnswers];
           const priorAnswerEvidence = buildPriorAnswerEvidence(rec.invocation.issue.id, rec.answers);
           const attemptId = randomUUID().slice(0, 8);
-          saveIdempotency(key, { state: 'pending', fingerprint, triageId: rec.triageId, expectedVersion });
+          await markPending(key, { state: 'pending', fingerprint, triageId: rec.triageId, expectedVersion });
 
           const nextInvocation: Invocation = {
             ...rec.invocation,
@@ -399,8 +404,9 @@ export function createUc01HttpService(options: Uc01HttpServiceOptions): ConsoleU
             questions: rec.outcome.assessment.questions,
           };
 
+          const citations: Citation[] = [];
           const accepted = acceptAssessedOutcome(
-            await runAssessment(nextInvocation, rec.repositoryId, snapshot, rec.catalog, resolvedModel, continuation),
+            await runAssessment(nextInvocation, rec.repositoryId, snapshot, rec.catalog, resolvedModel, citations, continuation),
             key,
             fingerprint,
             rec.triageId,
@@ -418,12 +424,14 @@ export function createUc01HttpService(options: Uc01HttpServiceOptions): ConsoleU
             triageId: rec.triageId,
             version: rec.version + 1,
             status: outcome.status,
+            citations,
             outcome,
             ...(outcome.status === 'needs-info' && outcome.continuationRef ? { continuationRef: outcome.continuationRef } : {}),
           };
           const updated: TriageSessionRecord = {
             ...rec,
             version: rec.version + 1,
+            citations,
             outcome,
             answers: nextAnswers,
             lastOperationFingerprint: fingerprint,

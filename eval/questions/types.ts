@@ -67,11 +67,22 @@ export interface QuestionEvaluationCaseV1 {
   readonly publicCase: QuestionPublicEvaluationCaseV1;
   readonly rubric: QuestionEvaluationRubricV1;
 }
+export interface QuestionTurnUsageV1 {
+  readonly status: 'complete';
+  readonly calls: number;
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+}
+export interface QuestionHeldOutBindingV1 {
+  readonly storageBoundary: 'off-repo-off-target';
+  readonly sourceDigest: string;
+  readonly caseCount: number;
+}
 export interface QuestionEvaluationProfileV1 {
   readonly profileVersion: typeof QUESTION_PROFILE_VERSION;
   readonly profileId: string;
   readonly profileDigest: string;
-  readonly purpose: 'controlled-fixture';
+  readonly purpose: 'controlled-fixture' | 'live-large';
   readonly ioChunkBytes: number;
   readonly profile: QuestionBudgetProfileV1;
 }
@@ -130,6 +141,10 @@ export interface QuestionEvaluationObservationV1 {
    * require independent completeness evidence and cannot be inferred from this field alone.
    */
   readonly usage: QuestionResultV1['usage'];
+  /** Verified cumulative multi-call usage across all model dispatches within one turn (e.g., Gemini read/search loop + answer). */
+  readonly turnUsage?: QuestionTurnUsageV1;
+  /** Pre-dispatch client-side rate-limiter pacing wait recorded outside ledger maxElapsedMsTask. */
+  readonly rateLimitWaitMs?: number;
   readonly budget: QuestionBudgetLedgerSnapshotV1;
   readonly evidence: readonly QuestionEvaluationEvidenceV1[];
   readonly diagnostics: readonly QuestionEvaluationDiagnosticV1[];
@@ -237,7 +252,15 @@ export interface QuestionEvaluationReportV1 {
   readonly tier: QuestionEvaluationTier;
   readonly status: 'observed' | 'not-run';
   readonly reasonCode:
-    'none' | 'live-prerequisites-unavailable' | 'held-out-material-unavailable' | 'held-out-isolation-unavailable' | 'invalid-input' | 'runtime-unavailable' | 'artifact-policy-unavailable';
+    | 'none'
+    | 'live-prerequisites-unavailable'
+    | 'held-out-material-unavailable'
+    | 'held-out-isolation-unavailable'
+    | 'budget-exhaustion-controlled-only'
+    | 'invalid-input'
+    | 'runtime-unavailable'
+    | 'artifact-policy-unavailable';
+  readonly heldOutBinding?: QuestionHeldOutBindingV1;
   readonly turnBindings: readonly Readonly<Pick<QuestionEvaluationTurnV1, 'kind' | 'repositoryDigest'>>[];
   readonly observations: readonly QuestionEvaluationObservationV1[];
 }

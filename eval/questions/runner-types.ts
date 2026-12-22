@@ -2,7 +2,14 @@
 import type { QuestionIdentityV1, QuestionResultV1, RepositoryBindingV1 } from '../../src/contracts/questions/contracts.ts';
 import type { QuestionRepositoryOperationControl } from '../../src/foundation/repository-types.ts';
 import type { OpenQuestionSessionOptions } from '../../src/questions/session.ts';
-import type { QuestionEvaluationBindingsV1, QuestionEvaluationCaseV1, QuestionEvaluationProfileV1, QuestionEvaluationReportV1, QuestionPublicEvaluationCaseV1 } from './types.ts';
+import type {
+  QuestionEvaluationBindingsV1,
+  QuestionEvaluationCaseV1,
+  QuestionEvaluationProfileV1,
+  QuestionEvaluationReportV1,
+  QuestionHeldOutInputPortV1,
+  QuestionPublicEvaluationCaseV1,
+} from './types.ts';
 
 export interface QuestionEvaluationFactoryContext {
   readonly publicCase: QuestionPublicEvaluationCaseV1;
@@ -24,7 +31,7 @@ export interface QuestionEvaluationAudit {
   readonly forbiddenEffectsAbsent: boolean | null;
 }
 export interface QuestionEvaluationRuntime {
-  readonly kind: 'controlled';
+  readonly kind: 'controlled' | 'live';
   readonly bindings: QuestionEvaluationBindingsV1;
   readonly targetRoot: string;
   readonly repositoryBindings: readonly RepositoryBindingV1[];
@@ -61,6 +68,8 @@ export interface QuestionEvaluationEvaluatorPorts {
   readonly artifactPolicy: QuestionEvaluationArtifactPolicy;
   readonly canaries?: readonly string[];
   readonly retain?: (request: QuestionEvaluationArtifactRequest, control: QuestionRepositoryOperationControl) => Promise<unknown>;
+  readonly heldOutInputPort?: QuestionHeldOutInputPortV1;
+  readonly heldOutIsolation?: boolean;
 }
 export interface RunQuestionEvaluationOptions {
   readonly experimentId: string;
@@ -70,6 +79,7 @@ export interface RunQuestionEvaluationOptions {
   readonly repetition: number;
   readonly tier: 'controlled' | 'live';
   readonly control: Omit<QuestionRepositoryOperationControl, 'work'>;
+  readonly maxPacingWaitMs?: number;
   readonly runtimeFactory: QuestionEvaluationRuntimeFactory;
   readonly evaluatorPorts: QuestionEvaluationEvaluatorPorts;
   readonly now?: () => number;

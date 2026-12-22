@@ -1,3 +1,4 @@
+import { seedStatePortV02, withStatePortWriteFaultV02 } from '../fixtures/state-port-v02-seed.ts';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -6,8 +7,8 @@ import test from 'node:test';
 import { computeCanonicalSha256, type BugTask, type PolicyAuthorityRefV02, type TaskState } from '../../../src/contracts/foundation/uc03.ts';
 import { DurableStore } from '../../../src/persistence/store.ts';
 import { DurableStatePortV02 } from '../../../src/persistence/adapters/state-port-v02.ts';
-import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
-import { DEFAULT_CONTROL } from '../../../src/persistence/adapters/state-port-v02-types.ts';
+import { StatePortStore } from '../../../src/persistence/adapters/state-port-test-support.ts';
+import { DEFAULT_CONTROL } from '../../../src/persistence/adapters/state-port-test-support.ts';
 import { createTestBugTask, createTestTaskState } from '../support/uc03/state-fixtures.ts';
 
 const TASK_ID = 'task-223-01';
@@ -134,8 +135,8 @@ test('PR223 A: writeTask rejection during Review->Deliver leaves staged facts in
       taskId: TASK_ID,
       initialControl: { controlVersion: 1, epoch: 1, mode: 'runnable', activeAuthorityRef: INITIAL_POLICY },
     });
-    const statePortStore = new StatePortStore(store);
-    await statePortStore.writeTask(TASK_ID, reviewState);
+
+    await seedStatePortV02(store, TASK_ID, [{ record: { kind: 'task' }, value: reviewState }]);
 
     const staged = await port.stageCompletionReceipt(completionFacts, {
       expectedReviewHead: 10,
@@ -145,25 +146,22 @@ test('PR223 A: writeTask rejection during Review->Deliver leaves staged facts in
     });
     assert.equal(staged, true);
 
-    const targetStore = (port as unknown as { statePort: StatePortStore }).statePort;
-    const origWriteTask = targetStore.writeTask.bind(targetStore);
-    let failOnce = true;
     const writeErr = new Error('SIMULATED_WRITE_FAILURE');
 
-    targetStore.writeTask = async (taskId, task) => {
-      if (task.node === 'Deliver' && failOnce) {
-        failOnce = false;
-        throw writeErr;
-      }
-      return origWriteTask(taskId, task);
-    };
-
     // First transition attempt fails on writeTask
-    await assert.rejects(
-      async () => {
-        await port.transition(deliverCandidate, 10);
+    await withStatePortWriteFaultV02(
+      port,
+      (_taskId, task) => {
+        if (task.node === 'Deliver') throw writeErr;
       },
-      (err: unknown) => err === writeErr,
+      async () => {
+        await assert.rejects(
+          async () => {
+            await port.transition(deliverCandidate, 10);
+          },
+          (err: unknown) => err === writeErr,
+        );
+      },
     );
 
     // Persisted task state is still version 10 in Review node
@@ -200,7 +198,7 @@ test('PR223 B1: omitting controlVersion stages seed version and detects control 
       initialControl: { controlVersion: 1, epoch: 1, mode: 'runnable', activeAuthorityRef: INITIAL_POLICY },
     });
     const statePortStore = new StatePortStore(store);
-    await statePortStore.writeTask(TASK_ID, reviewState);
+    await seedStatePortV02(store, TASK_ID, [{ record: { kind: 'task' }, value: reviewState }]);
 
     // Stage completion facts omitting controlVersion in binding
     const staged = await port.stageCompletionReceipt(completionFacts, {
@@ -241,8 +239,8 @@ test('PR223 B2: matching controlVersion stages and commits successfully', async 
       taskId: TASK_ID,
       initialControl: { controlVersion: 1, epoch: 1, mode: 'runnable', activeAuthorityRef: INITIAL_POLICY },
     });
-    const statePortStore = new StatePortStore(store);
-    await statePortStore.writeTask(TASK_ID, reviewState);
+
+    await seedStatePortV02(store, TASK_ID, [{ record: { kind: 'task' }, value: reviewState }]);
 
     // Stage with binding carrying matching controlVersion 1
     const staged = await port.stageCompletionReceipt(completionFacts, {

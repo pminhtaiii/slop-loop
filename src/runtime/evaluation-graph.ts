@@ -10,6 +10,8 @@ import { createHostCoderGeneration } from './host-coder.ts';
 import type { BoundSource, CatalogEntry } from './evaluation-profile.ts';
 import type { AnswerRecord, EvaluationGraph, EvaluationGraphResult, EvaluationTaskIdentity, ServiceControlReceipt } from './evaluation-service-types.ts';
 import { projectMilestones } from './evaluation-milestone-view.ts';
+import { observeCommentary } from './repair-commentary.ts';
+import { createCommentaryTrackerState, type BoundCommentaryUpdate, type CommentaryTrackerState } from './specialist-commentary.ts';
 import { reportUC03GraphResult, validateEvaluationGraphReportBinding, type EvaluationGraphReportBinding } from './evaluation-graph-report.ts';
 import {
   clarificationView,
@@ -108,6 +110,7 @@ interface RunSession {
   readonly config: UC03GraphConfigV02;
   readonly generation: NonNullable<UC03GraphConfigV02['generation']>;
   readonly workflowEvidence?: WorkflowCaseHost['workflowEvidence'] | undefined;
+  readonly commentaryState: CommentaryTrackerState;
 }
 
 const incomplete = (state: EvaluationTaskIdentity | null): EvaluationGraphResult => ({ outcome: 'INCOMPLETE', state });
@@ -253,6 +256,7 @@ export function createUC03EvaluationGraph(options: UC03EvaluationGraphOptions): 
               ports: activePorts,
               config: activeConfig,
               generation,
+              commentaryState: createCommentaryTrackerState(),
               ...(boundEvidence === undefined ? {} : { workflowEvidence: boundEvidence }),
             };
             sessions.set(input.experimentId, session);
@@ -306,9 +310,21 @@ export function createUC03EvaluationGraph(options: UC03EvaluationGraphOptions): 
           generation: session.generation,
           trustedDirection,
         };
+        const commentary: BoundCommentaryUpdate[] = [];
         const graphResult =
           endedNeedsInfo ??
-          (readiness.status === 'ready' ? await runUC03GraphV02(task, activePorts, config, graphInitialState) : await runControlledUC03GraphV02(task, activePorts, config, graphInitialState));
+          (await observeCommentary(
+            current.runId,
+            update => commentary.push(update),
+            async tracker => {
+              const out =
+                readiness.status === 'ready' ? await runUC03GraphV02(task, activePorts, config, graphInitialState) : await runControlledUC03GraphV02(task, activePorts, config, graphInitialState);
+              if (out.outcome === 'pending-approval') tracker.confirmed('approval_hold');
+              else if (out.outcome === 'needs-info') tracker.confirmed('interrupted');
+              return out;
+            },
+            session.commentaryState,
+          ));
         const state = graphResult.executionEvidence?.finalState ?? graphResult.state;
         const reportBinding = reportBindings.get(route);
         const workflowEvidence = session.workflowEvidence ?? reportBinding?.workflowEvidence;
@@ -338,6 +354,7 @@ export function createUC03EvaluationGraph(options: UC03EvaluationGraphOptions): 
           ...(graphResult.finalReport ? { usage: { tokensConsumed: graphResult.finalReport.usage.tokensConsumed, costUsd: graphResult.finalReport.usage.costUsd } } : {}),
           ...(workflowReport === undefined ? {} : { workflowReport }),
           ...(milestones === null ? {} : { milestones }),
+          ...(commentary.length > 0 ? { commentary: Object.freeze(commentary) } : {}),
         };
       } finally {
         if (hasBound && terminal) await route.onTerminal?.(input.experimentId);

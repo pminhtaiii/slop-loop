@@ -1,4 +1,5 @@
 /** Bound review preparation/persist/discovery through injected owner ports, plus pure completion review checks. */
+import { traceAgentCall } from '../runtime/langsmith-tracing.ts';
 import { boundReviewPortReady, currentReviewAuthority } from './verification-review-authority.ts';
 import { validateReviewAdmission, validateReviewResult, validateVerificationResult, computeCanonicalSha256 as hash, computeCheckSetDigest } from '../contracts/foundation/uc03.ts';
 import type { ReviewResult, TaskState, BugTask, ProviderAdmissionContextV02, VerificationResult } from '../contracts/foundation/uc03.ts';
@@ -19,7 +20,7 @@ import { validDiffInfo, requiredChecksPassed } from './graph-validation.ts';
 import type { UC03GraphState } from './graph-state.ts';
 import type { UC03GraphConfig, UC03GraphPorts, UC03ReviewerAdmissionRequest } from './graph-types.ts';
 import type { CompletionPredicateInput } from './verification-types.ts';
-import { admitReviewMaterial, isUnspentFirstReview } from './graph-types-v02.ts';
+import { admitReviewMaterial, isUnspentReviewRound } from './graph-types-v02.ts';
 
 export function boundReviewEnabled(config: UC03GraphConfig | undefined): boolean {
   return !!config && (config.reviewContext !== undefined || config.reviewEvidence !== undefined || config.reviewPrompt !== undefined);
@@ -63,10 +64,11 @@ export async function persistBoundReview(
   if (!boundReviewPortReady(config)) return undefined;
   const authority = await currentReviewAuthority(config.trustedExpectedContext?.statePort, task, state),
     before = prepared.context.authority;
+  // Single review attempt advances controlVersion by +3 (claim, beginAttempt, recordOutcome) or +4 when transport invokes confirmDispatch.
   if (
     !authority ||
     authority.taskStateVersion !== before.taskStateVersion ||
-    authority.controlVersion !== before.controlVersion + 3 ||
+    (authority.controlVersion !== before.controlVersion + 3 && authority.controlVersion !== before.controlVersion + 4) ||
     authority.epoch !== before.epoch ||
     authority.decisionAuthorityGeneration !== before.decisionAuthorityGeneration ||
     authority.planDecisionRef !== before.planDecisionRef ||
@@ -145,7 +147,7 @@ export async function loadBoundReview(
     recovered = validateRecoverReviewObservationResult(await config.reviewEvidence?.recoverObservation(request), request);
   }
   if (!recovered.ok) return undefined;
-  if (recovered.value.outcome === 'missing' && classifyFirst && isUnspentFirstReview(current)) {
+  if (recovered.value.outcome === 'missing' && classifyFirst && isUnspentReviewRound(current)) {
     const after = await owner?.loadTask(task.taskId),
       afterAuthority = after && (await currentReviewAuthority(owner, task, after));
     return after && afterAuthority && hash(after) === hash(current) && hash(afterAuthority) === hash(authority) ? 'fresh' : undefined;
@@ -219,7 +221,7 @@ export async function restoreBoundReview(task: BugTask, current: TaskState, port
   const checks = config.trustedTransitionContext?.completion?.checks;
   if (!restored || !checks || !checks.every(check => validateVerificationResult(check).ok)) return undefined;
   const results = structuredClone(checks) as readonly VerificationResult[],
-    diff = await ports.repositoryPort.inspectDiff(task.initialRevisionDigest);
+    diff = await traceAgentCall('inspect-diff', () => ports.repositoryPort.inspectDiff(task.initialRevisionDigest));
   if (!validDiffInfo(diff) || !requiredChecksPassed(task, current, diff.diffDigest, results)) return undefined;
   const observation = await loadBoundReview(config, task, current, diff, results);
   if (!observation?.result || (observation.status !== 'accepted' && observation.status !== 'findings')) return undefined;

@@ -116,7 +116,7 @@ function receive(child: ChildProcess): Promise<Record<string, unknown>> {
     const timer = setTimeout(() => {
       finish();
       reject(new Error('child IPC deadline'));
-    }, 15000);
+    }, 60000); // Concurrent process startup can exceed 15 seconds on the Windows controlled-test host.
     const finish = (): void => {
       clearTimeout(timer);
       child.off('message', message);

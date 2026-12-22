@@ -118,3 +118,9 @@ Ubuntu bedf6c63 runtime CI executed the actual POSIX FIFOHTTP regression success
 ## 2026-12-11 final audited correction and conditional pair merge
 
 The user explicitly authorizes integrating current development, correcting the audited verification commands, owner-clock wording, historical supersession direction and unsupported schema-size guarantee, followed by current-candidate source/emitted tests, independent merger/reviews, current receipt publication and paired synchronization. Merge of existing public PR436 and its retained submission partner is authorized only after the current-head required checks, compatible source trees and merge gates pass. This changes no runtime contract, acceptance oracle or owner authority. UC04 T012–T014/T018 and UC06 T011–T013/G-QUALITY remain open. Candidate-bound evidence is retained in `.agent-work/2026-12-11/uc04-final-findings/`.
+
+## 2026-12-12 T013/T014 Cross-UC Integration & Handoff Closure
+
+On 2026-12-12, UC-04 `T013` and `T014` were completed against `origin/development` (`3eb464db`) using the actual integrated adapters:
+- **X05-GATE & X03-ADMISSION integration (`T013`)**: `tests/runtime/uc04/integration.test.ts` executes repeated real OS `SIGKILL` crash/recovery windows across 3 distinct processes composing `DurableApprovalStore` (`src/persistence/adapters/approval-store-adapter.ts`), `DurableStatePortV02` (`src/persistence/adapters/state-port-v02.ts`), `reconcileAndResume` (`src/persistence/recovery.ts`), and `DurableStore` (`src/persistence/store.ts`), verifying `R06`, `R08`, `R09` workspace drift refusal, and `R15–R16` single-settlement budget preservation without duplicate effects.
+- **T014 Handoff**: `tasks.md`, `decisions.md`, and `quickstart.md` are reconciled (`T001`–`T018` all complete for UC-04 MVP/integration). Later non-MVP extension gates (`G-RETENTION`, `G-FEATURE`, `G-MEMORY`) remain separate future scope.

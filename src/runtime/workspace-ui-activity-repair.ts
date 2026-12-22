@@ -1,0 +1,377 @@
+import { admitView, answerView } from './workspace-ui-repair-evidence.ts';
+import { commentarySeenSet, emitRepairOutcomeNotice, emitRepairStartNotices, progressProjector, projectRepair, repairEmitter } from './workspace-ui-repair-projection.ts';
+import { requestTargets, type StructuredSlot } from './studio-targets.ts';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import {
+  upErr,
+  sendJson,
+  sendErr,
+  okRes,
+  codeOf,
+  refusedStart,
+  expOf,
+  unwrap,
+  isObj,
+  readBody,
+  parseStart,
+  only,
+  intOf,
+  parseDecision,
+  parseContinue,
+  parseAnswer,
+  idOf,
+} from './workspace-ui-repair-request.ts';
+import { type WorkspaceActivityRegistry } from './workspace-ui-activity.ts';
+import { matchWorkspaceRoute } from './workspace-ui-routes.ts';
+import { observeExecution } from './thread-operations.ts';
+
+const TIMEOUT_MS = 120_000;
+
+export interface ConversationRepairContext {
+  readonly thread?: boolean;
+  readonly activity: WorkspaceActivityRegistry;
+  readonly acceptVersion?: ((id: string, version: number | undefined, experiment: Obj) => boolean) | undefined;
+  readonly getTargetUrl: () => string | undefined;
+  readonly isMissingRepairHost: () => boolean;
+  readonly operatorToken: string;
+  readonly fetch?: typeof globalThis.fetch | undefined;
+  readonly executionTimeoutMs?: number | undefined;
+  readonly timeoutMs?: number | undefined;
+}
+
+type Obj = Record<string, unknown>;
+function originOf(c: ConversationRepairContext) {
+  const raw = c.isMissingRepairHost() ? undefined : c.getTargetUrl();
+  return raw ? URL.parse(raw)?.origin : undefined;
+}
+
+type OnAdmission = (id: string, provisional: boolean) => void;
+
+function makeOps(ctx: ConversationRepairContext, o: string) {
+  const emit = repairEmitter(ctx.activity);
+  const fail = (id: string, code: string, msg: string, eid?: string) => emit(id, 'failed', 'failed', msg, eid, code);
+
+  const operations = new Set<string>();
+  let executionId: string | undefined;
+  const progress = progressProjector(ctx.activity, o, operations, ctx.thread);
+  async function callUp(m: 'GET' | 'POST', p: string, b?: unknown, aid?: string, remember?: OnAdmission) {
+    let status = 502;
+    try {
+      const execution = m === 'POST' && (p === '/api/experiments' || p.endsWith('/continue'));
+      const signal = AbortSignal.timeout((execution ? ctx.executionTimeoutMs : undefined) ?? ctx.timeoutMs ?? TIMEOUT_MS);
+      const headers = { 'x-operator-token': ctx.operatorToken, origin: o, ...(m === 'POST' ? { 'content-type': 'application/json' } : {}) };
+      const body = JSON.stringify(b ?? {});
+      const r = execution
+        ? await observeExecution(ctx.fetch, new URL(o + p), headers, body, signal, (hint, operation, tool, update, admittedRefs) => {
+            const id = idOf(hint);
+            if (!id || !aid) return;
+            if (update !== undefined || tool !== undefined || operation !== undefined) {
+              if (id === executionId) progress(aid, id, operation, tool, update, p !== '/api/experiments', admittedRefs);
+              return;
+            }
+            if (p === '/api/experiments' && !executionId) {
+              executionId = id;
+              remember?.(id, true);
+              emit(aid, 'progress', 'experiment_started', 'Experiment started.', id);
+            }
+          })
+        : await (ctx.fetch ?? globalThis.fetch)(o + p, { method: m, redirect: 'error', headers, signal, ...(m === 'POST' ? { body } : {}) });
+      status = r.status;
+      const t = await r.text();
+      const result: unknown = t ? JSON.parse(t) : null;
+      if (executionId && status < 300 && expOf(result)?.['id'] !== executionId) return { ok: false as const, status: 502, c: 'INVALID_EXPERIMENT_RESPONSE', m: 'Wrong experiment.' };
+      return { ok: true as const, status, body: result };
+    } catch (err) {
+      if (err instanceof SyntaxError) return { ok: false as const, status: status >= 400 ? status : 502, c: 'UPSTREAM_INVALID_JSON', m: 'Non-JSON.' };
+      const to = err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError');
+      return { ok: false as const, status: to ? 504 : 502, c: to ? 'UPSTREAM_TIMEOUT' : 'UPSTREAM_UNREACHABLE', m: to ? 'Timed out.' : 'Unreachable.' };
+    }
+  }
+
+  async function callOk(aid: string, m: 'GET' | 'POST', p: string, b?: unknown, res?: ServerResponse) {
+    const up = await callUp(m, p, b, aid);
+    if (up.ok && up.status >= 200 && up.status < 300) return up.body;
+    const e = upErr(up);
+    if (executionId && !up.ok && up.c === 'UPSTREAM_TIMEOUT') {
+      emit(aid, 'waiting', 'status_unknown', 'Wait expired. Reload owner state before taking action.', executionId, up.c);
+      return undefined;
+    }
+    fail(aid, e.c, e.m);
+    if (res) sendErr(res, up.status, e.c, e.m, aid);
+    return undefined;
+  }
+
+  async function projectResult(aid: string, init: Obj, priorCount = 0, remember?: OnAdmission, view = init) {
+    const tr = {
+      idx: priorCount,
+      patches: [...operations].filter(op => op.startsWith('patch_')).length,
+      baseline: operations.has('resumed') || priorCount > 0 || [...operations].some(op => op.startsWith('baseline_')),
+      diff: false,
+      announced: commentarySeenSet(ctx.activity, `${o}:${String(init['id'])}`),
+    };
+    const id = String(init['id']);
+    const stale = () => emit(aid, 'waiting', 'status_unknown', 'Stale experiment state. Reload before continuing.', id);
+    const version = intOf(init['version'], 0);
+    const accepted = view !== init || admitView(ctx.activity, init, ctx.acceptVersion);
+    remember?.(id, !accepted);
+    if (!accepted) return void stale();
+    let cur = view;
+    projectRepair(ctx.activity, aid, cur, tr);
+    if (cur['status'] === 'running') {
+      const b = await callOk(aid, 'GET', `/api/experiments/${encodeURIComponent(String(cur['id']))}`);
+      if (b === undefined) return;
+      const next = expOf(b);
+      if (!next || next['id'] !== cur['id']) return void fail(aid, 'INVALID_EXPERIMENT_RESPONSE', 'Invalid state.');
+      const nextVersion = intOf(next['version'], 0);
+      if ((version !== undefined && (nextVersion ?? -1) < version) || !admitView(ctx.activity, next, ctx.acceptVersion)) return void stale();
+      cur = next;
+      projectRepair(ctx.activity, aid, cur, tr);
+    }
+    if (cur['status'] === 'running') return void emit(aid, 'waiting', 'running', 'Still running. Reload owner state.', String(cur['id']));
+    const eid = String(cur['id']),
+      st = typeof cur['status'] === 'string' ? cur['status'] : 'incomplete',
+      ver = intOf(cur['version'], 0),
+      code = st.toUpperCase().replace(/-/g, '_'),
+      d = { status: st, ...(ver !== undefined ? { version: ver } : {}) };
+    if (st === 'waiting-approval' || st === 'waiting-info') {
+      emitRepairOutcomeNotice(ctx.activity, aid, eid, st);
+      emit(aid, 'waiting', st === 'waiting-approval' ? 'approval_pending' : 'clarification_pending', 'Awaiting input.', eid, code, d);
+    } else if (st === 'completed') {
+      const milestones: unknown[] = Array.isArray(cur['milestones']) ? cur['milestones'] : [];
+      const latest = milestones.findLast(m => isObj(m) && (m['kind'] === 'verification_completed' || m['kind'] === 'patch_applied'));
+      if (isObj(latest) && latest['kind'] === 'verification_completed' && latest['outcome'] === 'failure') {
+        emitRepairOutcomeNotice(ctx.activity, aid, eid, 'failed');
+        fail(aid, 'VERIFICATION_FAILED', 'Verification failed.', eid);
+      } else {
+        const runId = idOf(cur['runId']);
+        if (ctx.activity.completedAnswer && runId) await ctx.activity.completedAnswer(aid, eid, runId, isObj(latest) && latest['kind'] === 'verification_completed' && latest['outcome'] === 'success');
+        emitRepairOutcomeNotice(ctx.activity, aid, eid, 'completed');
+        emit(aid, 'completed', 'deliver', 'Completed.', eid, code, d);
+      }
+    } else {
+      emitRepairOutcomeNotice(ctx.activity, aid, eid, st);
+      fail(aid, code, 'Ended without completion.', eid);
+    }
+  }
+
+  async function contDir(aid: string, eid: string, dr: Obj, pfx: string) {
+    const rcpt = isObj(dr['receipt']) ? dr['receipt'] : undefined,
+      de = expOf(dr, true),
+      ref = rcpt ? idOf(rcpt['receiptRef']) : undefined,
+      ver = de ? intOf(de['version'], 1) : undefined;
+    if (!ref || ver === undefined) return void fail(aid, 'CONTINUATION_UNAVAILABLE', 'Missing receipt.', eid);
+    executionId = eid;
+    const b = await callOk(aid, 'POST', `/api/experiments/${encodeURIComponent(eid)}/continue`, { idempotencyKey: `${pfx}-cont`, expectedVersion: ver, directionRef: ref });
+    const exp = b === undefined ? undefined : expOf(b);
+    if (b !== undefined && exp?.['id'] !== eid) return void fail(aid, 'INVALID_EXPERIMENT_RESPONSE', 'Invalid continuation.', eid);
+    if (exp) await projectResult(aid, exp, Array.isArray(de?.['milestones']) ? de['milestones'].length : 0);
+  }
+
+  async function admit<T>(req: IncomingMessage, res: ServerResponse, scope: string, bind: (v: T) => string, parse: (b: Obj) => T | undefined | Promise<T | undefined>, eid?: string) {
+    const body = await readBody(req);
+    if (Array.isArray(body)) return void sendErr(res, ...body);
+    const registry = !eid ? requestTargets(req) : undefined;
+    const targets = 'selection' in body ? registry : undefined;
+    const key = targets && idOf(body['idempotencyKey']);
+    if (targets && !key) return void sendErr(res, 400, 'INVALID_REQUEST', 'Invalid request payload.');
+    const prior = key && targets?.structuredStart(scope, 'rep-s:' + key, body);
+    if (prior) {
+      if (!prior.ok) return void sendErr(res, prior.status, prior.code, 'Cannot admit request.');
+      return void okRes(res, { activityId: prior.activityId });
+    }
+    if (registry?.pendingRepairs.has(scope)) return void sendErr(res, 409, 'ADMISSION_UNKNOWN', 'Reconcile the current repair with the operator.');
+    const v = await parse(body);
+    if (!v) return void sendErr(res, 400, 'INVALID_REQUEST', 'Invalid request payload.');
+    const bindingKey = bind(v);
+    const allocate = () => ctx.activity.allocate({ ownerScope: scope, workflow: 'repair', bindingKey });
+    const slot: StructuredSlot = targets?.structuredStart(scope, bindingKey, body, allocate) ?? allocate();
+    if (!slot.ok) return void sendErr(res, slot.status, slot.code, 'Cannot admit request.');
+    if (slot.replay) return void okRes(res, { activityId: slot.activityId });
+    emit(slot.activityId, 'started', 'admitted', 'Admitted.', eid);
+    if (!eid) emitRepairStartNotices(ctx.activity, slot.activityId);
+    return { v, id: slot.activityId, release: slot.release };
+  }
+
+  async function start(aid: string, body: NonNullable<ReturnType<typeof parseStart>>, remember: OnAdmission, release?: () => Promise<void>): Promise<true | undefined> {
+    const up = await callUp('POST', '/api/experiments', body, aid, remember);
+    const exp = up.ok && up.status >= 200 && up.status < 300 ? expOf(up.body) : undefined;
+    if (exp) {
+      await projectResult(aid, exp, 0, remember);
+      return;
+    }
+    // Retry only definitive refusals before admission.
+    if (!executionId && up.ok && refusedStart(up.status, up.body)) {
+      await release?.();
+      const error = upErr(up);
+      fail(aid, error.c, error.m);
+      return true;
+    }
+    emit(aid, 'waiting', 'status_unknown', 'Outcome unknown. Reconcile with the operator.', executionId, up.ok ? undefined : up.c);
+    return;
+  }
+
+  return { emit, fail, callUp, callOk, projectResult, contDir, admit, start };
+}
+
+/** Dispatch exactly once after intake reservation. Lost owner receipts are ambiguous. */
+export async function startIntakeRepair(
+  ctx: ConversationRepairContext,
+  aid: string,
+  body: NonNullable<ReturnType<typeof parseStart>>,
+  remember: OnAdmission,
+  discard: () => Promise<void>,
+): Promise<true | undefined> {
+  const origin = originOf(ctx);
+  if (!origin) return;
+  if (!ctx.thread) emitRepairStartNotices(ctx.activity, aid);
+  return makeOps(ctx, origin).start(aid, body, remember, discard);
+}
+
+export async function handleConversationRepairRoute(req: IncomingMessage, res: ServerResponse, urlPath: string, callerScope: string, ctx: ConversationRepairContext): Promise<boolean> {
+  const route = matchWorkspaceRoute(req.method ?? 'GET', urlPath);
+  if (!route || !route.name.startsWith('repair')) return false;
+  const origin = originOf(ctx);
+  if (!origin) return (sendErr(res, 503, 'REAL_REPAIR_HOST_REQUIRED', 'Configure --host or --target.'), true);
+  const targets = requestTargets(req);
+  const owner = targets?.owner(callerScope, route.params['id'] ?? '');
+  if (targets && route.name !== 'repairStartAsync' && !owner) return (sendErr(res, 409, 'OWNER_UNAVAILABLE', 'No unique repair owner. Reconcile with the operator.'), true);
+  const acceptVersion = targets?.acceptVersion.bind(targets, callerScope);
+  let ops = makeOps({ ...ctx, fetch: owner ?? ctx.fetch, acceptVersion }, origin);
+  let selected: Awaited<ReturnType<NonNullable<typeof targets>['resolve']>>;
+
+  if (route.name === 'repairStartAsync') {
+    const a = await ops.admit<NonNullable<ReturnType<typeof parseStart>>>(
+      req,
+      res,
+      callerScope,
+      v => `rep-s:${v.idempotencyKey}`,
+      async body => {
+        if (!('selection' in body)) return parseStart(body);
+        const bugInput = body['bugInput'];
+        if (!only(body, ['selection', 'idempotencyKey', 'bugInput']) || !isObj(bugInput) || 'reproduction' in bugInput) return;
+        selected = await targets?.resolve(req, body['selection']);
+        if (!selected?.target.repair) return;
+        const { profileId, repositoryId, checkSetId } = selected.target.repair;
+        const { reproduction } = selected.target.repair;
+        return parseStart({ profileId, idempotencyKey: body['idempotencyKey'], source: { kind: 'bug', repositoryId, checkSetId, bugInput: reproduction ? { ...bugInput, reproduction } : bugInput } });
+      },
+    );
+    if (!a) return true;
+    const selectedOwner = await selected?.prepareRepair().catch(() => undefined);
+    if ((selected && !selectedOwner) || targets?.pendingRepairs.has(callerScope)) {
+      a.release?.();
+      await selected?.discard();
+      const code = selected && !selectedOwner ? 'TARGET_UNAVAILABLE' : 'ADMISSION_UNKNOWN';
+      ops.fail(a.id, code, 'Repair was not dispatched.');
+      sendErr(res, 409, code, 'Repair was not dispatched.', a.id);
+      return true;
+    }
+    if (selectedOwner) ops = makeOps({ ...ctx, fetch: selectedOwner, acceptVersion }, origin);
+    const pending: { id?: string } = {};
+    targets?.pendingRepairs.set(callerScope, pending);
+    okRes(res, { activityId: a.id });
+    void ops.start(
+      a.id,
+      a.v,
+      (id, provisional) => {
+        pending.id = id;
+        if (!provisional && targets?.pendingRepairs.get(callerScope) === pending) targets.pendingRepairs.delete(callerScope);
+        targets?.remember(callerScope, id, selectedOwner ?? ctx.fetch ?? globalThis.fetch);
+      },
+      async () => {
+        targets?.pendingRepairs.delete(callerScope);
+        a.release?.();
+        await selected?.discard();
+      },
+    );
+    return true;
+  }
+
+  const rawId = idOf(route.params['id']);
+  if (!rawId) return (sendErr(res, 400, 'INVALID_ID', 'Invalid ID.'), true);
+  const enc = encodeURIComponent(rawId);
+  const rej = (aid: string, s: number, code: string, msg: string) => (ops.fail(aid, code, msg, rawId), sendErr(res, s, code, msg, aid), true);
+
+  if (route.name === 'repairStateRefresh' || route.name === 'repairApprovalRead') {
+    const up = await ops.callUp('GET', `/api/experiments/${enc}${route.name === 'repairApprovalRead' ? '/approval' : ''}`);
+    if (up.ok && up.status < 400 && route.name === 'repairStateRefresh') {
+      const exp = expOf(up.body);
+      if (up.status < 200 || up.status >= 300 || exp?.['id'] !== rawId || !admitView(ctx.activity, exp, acceptVersion))
+        return (sendErr(res, 502, 'INVALID_EXPERIMENT_RESPONSE', 'Invalid or stale experiment.'), true);
+      // Only local stream identities are trusted.
+      const payload = unwrap(up.body);
+      if (payload && 'liveActivityId' in payload) delete payload['liveActivityId'];
+      const live = ctx.activity.liveRepair?.(callerScope, rawId, exp['status'] !== 'running');
+      if (live && ['running', 'waiting-approval', 'waiting-info'].includes(String(exp['status']))) {
+        sendJson(res, 200, { ok: true, result: { experiment: exp, liveActivityId: live } });
+        return true;
+      }
+      if (targets?.pendingRepairs.get(callerScope)?.id === rawId && typeof exp['status'] === 'string' && ['completed', 'failed', 'incomplete', 'implemented-unverified'].includes(exp['status'])) {
+        targets.pendingRepairs.delete(callerScope);
+      }
+      if (req.headers['x-studio-thread'] === '1') return (sendJson(res, 200, { ok: true, result: { experiment: exp } }), true);
+    }
+    if (up.ok && up.status < 400) sendJson(res, up.status, up.body ?? { ok: true, result: null });
+    else {
+      const e = upErr(up);
+      sendErr(res, up.status, e.c, e.m);
+    }
+    return true;
+  }
+
+  const postOp = async <T extends { idempotencyKey: string }>(p: string, sub: string, parse: (b: Obj) => T | undefined) => {
+    const a = await ops.admit(req, res, callerScope, v => `${p}:${rawId}:${v.idempotencyKey}`, parse, rawId);
+    const up = a ? await ops.callOk(a.id, 'POST', `/api/experiments/${enc}/${sub}`, a.v, res) : undefined;
+    return a && up !== undefined ? { v: a.v, id: a.id, up } : undefined;
+  };
+
+  if (route.name === 'repairDecisionAsync') {
+    const op = await postOp('rep-d', 'decision', parseDecision);
+    if (!op) return true;
+    const r = unwrap(op.up),
+      out = r?.['outcome'],
+      ref = idOf(r?.['eventRef']);
+    if (op.v.decision === 'reject') {
+      return (out !== 'paused' && out !== 'ok') || !ref
+        ? rej(op.id, 409, codeOf(r?.['safeReasonCode'], 'DECISION_NOT_CONFIRMED'), 'Not confirmed.')
+        : (ops.emit(op.id, 'waiting', 'rejected', 'Rejected.', rawId, 'REJECTED'), okRes(res, { activityId: op.id, decision: r }), true);
+    }
+    if (out !== 'ok' || !ref) {
+      const s = out === 'stale' || out === 'conflict' || out === 'paused' ? 409 : 503;
+      return rej(op.id, s, codeOf(r?.['safeReasonCode'], out === 'uncertain' ? 'DECISION_UNCERTAIN' : 'DECISION_NOT_CONFIRMED'), 'Not confirmed.');
+    }
+    ops.emit(op.id, 'waiting', 'approval_recorded', 'Approved. Choose whether to continue.', rawId, 'APPROVED');
+    okRes(res, { activityId: op.id, decision: r });
+    return true;
+  }
+
+  if (route.name === 'repairContinueAsync') {
+    const op = await postOp('rep-c', 'directions', parseContinue);
+    if (!op) return true;
+    const dr = unwrap(op.up);
+    const direction = expOf(dr, true);
+    const version = direction && intOf(direction['version'], 1);
+    if (!dr || direction?.['id'] !== rawId || version === undefined || !admitView(ctx.activity, direction, acceptVersion)) return rej(op.id, 502, 'INVALID_DIRECTION_RESPONSE', 'Bad direction.');
+    okRes(res, { activityId: op.id, direction: dr });
+    if (op.v.kind === 'end') ops.emit(op.id, 'completed', 'ended', 'Stopped.', rawId, 'ENDED');
+    else {
+      ops.emit(op.id, 'progress', 'direction_recorded', `Direction ${op.v.kind} accepted.`, rawId);
+      void ops.contDir(op.id, rawId, dr, op.v.idempotencyKey);
+    }
+    return true;
+  }
+
+  if (route.name === 'repairAnswerAsync') {
+    const op = await postOp('rep-a', 'answers', parseAnswer);
+    if (!op) return true;
+    const exp = expOf(op.up);
+    if (exp?.['id'] !== rawId) return rej(op.id, 502, 'INVALID_EXPERIMENT_RESPONSE', 'Bad state.');
+    const view = answerView(ctx.activity, exp, acceptVersion);
+    if (!view) return rej(op.id, 502, 'INVALID_EXPERIMENT_RESPONSE', 'Stale state.');
+    okRes(res, { activityId: op.id, experiment: view });
+    ops.emit(op.id, 'progress', 'answers_recorded', 'Answers recorded.', rawId);
+    await ops.projectResult(op.id, exp, 0, undefined, view);
+    return true;
+  }
+  return false;
+}

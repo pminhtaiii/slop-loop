@@ -12,10 +12,10 @@ import test from 'node:test';
 import { computeCanonicalSha256, computeCheckSetDigest } from '../../../src/contracts/foundation/uc03.ts';
 import type { BudgetLedger, BudgetReservation, BugTask, FixPlan, TaskState } from '../../../src/contracts/foundation/uc03.ts';
 import { createMaterialReplanPort } from '../../../src/persistence/adapters/material-replan-port.ts';
-import { createJournalOperationLookup, journalOperationId, journalOperationPath, journalOperationRef } from '../../../src/persistence/adapters/state-port-v02-operation-lookup.ts';
+import { createJournalOperationLookup, journalOperationId, journalOperationPath, journalOperationRef } from '../../../src/persistence/adapters/state-port-test-support.ts';
 import { DurableStatePortV02 } from '../../../src/persistence/adapters/state-port-v02.ts';
 import type { DurableStatePortV02Options } from '../../../src/persistence/adapters/state-port-v02.ts';
-import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
+import { StatePortStore } from '../../../src/persistence/adapters/state-port-test-support.ts';
 import { DurableStore } from '../../../src/persistence/store.ts';
 import { executeReplan } from '../../../src/uc03/repair.ts';
 import type { TrustedReplanDirection } from '../../../src/uc03/repair-types.ts';
@@ -429,6 +429,8 @@ test('material replan: a held control head denies before mutation', async () => 
 test('material replan: a task seeded paused with no control head is refused before mutation', async () => {
   const c = await openCase({ initialControl: { mode: 'paused', holdRef: 'pause-seed-0001' } });
   try {
+    const bound = new DurableStatePortV02({ store: c.port.store, taskId: c.state.taskId });
+    assert.equal(await bound.readPersistedControl(), null);
     const records = operationRecords(c.port, c.state.taskId);
     const result = await c.replan.accept(requestOf(c.state, candidateOf(c.state.plan as FixPlan)));
     assert.equal(result.outcome, 'denied', 'the configured seed governs a task that never wrote a control head');

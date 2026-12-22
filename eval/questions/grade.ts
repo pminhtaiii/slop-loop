@@ -4,6 +4,7 @@ import { COUNTER_KEYS, counterLimits, fitsCounters } from '../../src/questions/b
 import { withRetrievalControl } from '../../src/questions/retrieval-control.ts';
 import type { QuestionResultV1 } from '../../src/contracts/questions/contracts.ts';
 import { evaluationPayloadProtected, evaluationRecord, requireEvaluation, snapshotQuestionEvaluationData } from './runner-admission.ts';
+import { resolveIssuedRanges } from './runner-live.ts';
 import { freezeQuestionEvaluation, questionEvaluationDigest } from './types.ts';
 import type { QuestionEvaluationObservationV1, QuestionEvaluationDisposition } from './types.ts';
 import { admitQuestionSemanticJudgment, prepareQuestionGrade, questionGradeDisposition, QUESTION_SEMANTIC_DIMENSIONS, validateQuestionEvaluationGrade } from './grade-admission.ts';
@@ -93,6 +94,7 @@ export async function gradeQuestionEvaluation(input: unknown): Promise<QuestionG
     profileDigest: p.report.profileDigest,
     tier: p.report.tier,
     required: p.report.required,
+    ...(p.report.heldOutBinding ? { heldOutBinding: p.report.heldOutBinding } : {}),
     disposition: questionGradeDisposition(Object.values(completeDimensions).map(item => item.disposition)),
     dimensions: completeDimensions,
     sourceDiscovery: sourceDiscovery(p),
@@ -128,7 +130,11 @@ function deterministicDimensions(
     // Compact turns have no observation; their settlements belong to the next observed same-task delta.
     const calls = obs.budget.consumed.modelCalls - (previous?.consumed.modelCalls ?? 0);
     const tokens = obs.budget.consumed.billableTokens - (previous?.consumed.billableTokens ?? 0);
-    if (calls < 0 || tokens < 0 || (calls === 0 && tokens > 0)) dimensions.usage = dimension('fail', 'reported-failure');
+    if (p.report.tier === 'live' && obs.turnUsage) {
+      const turnTotal = obs.turnUsage.inputTokens + obs.turnUsage.outputTokens;
+      const singleMatches = obs.turnUsage.calls !== 1 || (obs.usage.inputTokens === obs.turnUsage.inputTokens && obs.usage.outputTokens === obs.turnUsage.outputTokens);
+      dimensions.usage = calls >= 1 && tokens >= 0 && obs.turnUsage.calls === calls && turnTotal === tokens && singleMatches ? dimension('pass', 'verified') : dimension('fail', 'reported-failure');
+    } else if (calls < 0 || tokens < 0 || (calls === 0 && tokens > 0)) dimensions.usage = dimension('fail', 'reported-failure');
     else if (calls > 1) dimensions.usage = dimension('not-run', 'unknown-usage');
     else dimensions.usage = obs.usage.inputTokens + obs.usage.outputTokens === tokens ? dimension('pass', 'verified') : dimension('fail', 'reported-failure');
   } else if (obs.usage.status === 'unknown') dimensions.usage = dimension('not-run', 'unknown-usage');
@@ -159,7 +165,7 @@ async function semanticDimensions(p: PreparedQuestionGrade, obs: QuestionEvaluat
     const waited = semanticWait(human.verdict, human.verdict === 'fail' ? 'human-fail' : 'human-required');
     return { ...waited, evidence: humanEvidence ?? noEvidence };
   }
-  if (!human && p.report.tier === 'live' && p.report.required) return semanticWait('pending-human', 'human-required');
+  if (!human && p.report.tier === 'live') return semanticWait('pending-human', 'human-required');
   if (obs.artifact.status !== 'retained' || !p.loadArtifact) return semanticWait('not-run', 'artifact-unavailable');
   let result: QuestionResultV1;
   try {
@@ -192,11 +198,13 @@ async function semanticDimensions(p: PreparedQuestionGrade, obs: QuestionEvaluat
   } catch {
     return semanticWait('not-run', 'artifact-invalid');
   }
+  // Only a passing adjudication bound to this exact live report can reach legacy recovery.
+  const evidence = p.report.tier === 'live' && human ? resolveIssuedRanges(result, obs.evidence) : obs.evidence;
   if (
     'citations' in result &&
     result.citations.some(
       citation =>
-        !obs.evidence.some(
+        !evidence.some(
           span =>
             span.evidenceId === citation.evidenceId &&
             span.path === citation.path &&

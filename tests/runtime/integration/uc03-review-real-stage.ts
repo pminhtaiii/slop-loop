@@ -1,14 +1,15 @@
 import type { WorkspaceDisposition } from '../../../src/foundation/docker-workspace-disposition.ts';
 import { prepareVerificationApproval } from '../../../src/uc03/post-patch-verification-authority.ts';
-import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { runtimeReviewWitness, type RuntimeReviewInput } from './uc03-review-real-loop.ts';
 import { createHostActionContext, type HostActionContext } from '../../../src/runtime/host-action-context.ts';
 /** Read-only supplied-diff stage. Seeds evaluation inputs through public owner APIs, never a coder. */
 import { WorkspaceFilesystemPort } from '../../../src/foundation/host-filesystem-port.ts';
-import { computeCanonicalSha256, computeCheckSetDigest, type ApprovalBinding } from '../../../src/contracts/foundation/uc03.ts';
+import { computeCanonicalSha256, computeCheckSetDigest, type ApprovalBinding, type BugTask } from '../../../src/contracts/foundation/uc03.ts';
 import { bindRealTierTask, prepareRealTierTask, type RealTierBindingOptions } from '../../../src/runtime/real-tier-task-binding.ts';
+import { entryOf, loadFixture } from '../../../src/runtime/real-tier-fixture.ts';
 import { boundExecutionProfileOf, pinnedExecutionProfileOf } from '../../../src/runtime/real-tier-execution-profile.ts';
 import { seedTaskState } from '../../../src/runtime/real-tier-task-seed.ts';
 import { realTierPlanApproval } from '../../../src/runtime/real-tier-plan-approval.ts';
@@ -48,21 +49,45 @@ export async function prepareReviewTask(assembly: RealTierAssembly, options: Rea
   }
 }
 
-/** Separate prepared trees bind every proposed candidate to a measured current repository revision. */
+/** The source digest a supplied-review state cites; it derives only from the task, so a control with its own task identity has its own. */
+export const reviewSourceRef = (task: unknown, name: string): string => computeCanonicalSha256({ task, name });
+
+/** The catalog fixture's own task under a fresh task identity, for a control that must not reuse the fixture's identity on a shared store. */
+function controlTaskOf(assembly: RealTierAssembly, caseId: string, taskId: string): BugTask {
+  const path = assembly.profile.catalog.path;
+  const entry = entryOf(readFileSync(path, 'utf8'), caseId);
+  if ('status' in entry) throw new Error('REVIEW_CONTROL_FIXTURE_MISSING');
+  const fixture = loadFixture(file => readFileSync(file, 'utf8'), entry, path);
+  if ('status' in fixture) throw new Error('REVIEW_CONTROL_FIXTURE_INVALID');
+  return { ...fixture.task, taskId };
+}
+
+/**
+ * Separate prepared trees bind every proposed candidate to a measured current repository revision. A supplied `taskId` gives the
+ * input its own fresh task identity (the fixture task otherwise), so several inputs can share one provisioned store.
+ */
 export async function prepareReviewInput(
   assembly: RealTierAssembly,
   options: CaseStageOptions,
   name: string,
   kind?: ReviewerBudgetFact['kind'],
   allowance?: ReviewerBudgetFact['allowance'],
+  taskId?: string,
 ): Promise<RuntimeReviewInput> {
   const identitySuffix = computeCanonicalSha256({ name, kind, allowance }).slice(7, 19);
-  const bindingOptions = { caseId: `C14-${name}`, pins: options.pins, identity: options.identity, ids: (kind: 'run' | 'workspace', taskCaseId: string) => `${kind}-${taskCaseId}-${identitySuffix}` };
+  const customTask = taskId === undefined ? undefined : controlTaskOf(assembly, `C14-${name}`, taskId);
+  const bindingOptions = {
+    caseId: `C14-${name}`,
+    pins: options.pins,
+    identity: options.identity,
+    ids: (kind: 'run' | 'workspace', taskCaseId: string) => `${kind}-${taskCaseId}-${identitySuffix}`,
+    ...(customTask === undefined ? {} : { customTask }),
+  };
   const prepared = await prepareReviewTask(assembly, bindingOptions);
   if (prepared.status !== 'task-prepared') throw new Error(`REVIEW_PREPARATION_${prepared.reasonCode}`);
   try {
     const { task, ids } = prepared;
-    const sourceRef = computeCanonicalSha256({ task, name });
+    const sourceRef = reviewSourceRef(task, name);
     const strategy = 'Independently review the supplied diff without writes or execution';
     // This is a supplied-review input, not an asserted bug baseline or a completed repair workflow.
     const seed = seedTaskState(task, ids);

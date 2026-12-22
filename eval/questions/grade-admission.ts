@@ -2,6 +2,7 @@
 import type { QuestionRepositoryOperationControl } from '../../src/foundation/repository-types.ts';
 import { evaluationPayloadProtected, evaluationRecord, requireEvaluation, snapshotQuestionEvaluationData } from './runner-admission.ts';
 import { validateQuestionEvaluationCase, validateQuestionEvaluationProfile, validateQuestionEvaluationReport } from './validation.ts';
+import { validateHeldOutBinding } from './validation-live.ts';
 import { freezeQuestionEvaluation, questionEvaluationDigest } from './types.ts';
 import type { QuestionEvaluationCaseV1, QuestionEvaluationProfileV1, QuestionEvaluationReportV1, QuestionEvaluationDisposition, QuestionEvaluationValidation } from './types.ts';
 import { QUESTION_GRADE_DIMENSIONS, QUESTION_GRADE_VERSION, QUESTION_HUMAN_VERSION, QUESTION_OBSERVATION_DIMENSIONS, QUESTION_SEMANTIC_VERSION } from './grade-types.ts';
@@ -108,6 +109,7 @@ export function prepareQuestionGrade(input: unknown): PreparedQuestionGrade {
     const judge = evaluationRecord(ports['semanticJudge'], ['evaluatorId', 'kind', 'judge']);
     id(judge['evaluatorId']);
     member(judge['kind'], ['controlled-fixture', 'model-assisted']);
+    requireEvaluation(!(r.tier === 'live' && judge['kind'] === 'model-assisted'));
     requireEvaluation(typeof judge['judge'] === 'function' && !evaluationPayloadProtected({ evaluatorId: judge['evaluatorId'] }, safeCanaries));
     semanticJudge = Object.freeze({
       evaluatorId: judge['evaluatorId'] as string,
@@ -185,23 +187,27 @@ function dispositionOf(map: Record<string, unknown>): QuestionEvaluationDisposit
 /** Shape/binding consistency only; caller-held report/criteria and evaluator evidence remain the authority. */
 export function validateQuestionEvaluationGrade(input: unknown): QuestionEvaluationValidation<QuestionEvaluationGradeV1> {
   try {
-    const record = evaluationRecord(snapshotQuestionEvaluationData(input), [
-      'schemaVersion',
-      'gradeDigest',
-      'reportDigest',
-      'caseId',
-      'caseDigest',
-      'rubricDigest',
-      'profileId',
-      'profileDigest',
-      'tier',
-      'required',
-      'disposition',
-      'dimensions',
-      'sourceDiscovery',
-      'requiredTurnIndexes',
-      'observations',
-    ]);
+    const record = evaluationRecord(
+      snapshotQuestionEvaluationData(input),
+      [
+        'schemaVersion',
+        'gradeDigest',
+        'reportDigest',
+        'caseId',
+        'caseDigest',
+        'rubricDigest',
+        'profileId',
+        'profileDigest',
+        'tier',
+        'required',
+        'disposition',
+        'dimensions',
+        'sourceDiscovery',
+        'requiredTurnIndexes',
+        'observations',
+      ],
+      ['heldOutBinding'],
+    );
     requireEvaluation(record['schemaVersion'] === QUESTION_GRADE_VERSION);
     for (const key of ['gradeDigest', 'reportDigest', 'caseDigest', 'rubricDigest', 'profileDigest']) digest(record[key]);
     id(record['caseId']);
@@ -209,6 +215,17 @@ export function validateQuestionEvaluationGrade(input: unknown): QuestionEvaluat
     member(record['tier'], ['controlled', 'live']);
     requireEvaluation(typeof record['required'] === 'boolean');
     member(record['disposition'], statuses);
+    if (record['heldOutBinding'] !== undefined)
+      validateHeldOutBinding(
+        record['heldOutBinding'],
+        v => requireEvaluation(v),
+        evaluationRecord,
+        v => {
+          digest(v);
+          return v as string;
+        },
+        integer,
+      );
     const dimensions = dimensionMap(record['dimensions'], QUESTION_GRADE_DIMENSIONS);
     requireEvaluation(record['disposition'] === dispositionOf(dimensions));
     const requiredTurns = array(record['requiredTurnIndexes'], 128).map(integer);
@@ -235,7 +252,7 @@ export function validateQuestionEvaluationGrade(input: unknown): QuestionEvaluat
         else requireEvaluation(evidence['rationale'] === null);
       }
       if (QUESTION_SEMANTIC_DIMENSIONS.some(key => (dimension[key] as { disposition: string }).disposition === 'pass'))
-        requireEvaluation(row['artifactAvailable'] && evidence['source'] !== 'none' && (!(record['tier'] === 'live' && record['required']) || evidence['source'] === 'human'));
+        requireEvaluation(row['artifactAvailable'] && evidence['source'] !== 'none' && (record['tier'] !== 'live' || evidence['source'] === 'human'));
       requireEvaluation(!evaluationPayloadProtected(row, []));
       return row;
     });

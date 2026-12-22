@@ -13,7 +13,7 @@ import { basename, dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { computeCanonicalSha256 } from '../../../../src/contracts/foundation/uc03.ts';
 import { computeWorkspaceVolumeIds } from '../../../../src/foundation/docker-workspace-policy.ts';
-import { StatePortStore } from '../../../../src/persistence/adapters/state-port-v02-storage.ts';
+import { StatePortStore } from '../../../../src/persistence/adapters/state-port-test-support.ts';
 import {
   activateWorkspaceRecipient,
   beginWorkspaceOperation,
@@ -73,8 +73,8 @@ export function headPath(root: string): string {
 }
 
 /** A fresh store holding a real-shaped immutable initial owner record in its published `{ content, digest }` form. */
-export async function seedFixture(): Promise<string> {
-  const root = mkdtempSync(join(tmpdir(), PREFIX));
+export async function seedFixture(into?: string): Promise<string> {
+  const root = into ?? mkdtempSync(join(tmpdir(), PREFIX));
   await openStore(root).init();
   const content = {
     schemaVersion: 1,

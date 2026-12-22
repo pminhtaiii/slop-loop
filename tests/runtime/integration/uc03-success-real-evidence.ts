@@ -192,7 +192,7 @@ function judgedCase(ctx: Context, caseId: string, row: StageRecord): string | un
   if (body['attempt'] !== ref.attempt) return `case:${caseId}:artifact-attempt`;
   if (row.facts?.['attempt'] !== undefined && row.facts?.['attempt'] !== body['attempt']) return `case:${caseId}:attempt-mismatch`;
   if (!sameBinding(body['binding'], ctx.binding)) return `case:${caseId}:artifact-binding`;
-  const failure = caseId === 'C16' ? judgedC16(ctx, row, body, ref) : caseId === 'C10' ? judgedC10(body) : judgedGraded(ctx, caseId, row, body);
+  const failure = caseId === 'C16' ? judgedC16(ctx, row, body, ref) : caseId === 'C10' ? judgedC10(ctx, body) : judgedGraded(ctx, caseId, row, body);
   return failure === undefined ? undefined : `case:${caseId}:${failure}`;
 }
 
@@ -297,10 +297,17 @@ function judgedC16(ctx: Context, row: StageRecord, body: Raw, ref: CaseArtifact)
 }
 
 /** C10: the one predicate the runner applies, over a witness bound to this campaign. */
-function judgedC10(body: Raw): string | undefined {
+function judgedC10(ctx: Context, body: Raw): string | undefined {
   const witness = parseC10(body);
   if (witness === undefined) return 'artifact-schema';
   if (!identityOk(body)) return 'identity-missing';
+  // C10 owns a fresh identity: it may share no task, run or workspace with another case of the campaign, or one store could not hold both.
+  const controls = [witness.identity, witness.budgets.absent.identity, witness.budgets.exhausted.identity];
+  for (const caseId of ['C01', 'C02']) {
+    const source = ownOf(ctx, caseId)[0];
+    const other = source === undefined ? undefined : ctx.bodies.get(source.path)?.['identity'];
+    if (isRaw(other) && controls.some(control => (['taskId', 'runId', 'workspaceId'] as const).some(key => other[key] === control[key]))) return 'c10-identity-not-fresh';
+  }
   return judgeC10(witness);
 }
 

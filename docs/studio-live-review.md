@@ -1,0 +1,86 @@
+# Studio live recovery and review
+
+The default Studio review reader loads UC-03 owner state and UC-06 observations from the same `--store-root`. Inspection never calls a provider, starts a review, changes a task or approves a result. An explicitly supplied `studio.reviewHost` takes precedence.
+
+## Supported durable review
+
+The default reader currently supports an owner-acknowledged `Deliver` task with outcome `COMPLETED`. It checks the current task context, plan, control head, authority generation, repository/run/workspace bindings and the exact committed observation. The owner must acknowledge the observation in both `latestReviewRef` and `reviewRefs`. Its observation version must precede the completed state by exactly one. The reader repeats the owner lookup before returning.
+
+The displayed `evidence-<number>` aliases identify validated observation receipts. They grant no source-file access. Studio's version is an opaque digest returned by the reader, rather than a Git SHA or a numeric task-state version. Review discovery refuses stores beyond 1,024 directory entries or 128 MiB inspected per lookup, with a 64 MiB limit per record. A retained run's own store is the intended inspection scope.
+
+The observation store does not retain the admitted source evidence registry or complete verification material. `persistBoundReview` retains only the context digest and observation, while the graph keeps the prepared context in a request-local WeakMap. The persisted `ReviewFindingsRecord` deliberately omits source evidence references and marks its content as untrusted. Consequently the default reader withholds `Review`/`Repair` findings, failed and incomplete tasks. A richer host must supply the existing `ReviewHost` interface using authenticated verification material, for example through `loadBoundReview` and its admitted context. Injected hosts retain accepted/findings/failed behavior. Creating a JSON record, copying a controlled fixture or calling the auxiliary Gemini diff-review endpoint cannot establish an admitted verified task.
+
+## Start the live UI
+
+Run these PowerShell commands from the repository root. Set `GEMINI_API_KEY` in the local `.env` for workflows that use Gemini. The token below is a local example, and must match the UI's operator-token field.
+
+```powershell
+$env:UC03_CONSOLE_OPERATOR_TOKEN = 'local-studio-demo-2026'
+node --experimental-strip-types src/cli/workspace-ui.ts --live --port 4178 --store-root .slop-loop/store
+```
+
+Open `http://127.0.0.1:4178/conversation`, enter the operator token and select Task recovery or Verified review. `--live` enables live upstreams, but does not grant review authority or launch Docker work on inspection.
+
+### Use a Python repository with Ask Codebase
+
+Pass the absolute path of a readable repository when starting Studio. The Ask Codebase thread uses the repository selected at startup. For local demos, a clean checkout avoids generated files, dependency folders and restricted directories in the source scan.
+
+```powershell
+node --experimental-strip-types src/cli/workspace-ui.ts --live --port 4178 --repo-root 'D:\demo\python-repo'
+```
+
+The Fix bug repository and check set come from the repair host catalog. To run repairs locally, start Docker and add `--host <host.json>` for an admitted real-tier host. Use the provider and operator configuration from the [real-tier quickstart](../specs/007-runtime-evaluation-integration/quickstart.md). Keep the operator token and provider credentials local.
+
+## Find a genuine review selection
+
+```powershell
+node --experimental-strip-types scripts/studio-review-status.mjs .slop-loop/store
+# Optionally inspect one known task.
+node --experimental-strip-types scripts/studio-review-status.mjs .slop-loop/store <taskId>
+```
+
+Each output line supplies a `taskId` and `version` accepted by Verified review. Exit code 2 with `NO_ADMITTED_COMPLETED_REVIEW` means this store is not ready for a successful review demo. The command never seeds evidence. Use the state root of the actual admitted UC-03 run, including its `claims` and `review-evidence` directories. A review store copied without its owner records remains unavailable.
+
+For a new real run, use the existing real-tier host provisioning, approved task, human approval and bound UC-06 review configuration described in [the reviewer quickstart](../specs/009-reviewer-agent/quickstart.md). Its gated integration check is available below. This checks the runtime and does not automatically publish its temporary test state into Studio.
+
+```powershell
+$env:UC06_RUN_REAL_INTEGRATION = '1'
+$env:UC06_REAL_RETAIN_STATE = '1'
+$env:UC06_REAL_REPORT_OUT = Join-Path (Get-Location) 'uc06-real-report.json'
+# Configure UC03_REAL_TIER_PROFILE, UC03_REAL_TIER_HOST_OPERATOR and provider credentials
+# using the existing real-tier quickstart before running this check.
+node --experimental-strip-types --test --test-name-pattern='^T011 real integrated review:' tests/runtime/integration/uc06-review-real.test.ts
+```
+
+Gemini profiles use the pinned Google chat endpoint and `GEMINI_API_KEY` or `GOOGLE_API_KEY`. The test process needs these variables explicitly. The Workspace UI loads `.env` during live startup. When no operator configuration or workspace lifecycle is supplied, the integration harness provisions its own isolated DinD host through the production provisioner.
+
+With retention enabled, the report records `runRoot` and `storeRoot` before admission and keeps those directories even if the test fails. The harness observation timeout increases from 300 to 900 seconds for retained demo runs, without changing task execution or accounting limits. A final `COMPLETED` report additionally includes model, image, review ID and metered token usage. A retained directory with an incomplete report is diagnostic evidence and does not establish a verified review. The harness still removes its temporary provisioning container when it can. Keep the retained state and report, then use `studio-review-status.mjs` before pointing Studio at that store.
+
+Do not seed `verified`, owner completion or evidence permissions to prepare a live demo. A successful fresh review requires the real host prerequisites. The status command is the readiness check for a retained run.
+
+## Inspect through HTTP
+
+Use the selection printed by the status command. The activity result repeats the owner read, so a stale version stops displaying a verdict.
+
+```powershell
+$base = 'http://127.0.0.1:4178'
+$headers = @{ 'x-operator-token' = $env:UC03_CONSOLE_OPERATOR_TOKEN }
+$taskId = '<taskId from status output>'
+$version = '<version from status output>'
+$body = @{ workflow = 'UC-06'; action = 'review'; taskId = $taskId; version = $version } | ConvertTo-Json
+$started = Invoke-RestMethod "$base/api/studio" -Method Post -Headers $headers -ContentType 'application/json' -Body $body
+# Wait for the SSE stream to close before reading the result.
+Invoke-WebRequest "$base/api/activity/$($started.activityId)" -Headers $headers
+Invoke-RestMethod "$base/api/activity/$($started.activityId)/result" -Headers $headers
+```
+
+For UC-04, use a task already present in the selected DurableStore. The local check on 2026-12-19 used `uc04-live-102a360b`, a purpose-created recovery task, and exercised running → paused → running. It is not evidence of resuming an active Docker job.
+
+```powershell
+$body = @{ workflow = 'UC-04'; action = 'inspect'; taskId = 'uc04-live-102a360b' } | ConvertTo-Json
+$started = Invoke-RestMethod "$base/api/studio" -Method Post -Headers $headers -ContentType 'application/json' -Body $body
+Invoke-WebRequest "$base/api/activity/$($started.activityId)" -Headers $headers
+$view = Invoke-RestMethod "$base/api/activity/$($started.activityId)/result" -Headers $headers
+# For pause/resume, submit the current $view.version in a new /api/studio request.
+# Use only an action present in $view.actions, then inspect the new version again.
+```

@@ -1,3 +1,4 @@
+import { zeroCostLedgers } from '../contracts/foundation/free-groq.ts';
 /**
  * UC-03 repair and replan types and interfaces.
  * Feature: specs/001-verified-code-repair
@@ -270,6 +271,7 @@ export function checkAccounting(state: TaskState, actionId?: string, receiptId?:
     [cost, task.budgetLimits.maxCostUsd, 'usd'],
   ] as const) {
     if (ledger.configurationId !== task.configId || ledger.limit !== limit || ledger.unit !== unit) return { ok: false, reason: 'inconsistent-budget-configuration' };
+    if (ledger.kind === 'cost' && zeroCostLedgers(task.configId, limit, ledgers)) continue;
     if (ledger.reservations.some(item => item.amount <= 0)) return { ok: false, reason: 'inconsistent-budget-accounting' };
     const total = ledger.consumed + ledger.reservations.reduce((sum, item) => sum + item.amount, 0);
     if (ledger.kind === 'repair' && actionId) {

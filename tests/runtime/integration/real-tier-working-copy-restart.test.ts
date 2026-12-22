@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { computeCanonicalSha256, type FixPlan } from '../../../src/contracts/foundation/uc03.ts';
 import { DurableStatePortV02 } from '../../../src/persistence/adapters/state-port-v02.ts';
-import { StatePortStore } from '../../../src/persistence/adapters/state-port-v02-storage.ts';
+import { readStatePortSeedV02 } from '../fixtures/state-port-v02-seed.ts';
 import { applyAdmittedPatch } from '../../../src/runtime/real-tier-patch-receiver.ts';
 import { seedTaskState } from '../../../src/runtime/real-tier-task-seed.ts';
 import type { RealTierEnvironment } from '../../../src/runtime/real-tier-profile.ts';
@@ -272,8 +272,7 @@ if (!process.argv.includes('--working-copy-child')) {
             state?.requiredCheckIds,
             barrier.prepared.task.requiredChecks.map(check => check.checkId),
           );
-          const storage = new StatePortStore(h.assembly.owners.store, h.task.taskId);
-          const checkpoint = JSON.parse(readFileSync(storage.statePath(h.task.taskId, 'checkpoint.json'), 'utf8')) as unknown;
+          const checkpoint = await readStatePortSeedV02(h.assembly.owners.store, h.task.taskId, { kind: 'checkpoint' });
           assert.deepEqual(checkpoint, state, 'the durable checkpoint exists before transition returns');
           assert.ok(readdirSync(h.assembly.owners.store.lockDir).some(name => name === `uc03v02-${h.task.taskId}.lock`));
         }
