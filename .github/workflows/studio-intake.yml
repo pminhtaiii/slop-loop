@@ -6,6 +6,10 @@ on:
       - '.github/workflows/studio-intake.yml'
       - 'src/cli/workspace-ui.ts'
       - 'src/runtime/studio-*.ts'
+      - 'src/runtime/thread-*.ts'
+      - 'src/runtime/issue-*.ts'
+      - 'tests/runtime/integration/live-pause*'
+      - 'tests/runtime/integration/live-reopen*'
       - 'src/runtime/workspace-ui-*.ts'
       - 'tests/runtime/integration/studio-*'
 
@@ -37,3 +41,7 @@ jobs:
         run: |
           git rev-parse HEAD
           node tests/runtime/integration/studio-auto-repair.browser.mjs
+      - name: Check live repair pause in Chrome
+        run: node tests/runtime/integration/live-pause.browser.mjs
+      - name: Reopen the same repair in a fresh Chrome session
+        run: node tests/runtime/integration/live-reopen.browser.mjs

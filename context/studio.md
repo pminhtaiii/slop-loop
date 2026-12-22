@@ -1,8 +1,8 @@
 # Coding Agent Studio
 
-The opt-in [project thread](../src/runtime/thread-page.ts) at /conversation/thread uses the registered Studio targets and issue reader. Its dark composer routes text or an eligible GitHub issue link. Answers cite a file, range and revision. Each tab retains 20 threads. Project and operator changes clear them. Only resolved threads can be evicted. The [issue journey](../src/runtime/thread-issue.ts) rechecks the imported report between actions. A registered start grant is scoped to that report. Combined approval requires an owner that can confirm resume. A changed report blocks the old action.
+The [thread](../src/runtime/thread-page.ts) at /conversation/thread routes text and eligible issues to registered targets. Answers cite file ranges and revisions. Tabs keep 20 threads until project or operator changes and evict only resolved ones. The [issue journey](../src/runtime/thread-issue.ts) rechecks reports. Changes void grants. Combined approval requires confirmed resume.
 
-[Task recovery](../src/runtime/thread-recovery.ts) inspects, pauses and resumes by task ID.
+[Task recovery](../src/runtime/thread-recovery.ts) handles saved IDs. Pause preauthorized repairs during assessment or admission. Reopen on the same server and project. Resume after settlement. Deadlines and approvals still apply.
 
 [Thread activity](../src/runtime/thread-stream.ts) follows authenticated SSE from the last contiguous event. A gap means partial history. Switching views detaches the reader. Stop requires an owner control. System identifies confirmed assignments. Only admitted public text can appear provisionally, and drafts never enter replay.
 
