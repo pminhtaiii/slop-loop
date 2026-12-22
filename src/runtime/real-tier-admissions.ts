@@ -1,3 +1,4 @@
+import { permitsProviderCost } from '../contracts/foundation/free-groq.ts';
 /** Task-bound Investigate admissions. UC-05 issues receipts; the workspace manager measures views. */
 import { randomUUID } from 'node:crypto';
 import { evaluatePolicyV02, evaluateProviderAdmissionV02, type PolicyFactsV02 } from '../approvals/policy.ts';
@@ -153,6 +154,7 @@ export function createRealTierAdmissions(assembly: RealTierAssembly, boundTask: 
       if (maxInputTokens <= 0 || maxOutputTokens <= 0) return undefined;
       const maxBillableTokens = maxInputTokens + maxOutputTokens;
       const maxCostUsd = Math.min(remainingCost, task.budgetLimits.maxCostUsd, microUsd(pricing, maxInputTokens, maxOutputTokens, maxInputTokens) / 1_000_000);
+      if (!permitsProviderCost(maxCostUsd, task, current.budgetLedgers, pricing, assembly.providerIdentity, owner.policyIdentity.configId)) return undefined;
       const providerRequestId = `coder-${randomUUID()}`;
       const request: ProviderRequest = {
         providerRequestId,

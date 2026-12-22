@@ -6,6 +6,7 @@ import { readBody, sendJson, only, isObj } from './workspace-ui-repair-request.t
 
 export type { ImportedIssue };
 export interface IssuePilotConfig extends IssueSource {
+  /** Defaults to 30 seconds. Slow Docker operations may request up to 20 minutes within the shared live pilot deadline. */
   readonly operationTimeoutMs?: number;
   readonly continueIssue?: (
     report: ImportedIssue,

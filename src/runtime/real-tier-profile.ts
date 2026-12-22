@@ -213,6 +213,13 @@ function privateEndpointsOf(value: unknown): readonly string[] {
   );
 }
 
+const freeProfiles = new WeakSet<object>();
+
+/** Preserve the operator confirmation only on the frozen instance that passed profile loading. */
+export function confirmedFreeProfile(profile: unknown): boolean {
+  return typeof profile === 'object' && profile !== null && freeProfiles.has(profile);
+}
+
 function checkProfile(raw: unknown, root: string, env: RealTierEnvironment): RealTierProfile {
   const record = keysOf(raw, PROFILE_KEYS, '$');
   if (record.schema !== PROFILE_SCHEMA) deny('INVALID_SCHEMA', '$.schema');
@@ -261,7 +268,7 @@ function checkProfile(raw: unknown, root: string, env: RealTierEnvironment): Rea
     stateRoot,
     endpoint,
     transport: endpoint.scheme === 'http' ? ('insecure-http-acknowledged' as const) : ('https' as const),
-    pricing: pricingOf(record.pricing, '$.pricing'),
+    pricing: pricingOf(record.pricing, '$.pricing', groq && env['UC03_GROQ_FREE_ONLY_CONFIRMED'] === 'yes'),
     runLimits: runLimitsOf(record.runLimits),
     limits: limitsOf(record.limits, '$.limits'),
     image: imageOf(record.image),
@@ -275,7 +282,9 @@ function checkProfile(raw: unknown, root: string, env: RealTierEnvironment): Rea
   if (lifecycle !== undefined) Object.defineProperty(keyed, 'workspaceLifecycle', { value: lifecycle, enumerable: false });
   // The private endpoints are host-bearing like `href`: non-enumerable, so they stay out of JSON and the digest.
   const privacy = Object.freeze({ additionalPrivateEndpoints: privateEndpointsOf(record.privacy) });
-  return Object.freeze(Object.defineProperty(keyed, 'privacy', { value: privacy, enumerable: false })) as RealTierProfile;
+  const frozen = Object.freeze(Object.defineProperty(keyed, 'privacy', { value: privacy, enumerable: false })) as RealTierProfile;
+  if (groq && env['UC03_GROQ_FREE_ONLY_CONFIRMED'] === 'yes' && frozen.pricing.inputRate === 0) freeProfiles.add(frozen);
+  return frozen;
 }
 
 /**

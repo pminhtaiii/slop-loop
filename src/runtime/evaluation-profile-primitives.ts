@@ -1,3 +1,4 @@
+import { FREE_GROQ } from '../contracts/foundation/free-groq.ts';
 import { existsSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { isPlainObject } from '../contracts/foundation/uc03/v01/validation/common.ts';
@@ -135,13 +136,16 @@ export function limitsOf(value: unknown, path: string): EvaluationLimits {
   return limits;
 }
 
-export function pricingOf(value: unknown, path: string): EvaluationPricing {
+export function pricingOf(value: unknown, path: string, confirmedFreeGroq = false): EvaluationPricing {
   const record = keysOf(value, PRICING_KEYS, path);
   present(record, PRICING_KEYS, 'MISSING_PRICING', path);
+  const free = record.pricingId === FREE_GROQ;
+  if (free && (!confirmedFreeGroq || record.inputRate !== 0 || record.outputRate !== 0 || record.cacheRate !== 0 || record.overheadRate !== 0)) deny('INVALID_PRICING', path);
+  const rate = free ? nonNegativeInteger : positiveInteger;
   return Object.freeze({
     pricingId: text(record.pricingId, `${path}.pricingId`, 128),
-    inputRate: positiveInteger(record.inputRate, `${path}.inputRate`, 'INVALID_PRICING'),
-    outputRate: positiveInteger(record.outputRate, `${path}.outputRate`, 'INVALID_PRICING'),
+    inputRate: rate(record.inputRate, `${path}.inputRate`, 'INVALID_PRICING'),
+    outputRate: rate(record.outputRate, `${path}.outputRate`, 'INVALID_PRICING'),
     cacheRate: nonNegativeInteger(record.cacheRate, `${path}.cacheRate`, 'INVALID_PRICING'),
     overheadRate: nonNegativeInteger(record.overheadRate, `${path}.overheadRate`, 'INVALID_PRICING'),
     denominator: positiveInteger(record.denominator, `${path}.denominator`, 'INVALID_PRICING'),

@@ -1,3 +1,4 @@
+import { permitsProviderCost } from '../contracts/foundation/free-groq.ts';
 /**
  * The `final-review` reviewer admission for the real tier.
  *
@@ -129,7 +130,7 @@ async function resolveReviewerAdmission(
   if (!costLedgers.some(ledger => ledger.scope === 'run')) return refuse('run-cost-ledger-missing');
   const { maxInputTokens, maxOutputTokens, maxBillableTokens } = fittedTokens;
   const maxCostUsd = Math.min(remainingCost, task.budgetLimits.maxCostUsd, microUsd(pricing, maxInputTokens, maxOutputTokens, maxInputTokens) / 1_000_000);
-  if (!(maxCostUsd > 0)) return refuse('cost-budget-unavailable');
+  if (!permitsProviderCost(maxCostUsd, task, current.budgetLedgers, pricing, assembly.providerIdentity, owner.policyIdentity.configId)) return refuse('cost-budget-unavailable');
   const providerRequestId = `reviewer-${randomUUID()}`;
   const providerRequest: ProviderRequest = {
     providerRequestId,

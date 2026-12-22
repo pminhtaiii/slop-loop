@@ -1,7 +1,16 @@
+import type { AssessmentDependencies } from './assessment-ports.ts';
 import { IssueAssessor, type AssessmentPorts, type ReserveCeiling } from './assess.ts';
 import type { ExcerptAdmission } from './intake.ts';
 import { admitProductionProfile, priceUsage, type ProductionProfile } from './production-profile.ts';
 import { isProtectedPayload } from '../foundation/telemetry.ts';
+
+// Allow the bounded investigation host to decorate only an admitted composition.
+const admitted = new WeakMap<IssueAssessor, AssessmentDependencies>();
+export function productionDependencies(assessor: IssueAssessor): AssessmentDependencies {
+  const deps = admitted.get(assessor);
+  if (!deps) throw Error('unregistered UC01 assessor');
+  return deps;
+}
 
 export const COMPOSITION_VERSION = 'uc01-composition-v1';
 const requirements = {
@@ -99,7 +108,10 @@ export function composeIssueAssessor(config: CompositionConfiguration, registry:
     // Each required callable was captured and checked above; the component map fixes its public signature.
     const ports = Object.freeze({ ...captured, provenance: 'real' as const }) as unknown as AssessmentPorts;
     const excerpts = { resolveExcerpt: captured.resolveExcerpt } as ExcerptAdmission;
-    return { status: 'ready', assessor: new IssueAssessor({ ports, excerpts, now, profileId: 'uc01-production-v1', production: profile, ceiling }), revisions: Object.freeze(revisions) };
+    const dependencies = Object.freeze({ ports, excerpts: Object.freeze(excerpts), now, profileId: 'uc01-production-v1' as const, production: profile, ceiling });
+    const assessor = new IssueAssessor(dependencies);
+    admitted.set(assessor, dependencies);
+    return { status: 'ready', assessor, revisions: Object.freeze(revisions) };
   } catch {
     return { status: 'denied', reasonCode: 'incompatible-production-dependencies' };
   }

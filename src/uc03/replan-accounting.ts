@@ -1,3 +1,4 @@
+import { zeroCostLedgers } from '../contracts/foundation/free-groq.ts';
 /**
  * UC-03 replan budget accounting (T027).
  *
@@ -23,13 +24,22 @@ export function checkReplanAccounting(state: TaskState, proposalId?: string, rec
     ['tokens', task.budgetLimits.maxTokens, 'count'],
     ['cost', task.budgetLimits.maxCostUsd, 'usd'],
   ] as const;
+  const free = zeroCostLedgers(task.configId, task.budgetLimits.maxCostUsd, ledgers);
   const seenReservations = new Set<string>();
   const checked: BudgetLedger[] = [];
   for (const [kind, limit, unit] of requirements) {
     const matches = ledgers.filter(ledger => ledger.scope === 'task' && ledger.kind === kind);
     if (matches.length !== 1) return { ok: false, reason: `missing-or-duplicate-${kind}-budget-ledger` };
     const ledger = matches[0];
-    if (!ledger || !validateBudgetLedger(ledger).ok || !Number.isFinite(limit) || limit <= 0 || ledger.configurationId !== task.configId || ledger.limit !== limit || ledger.unit !== unit) {
+    if (
+      !ledger ||
+      !validateBudgetLedger(ledger).ok ||
+      !Number.isFinite(limit) ||
+      (limit <= 0 && !(kind === 'cost' && free)) ||
+      ledger.configurationId !== task.configId ||
+      ledger.limit !== limit ||
+      ledger.unit !== unit
+    ) {
       return { ok: false, reason: `inconsistent-${kind}-budget-configuration` };
     }
     for (const item of ledger.reservations) {
@@ -56,7 +66,7 @@ export function checkReplanAccounting(state: TaskState, proposalId?: string, rec
     return { ok: false, reason: 'repair-effect-needs-trusted-reconciliation' };
   }
   if (checked.slice(2).some(ledger => ledger.reservations.length > 0)) return { ok: false, reason: 'uncertain-accounting-reservations' };
-  if (checked.slice(1).some(ledger => ledger.consumed >= ledger.limit)) {
+  if (checked.slice(1).some(ledger => !(free && ledger.kind === 'cost') && ledger.consumed >= ledger.limit)) {
     return { ok: false, reason: 'task-budget-exhausted' };
   }
 

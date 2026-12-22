@@ -1,3 +1,4 @@
+import { freeGroqIdentity } from '../../../free-groq.ts';
 /**
  * UC-03 v0.2.0 Provider Admission Validation.
  *
@@ -206,7 +207,10 @@ export function validateProviderAdmissionV02(input: unknown, trustedContext: Pro
     const inT = validatePositiveInteger(b['maxInputTokens'], 'finiteBounds.maxInputTokens', errs);
     const outT = validatePositiveInteger(b['maxOutputTokens'], 'finiteBounds.maxOutputTokens', errs);
     const billableT = validatePositiveInteger(b['maxBillableTokens'], 'finiteBounds.maxBillableTokens', errs);
-    const cost = validatePositiveNumber(b['maxCostUsd'], 'finiteBounds.maxCostUsd', errs);
+    const cost =
+      b['maxCostUsd'] === 0 && validReq?.maxCostUsd === 0 && freeGroqIdentity(validReq.providerId, validReq.modelId, validReq.configId)
+        ? 0
+        : validatePositiveNumber(b['maxCostUsd'], 'finiteBounds.maxCostUsd', errs);
     let iter: number | undefined;
     if (input['role'] === 'reviewer') {
       iter = validatePositiveInteger(b['maxReviewerIterations'], 'finiteBounds.maxReviewerIterations', errs);

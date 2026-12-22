@@ -55,12 +55,34 @@ a paid fallback, or missing permissions.
 
 The following host composition uses existing operator inputs. Import
 `createPilot` from `src/runtime/issue-pilot-live.ts` and
-`startWorkspaceUiServer` from `src/cli/workspace-ui.ts`.
+`startWorkspaceUiServer` from `src/cli/workspace-ui.ts`. The same host code
+can serve different registrations. The current pilot accepts only the
+four-file Python store. Create a separate registration and state directory
+for each trusted target. Never take a host path or command from an issue.
 
 ```ts
+import { createLiveInvestigation } from '../../src/runtime/issue-pilot-live-investigation.ts'
+import { createLiveRepair } from '../../src/runtime/issue-pilot-live-repair.ts'
+import { createIssueReader } from '../../src/runtime/issue-pilot-import.ts'
+
 const pilot = createPilot({
   source, approved, authorization, apiKey, questionModel, permitsText,
-  owners: budget => openRegisteredOwners(budget),
+  owners(budget) {
+    const { investigation, assess } = createLiveInvestigation({
+      ...source, budget, apiKey, model: questionModel, storeRoot, permitsText,
+    })
+    const repair = createLiveRepair({
+      ...repairRegistration, source: source.source, repositoryId: source.repositoryId,
+      revision: source.revision, commit: source.commit, budget, assess,
+      ...(authorizedStart ? {
+        preauthorized: {
+          issueId: authorizedStart.issueId,
+          read: (url, signal) => createIssueReader(pilot.issues)(url, signal),
+        },
+      } : {}),
+    })
+    return { investigation, repair }
+  },
 })
 const studio = await startWorkspaceUiServer({
   port: 0, standalone: true, token, studio: { issues: pilot.issues },
@@ -80,8 +102,17 @@ const studio = await startWorkspaceUiServer({
   The paid reservation tests use controlled transports only.
 - `permitsText` checks the exact issue, follow-up and serialized question
   payloads. The default question adapter uses the lexical retrieval fallback.
-  The host-defined `openRegisteredOwners` returns the UC-01 investigation
-  and UC-03 repair continuation for this registration. Both retain owner
+  Include the exact original report and serialized Gemini assessment requests
+  in disclosure checks. Keep the durable UC-01 `storeRoot` outside the source.
+- Bind `repairRegistration` to the approved report digest, operator-reviewed
+  bug input and `checks-configured`. Supply `hostPath`, `repositoryRoot`,
+  a server-only `env` containing the real-tier profile path, console token
+  and Groq key, a verified workspace provisioning capability and a separate
+  `permitsText` for serialized Groq requests. The profile must select a single
+  matching store template. Use `openLiveExperiment` from
+  `src/runtime/issue-pilot-live-experiment.ts` to check admission without
+  submitting a bug. Successful admission does not establish completion.
+- Both the UC-01 investigation and UC-03 continuation retain owner
   accounting and must route each model request, including retries and
   reviewer calls, through `budget.dispatch(model, {input, output}, signal,
   send)`. Supply conservative token bounds and return `{value, usage}`
@@ -89,8 +120,13 @@ const studio = await startWorkspaceUiServer({
   Missing owners leave their paths unavailable. A timeout or unknown
   usage freezes dispatch pending manual reconciliation.
 - Paste one link at `/conversation/issues`. Run cases serially, retaining
-  every blocked or failed attempt. Never automate live consent, approvals
-  or resumes. Close the Studio server between independent runs and pass
+  every blocked or failed attempt. Omit `preauthorized` for manual opt-in.
+  Only set `authorizedStart` after the operator authorizes this issue ID
+  and the exact imported report digest in `repairRegistration`. Read access
+  alone grants no repair permission. The host checks the report again after
+  assessment. Keep approval and resume actions separate. If start status is
+  unknown, reconcile with owner state before any further submission.
+  Close the Studio server between independent runs and pass
   `pilot.fresh()` as the next server's issues configuration. This preserves
   the shared budget. Do not restart to reset limits. Close Studio and
   `await pilot.close()` in cleanup.
@@ -117,7 +153,66 @@ When wiring a real repair owner, implement `lookupStart` against its
 independent submission records. Look up the admitted idempotency key
 and return that key, report digest, experiment ID, owner task ID and
 run ID. Never derive the mapping from the response being checked.
-The host can set `source.operationTimeoutMs` from 1 through 180000 ms
-(default 30000). The shared pilot deadline still applies.
+The host can set `source.operationTimeoutMs` from 1 through 1200000 ms
+(default 30000). For slow Docker starts, also set the repair registration's
+`timeoutMs` within that bound. The shared pilot deadline still applies.
 A returned `streamId` identifies the sanitized triage summary at
 `GET /api/activity/<streamId>`. Reuse the same operator and caller.
+
+## Launch the registered Studio server
+
+Use Node with native TypeScript support and the project dependencies installed.
+From this checkout run the following with an absolute path to a trusted local
+ES module. The module runs as the operator. Never load one from the target repository.
+
+```powershell
+node scripts/pilot/studio.mjs "$HOME/pilot/registration.mjs"
+```
+
+Open the printed loopback URL, enter the operator token and paste one approved
+issue link. Stop the server with Ctrl+C. For an embedded server use
+`startPilotStudio(config)` and await its `close()` when finished.
+
+The registration's default export supplies the following fields.
+
+- Provide a private random `token`, the pinned `source`, the issue number to ID
+  map `approved`, and the shared `authorization` described above. Use
+  `createGithubReader` from `github.mjs` with project-bound MCP and metadata
+  callbacks for `source.mcp`. Keep both callbacks read-only.
+- Supply the Gemini `apiKey`, `questionModel`, disclosure predicate `permitsText`,
+  and absolute UC-01 `storeRoot` outside the target. Set `investigationModel` to
+  `openai/gpt-oss-120b` or `openai/gpt-oss-20b` for Groq. It defaults to the
+  question model. Include every selected model in the shared price table.
+- Pass the trusted repair options above as `repairRegistration`, including
+  the host environment with the Groq key. Studio supplies the assessor,
+  source binding and budget. An optional `close` releases the MCP transport.
+- Only for an explicitly authorized start, supply `authorizedStart` with
+  `issueId` and `reportDigest`. Studio rereads the issue before starting the
+  matching isolated repair. This grant cannot approve a plan or resume a run.
+  Reconcile the previous budget and experiment state before starting a new server.
+
+### Docker test registration
+
+Keep the four-file GitHub checkout unchanged. Prepare a separate execution copy
+with the same bytes and one additional file, `tests/test_checkout.py`. Write
+the exported `checkoutChecks` from `src/runtime/issue-pilot-checkout.ts` as UTF-8
+with LF endings. Pin the execution copy as the fixture repository, recompute
+its revision and the fixture digest, then refresh the operator profile and
+host pins for the current commit. The issue reader still requires the
+original four-file digest. Never mount the independent grader.
+
+Run `pytest -q tests/test_checkout.py::test_discount` for reproduction.
+Register `test_quote` and `test_regular_orders` in that same module for
+the focused and regression checks. The owner requires a pinned path under
+`tests/`. An inline Python assertion fails command admission.
+
+For free-only repair, first confirm that the Groq account cannot incur a
+charge. Set `UC03_GROQ_FREE_ONLY_CONFIRMED=yes` in the operator environment.
+Use `groq-free-only-v1` for the pricing ID and task configuration ID. Set
+input, output, cache and overhead rates to zero, with zero cost limits on
+both task and run. The shared pilot budget must use free-only mode, zero
+model prices and a zero monetary limit. Keep the call, token and elapsed
+time limits in force. A paid repair profile cannot serve a free pilot.
+
+Count a repair only after owner-confirmed delivery and independent replay
+of the same checks on clean baseline and patched copies.

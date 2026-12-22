@@ -3,12 +3,12 @@ import type { IssueObservation, IssueProgress } from './issue-pilot-thread.ts';
 import { issueProgress, type Binding } from './issue-pilot-progress.ts';
 import { issuePlan } from './issue-pilot-approval.ts';
 import { issueEvidence } from './issue-pilot-delivery.ts';
-import type { createIssueReader } from './issue-pilot-import.ts';
 import { randomUUID } from 'node:crypto';
 import type { IssuePilotConfig, ImportedIssue } from './issue-pilot.ts';
+import type { createIssueReader } from './issue-pilot-import.ts';
 import { assessed, type Assess } from './issue-pilot-admission.ts';
 import { createWorkspaceActivityRegistry } from './workspace-ui-activity.ts';
-import { enablePilotRepairEvidence, admitView } from './workspace-ui-repair-evidence.ts';
+import { enablePilotRepairEvidence, admitView, pilotClarification } from './workspace-ui-repair-evidence.ts';
 import { idOf, only, parseStart, parseDecision, parseContinue, isObj, intOf, txt } from './workspace-ui-repair-request.ts';
 import { matchesStore } from './issue-pilot-checkout.ts';
 type Obj = Record<string, unknown>;
@@ -62,6 +62,14 @@ function matches(config: Target, report: Omit<Target, 'checkSetId'>) {
 }
 /** Build a repair continuation after a trusted Decision 2 repair recommendation. Never infer consent from issue text. */
 export function createRepairLane(config: RepairConfig): NonNullable<IssuePilotConfig['continueIssue']> {
+  const grant = config.preauthorized && { ...config.preauthorized };
+  if (grant && (!/^[1-9]\d{0,19}$/u.test(grant.issueId) || !/^[a-f0-9]{64}$/u.test(grant.reportDigest) || typeof grant.read !== 'function')) throw Error('Invalid repair authorization');
+  function timeout() {
+    const ms = config.timeoutMs ?? 25000;
+    if (!Number.isSafeInteger(ms) || ms < 1 || ms > 1200000) throw Error('Invalid repair timeout');
+    return ms;
+  }
+  timeout();
   const activity = createWorkspaceActivityRegistry();
   enablePilotRepairEvidence(activity, config.receipt);
   const registration = config.preauthorized;
@@ -150,6 +158,7 @@ export function createRepairLane(config: RepairConfig): NonNullable<IssuePilotCo
       bound = { id, task, run };
       version = next;
       const view = { ...exp };
+      config.onStage?.('evidence');
       if (!admitView(activity, view)) return uncertain;
       const reason = txt(view['pilotEvidence']);
       if (!reason || reason.startsWith('Receipt missing or stale')) return { message: reason ?? uncertain.message };
@@ -168,6 +177,10 @@ export function createRepairLane(config: RepairConfig): NonNullable<IssuePilotCo
           observer.current = async () => direction?.['decisionRef'] === ref && (await config.confirmResume?.(id, { ...target })) === true;
         }
         return { message: 'Approved. Resume explicitly to continue.', actions: buttons({ resume: 'Resume' }) };
+      }
+      if (view['status'] === 'waiting-info') {
+        const details = pilotClarification(view);
+        return details ? { message: reason, details } : { message: reason };
       }
       const diff = exp['diff'];
       const patch = isObj(diff) ? txt(diff['patch'], 8192) : undefined;
@@ -216,7 +229,7 @@ export function createRepairLane(config: RepairConfig): NonNullable<IssuePilotCo
       const selected = current.actions?.find(x => x.action.token === action['token'] && x.action.choice === action['choice']);
       if (!start && (!selected || action['kind'] !== 'repair' || !only(action, ['kind', 'key', 'choice', 'token']))) return stale;
       current = uncertain;
-      const signal = AbortSignal.any([parent, AbortSignal.timeout(config.timeoutMs ?? 25000)]);
+      const signal = AbortSignal.any([parent, AbortSignal.timeout(timeout())]);
       const choice = start ? 'start' : String(action['choice']);
       const run = async () => {
         if (signal.aborted) return uncertain;
@@ -224,6 +237,7 @@ export function createRepairLane(config: RepairConfig): NonNullable<IssuePilotCo
         try {
           return await Promise.race([stop, step(choice, signal, observer)]);
         } catch {
+          config.onStage?.('unknown');
           return uncertain;
         }
       };

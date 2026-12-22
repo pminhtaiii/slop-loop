@@ -1,7 +1,8 @@
 /** Pilot-only proof projection for a dedicated, single-operator Studio activity registry. */
 import { computeCanonicalSha256 } from '../contracts/foundation/uc03/identity.ts';
 import type { WorkspaceActivityRegistry } from './workspace-ui-activity.ts';
-import { idOf, intOf, isObj } from './workspace-ui-repair-request.ts';
+import { idOf, intOf, isObj, txt } from './workspace-ui-repair-request.ts';
+import { permitted } from './studio-extraction.ts';
 
 type OwnerView = Record<string, unknown>;
 interface PilotReceipt {
@@ -25,6 +26,16 @@ export function enablePilotRepairEvidence(activity: WorkspaceActivityRegistry, l
 }
 
 const confirmed = 'Delivery confirmed';
+const clarificationPending = 'Repair paused for clarification. Inspect the original run before starting another repair.';
+export function pilotClarification(view: OwnerView): string | undefined {
+  if (view['status'] !== 'waiting-info' || view['pilotEvidence'] !== clarificationPending) return;
+  const clarification = view['workflowClarification'];
+  const questions = isObj(clarification) ? clarification['questions'] : undefined;
+  if (!Array.isArray(questions) || !questions.length || questions.length > 4) return;
+  const texts = questions.map(q => (isObj(q) ? permitted(q['text']) : undefined));
+  if (texts.some(text => !text)) return;
+  return txt(texts.join('\n'), 4096);
+}
 function explanation(exp: OwnerView, lookup: Lookup, digest: string): string {
   const ms: unknown[] = Array.isArray(exp['milestones']) ? exp['milestones'] : [];
   let baseline = false,
@@ -81,6 +92,7 @@ function explanation(exp: OwnerView, lookup: Lookup, digest: string): string {
     }
   }
   if (exp['status'] === 'waiting-approval') return 'Approval pending. Inspect the exact action before continuing. ' + reason;
+  if (exp['status'] === 'waiting-info') return clarificationPending;
   if (!delivered || exp['status'] !== 'completed') return reason;
   let receipt: PilotReceipt | undefined;
   try {

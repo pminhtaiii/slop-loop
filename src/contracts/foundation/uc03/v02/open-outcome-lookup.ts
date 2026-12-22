@@ -1,3 +1,4 @@
+import { freeGroqIdentity } from '../../free-groq.ts';
 import { computeCanonicalSha256, isCanonicalRelativePath, isProtectedPath } from '../identity.ts';
 import type { ValidationError, ValidationResult } from '../v01/types.ts';
 import { isPlainObject, rejectUnknownKeys, validateNonEmptyString, validateNonNegativeInteger } from '../v01/validation/common.ts';
@@ -127,7 +128,7 @@ function buildStructuralProviderTrustedContext(adm: Record<string, unknown>): Pr
       maxInputTokens: posInt(bounds['maxInputTokens'], 1),
       maxOutputTokens: posInt(bounds['maxOutputTokens'], 1),
       maxBillableTokens: posInt(bounds['maxBillableTokens'], 1),
-      maxCostUsd: posNum(bounds['maxCostUsd'], 1),
+      maxCostUsd: bounds['maxCostUsd'] === 0 && freeGroqIdentity(provId['providerId'], provId['modelId'], provId['configId']) ? 0 : posNum(bounds['maxCostUsd'], 1),
     },
   };
 }
