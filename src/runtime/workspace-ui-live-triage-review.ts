@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import type { ConsoleUc06Port } from './uc06-http.ts';
+import type { ConsoleUc06Port } from './reviewer-http.ts';
 import { callGeminiJson, resolveLiveGeminiConfig } from './workspace-ui-live-gemini.ts';
 
 const MAX_REVIEW_DIFF_BYTES = 48 * 1024;

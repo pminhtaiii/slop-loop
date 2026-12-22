@@ -75,7 +75,7 @@ async function physicalObservation(setup: TeacherSetup, root: string): Promise<u
   return JSON.parse(output.stdout);
 }
 async function child(setup: string, root: string, phase: string, family: string, window: string) {
-  const module = new URL(import.meta.url.endsWith('.js') ? '../support/uc05/consequential-child.js' : '../support/uc05/consequential-child.ts', import.meta.url);
+  const module = new URL(import.meta.url.endsWith('.js') ? '../support/approval/consequential-child.js' : '../support/approval/consequential-child.ts', import.meta.url);
   const processChild = fork(fileURLToPath(module), [setup, root, phase, family, window], { execArgv: [], stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
   let stderr = '';
   processChild.stderr?.setEncoding('utf8').on('data', (chunk: string) => {

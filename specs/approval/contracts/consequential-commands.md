@@ -182,8 +182,8 @@ The exact owned implementation paths are enumerated in T031 of tasks.md. In part
 - src/persistence/adapters/consequential-operation-store.ts and consequential-operation-records.ts — strict-task-locked companion state;
 - src/persistence/adapters/state-port-v02.ts / state-port-v02-storage.ts only for bounded companion construction/access, not new canonical StatePort signatures;
 - tests/runtime/approvals/consequential-restart.test.ts and support/consequential-child.ts — actual kill/fresh-PID fixtures;
-- docker/uc05/consequential.py — immutable built-image helper and active consumer resolver;
-- docker/uc05/Dockerfile and harmless wheel fixture build inputs — digest-pinned image assets.
+- docker/approval/consequential.py — immutable built-image helper and active consumer resolver;
+- docker/approval/Dockerfile and harmless wheel fixture build inputs — digest-pinned image assets.
 
 No complete implementation claim is justified until these source changes, real image, actual postverification and source/emitted restart cases exist. A smaller implementation may honestly deliver policy/approval-only behavior while leaving T031 open; it must not relabel controlled callbacks as real execution.
 
