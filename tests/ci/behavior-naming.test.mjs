@@ -23,6 +23,7 @@ function fixture(paths, exceptions = [], combinedBaseline = false) {
   git('add', '.');
   git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-m', 'baseline');
   git('update-ref', 'refs/remotes/origin/development', 'HEAD');
+  git('update-ref', 'refs/remotes/origin/main', 'HEAD');
   return { root, write, run: () => spawnSync(process.execPath, [script, '--root', root, '--base', 'HEAD'], { encoding: 'utf8', windowsHide: true }) };
 }
 

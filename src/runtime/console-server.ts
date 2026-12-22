@@ -13,7 +13,7 @@ import { sha256Text } from '../uc01/contracts.ts';
 import type { CatalogEntry } from './evaluation-profile.ts';
 import { renderConsolePage } from './console-page.ts';
 import { dispatchConsoleUc01Route } from './uc01-http.ts';
-import { dispatchConsoleUc06Route, type ConsoleUc06Port } from './uc06-http.ts';
+import { dispatchConsoleUc06Route, type ConsoleUc06Port } from './reviewer-http.ts';
 import { DIGEST, ID, versionValue, type EvaluationService, type ExperimentControlVersions, type ServiceFailure, type ServiceResult } from './evaluation-service.ts';
 import { comparisonRequest, storedWorkflowComparison } from './console-comparison.ts';
 import { consoleCatalogView, type ConsoleCatalogMetadata } from './console-catalog.ts';

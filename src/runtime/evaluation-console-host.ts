@@ -1,7 +1,7 @@
 /** Same-process console composition over one already-validated UC-03 readiness object. */
 
 import { createConsoleServer, type ConsoleAddress, type ConsoleApprovalPort, type ConsoleArtifact, type ConsoleUc01Port } from './console-server.ts';
-import type { ConsoleUc06Port } from './uc06-http.ts';
+import type { ConsoleUc06Port } from './reviewer-http.ts';
 import { createEvaluationService, type EvaluationService, type ServiceControl } from './evaluation-service.ts';
 import { createUC03EvaluationGraph, type UC03EvaluationGraphRoute } from './evaluation-graph.ts';
 import { isAdmittedEvaluationProfile, type CatalogEntry, type EvaluationProfile } from './evaluation-profile.ts';

@@ -140,7 +140,7 @@ The user explicitly authorizes integrating current development, correcting the a
 ## 2026-12-11 console review route, UC-01/UC-02 UI wiring, and submission-deadline authorization
 
 Under explicit user authorization on 2026-12-11 acting across the shared console/UI integration boundary:
-- Added `src/runtime/uc06-http.ts` (`ConsoleUc06Port`, `dispatchConsoleUc06Route`), wired optional `uc06` port into `console-server.ts` and `evaluation-console-host.ts`, and updated `workspace-ui.ts` to proxy `POST /api/uc06/review` to the upstream console when `--target` or `--host` is configured (retaining `503 REVIEW_ROUTE_UNCONFIGURED` in `--standalone`).
+- Added `src/runtime/reviewer-http.ts` (`ConsoleUc06Port`, `dispatchConsoleUc06Route`), wired optional `uc06` port into `console-server.ts` and `evaluation-console-host.ts`, and updated `workspace-ui.ts` to proxy `POST /api/uc06/review` to the upstream console when `--target` or `--host` is configured (retaining `503 REVIEW_ROUTE_UNCONFIGURED` in `--standalone`).
 - Wired Workspace UI `Ask Codebase` (`/api/uc02/*`) and `Triage Issue` (`/api/uc01/triage`) workflows.
 - Upgraded `tests/runtime/uc04/integration.test.ts` (T013) and `tests/runtime/integration/uc06-review-restart.test.ts` (T013) with real OS subprocess `SIGKILL` recovery over `DurableStatePortV02` and `DurableStore` budget journals/pauses.
 - Added `evals/issues/` (`FEAT-01`..`FEAT-03`, `setup-issues.mjs`, `grade-issues.mjs`) for UC-04 hidden-test evaluation.

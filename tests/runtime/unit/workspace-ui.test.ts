@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { parseWorkspaceUiArgs, startWorkspaceUiServer } from '../../../src/cli/workspace-ui.ts';
-import { dispatchConsoleUc06Route } from '../../../src/runtime/uc06-http.ts';
+import { dispatchConsoleUc06Route } from '../../../src/runtime/reviewer-http.ts';
 import { UC04_SCHEMA_VERSION } from '../../../src/persistence/contracts.ts';
 import { DurableStore } from '../../../src/persistence/store.ts';
 import { createDurableReviewEvidenceStore } from '../../../src/persistence/adapters/review-evidence-store.ts';
