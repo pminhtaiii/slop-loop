@@ -56,10 +56,21 @@ function encode(body: string) {
         ),
         criteria: { question: 'Explanation or diagnosis', repair: 'Explicit request to fix a defect', other: 'Unclear, mixed, withdrawn or unsupported' },
       },
-      inScope: { type: 'noul', instructions: prompt(scope, 'inScope', 'The registered repository implements store checkout, order pricing and discount codes. Does the discussion including comments concern explaining existing repository behavior or fixing a defect in it? New features are outside scope.') },
+      inScope: {
+        type: 'noul',
+        instructions: prompt(
+          scope,
+          'inScope',
+          'The registered repository implements store checkout, order pricing and discount codes. Does the discussion including comments concern explaining existing repository behavior or fixing a defect in it? New features are outside scope.',
+        ),
+      },
       complete: {
         type: 'noul',
-        instructions: prompt(complete, 'complete', 'Is there a clear topic and information need in the discussion, or an explicit original repair goal with observed and expected behavior? For explanation, consistent comments may supply the topic and information need. Reproduction steps are unnecessary for a question.'),
+        instructions: prompt(
+          complete,
+          'complete',
+          'Is there a clear topic and information need in the discussion, or an explicit original repair goal with observed and expected behavior? For explanation, consistent comments may supply the topic and information need. Reproduction steps are unnecessary for a question.',
+        ),
       },
     },
   });

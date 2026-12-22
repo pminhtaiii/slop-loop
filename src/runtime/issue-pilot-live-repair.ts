@@ -110,5 +110,11 @@ export function createLiveRepair(input: LiveRepairOptions): ReturnType<typeof cr
       });
     },
   });
-  return async (report, action, signal) => (report.digest === reportDigest ? lane(report, action, signal) : { message: 'Repair registration changed.' });
+  return async (report, action, signal, registerCancel, observer) => {
+    if (report.digest !== reportDigest) return { message: 'Repair registration changed.' };
+    const result = await lane(report, action, signal, registerCancel, observer);
+    // Classic callers receive the message. The thread also needs the uncertainty flag for reconciliation.
+    if (!observer && isObj(result) && result['uncertain'] === true) return { message: result['message'] };
+    return result;
+  };
 }

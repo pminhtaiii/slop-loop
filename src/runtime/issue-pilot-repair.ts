@@ -3,7 +3,6 @@ import type { IssueObservation, IssueProgress } from './issue-pilot-thread.ts';
 import { issueProgress, type Binding } from './issue-pilot-progress.ts';
 import { issuePlan } from './issue-pilot-approval.ts';
 import { issueEvidence } from './issue-pilot-delivery.ts';
-import type { createIssueReader } from './issue-pilot-import.ts';
 import { randomUUID } from 'node:crypto';
 import type { IssuePilotConfig, ImportedIssue } from './issue-pilot.ts';
 import type { createIssueReader } from './issue-pilot-import.ts';
@@ -38,7 +37,6 @@ export interface RepairConfig extends Target {
   /** Look up the authoritative start receipt by the idempotency key, independently of the returned experiment. */
   lookupStart: (key: string, signal: AbortSignal) => Promise<{ reportDigest: string; taskId: string; runId: string; experimentId: string; idempotencyKey: string } | undefined>;
   receipt: Parameters<typeof enablePilotRepairEvidence>[1];
-  readonly deliveredDiff?: (id: string) => string | undefined;
 }
 interface Action {
   kind: 'repair';
