@@ -20,7 +20,7 @@ import type { UC03CompletionContextResolver, UC03ReviewerAdmissionResolver } fro
 import { sanitizeActivityText } from './workspace-ui-activity.ts';
 import { containsProtectedContent } from '../foundation/docker-workspace-policy.ts';
 
-export interface ExperimentOptions extends Pick<RealTierDependencies, 'workspaceProvisioning' | 'host' | 'consequentialCommands'> {
+export interface ExperimentOptions extends Pick<RealTierDependencies, 'workspaceProvisioning' | 'host' | 'consequentialCommands' | 'verifyDirection'> {
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly repositoryRoot: string;
   readonly repositoryId: string;
@@ -32,6 +32,7 @@ export interface ExperimentOptions extends Pick<RealTierDependencies, 'workspace
   readonly onStage?: RepairConfig['onStage'];
 }
 interface Owner {
+  binding(id: string): { taskId: string; runId: string } | undefined;
   readonly deliveredDiff: (id: string) => string | undefined;
   readonly receipt: RepairConfig['receipt'];
   readonly profileId: string;
@@ -115,6 +116,7 @@ export function openLiveExperiment(options: ExperimentOptions): Owner {
     repositoryRoot: options.repositoryRoot,
     workspaceProvisioning: options.workspaceProvisioning,
     host: options.host,
+    ...(options.verifyDirection ? { verifyDirection: options.verifyDirection } : {}),
     consequentialCommands: options.consequentialCommands,
     fetch: meteredGroq(options.budget, () => scope.getStore(), options.permitsText, globalThis.fetch, options.onStage),
   });
@@ -139,6 +141,7 @@ export function openLiveExperiment(options: ExperimentOptions): Owner {
   const bind = customRoute.bindCase;
   if (!bind) throw Error('Pilot owner binding unavailable');
   const completed = new Map<string, { taskId: string; runId: string; workspaceId: string; patch: string | undefined }>();
+  const bindings = new Map<string, { taskId: string; runId: string }>();
   const graph = createUC03EvaluationGraph({
     // The catalog supplies a trusted bug template. Only benchmark runs own graded routes.
     catalogRoutes: new Map(),
@@ -152,6 +155,8 @@ export function openLiveExperiment(options: ExperimentOptions): Owner {
           return bound;
         }
         if (!matchesTariff(free, bound.task)) return { ok: false, reasonCode: 'PILOT_TASK_TARIFF_MISMATCH' };
+        const state = await bound.ports.statePort.loadTask(bound.task.taskId);
+        if (state?.taskId === bound.task.taskId && state.repositoryId === options.repositoryId) bindings.set(input.experimentId, { taskId: state.taskId, runId: state.runId });
         options.onStage?.('bound');
         const resolve = bound.config.completionContextFor;
         if (!resolve) return { ok: false, reasonCode: 'COMPLETION_OWNER_REQUIRED' };
@@ -207,6 +212,7 @@ export function openLiveExperiment(options: ExperimentOptions): Owner {
     return { experimentDigest: computeCanonicalSha256(view), requiredApprovals: 'approved', targeted: 'pass', requiredRegressions: 'pass', review: 'accepted' };
   };
   return {
+    binding: id => bindings.get(id),
     profileId: profile.profileId,
     service,
     control,

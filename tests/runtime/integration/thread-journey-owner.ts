@@ -14,7 +14,8 @@ function ownerFixture(mode: string, effects: string[]) {
     digest = '',
     ref = '';
   const identity = { id: 'experiment', taskId: 'task', runId: 'run' };
-  const config: Pick<RepairConfig, 'execute' | 'receipt' | 'confirmResume'> = {
+  const config: Pick<RepairConfig, 'execute' | 'receipt' | 'confirmResume' | 'permitsRevision'> = {
+    permitsRevision: () => true,
     async execute(c, _signal, observe) {
       effects.push(c.kind);
       const { kind, request } = c;
@@ -76,7 +77,7 @@ function ownerFixture(mode: string, effects: string[]) {
           return { experiment: snapshot(), decision: { eventRef: ref, outcome: 'ok', expectedTaskVersion: version, expectedControlVersion: version } };
         }
         assign('coder', version);
-        if (mode === 'revision' && version === 2) add('replan_triggered');
+        if (kind === 'revise' || (mode === 'revision' && version === 2)) add('replan_triggered');
         else {
           add('patch_applied');
           add('verification_completed', 'All verification checks passed');
@@ -100,6 +101,7 @@ function ownerFixture(mode: string, effects: string[]) {
         approval: {
           owner: {
             taskId: identity.taskId,
+            ...(mode === 'permission' ? { binding: { actionKind: 'action', taskId: identity.taskId, decisionId } } : {}),
             control: { mode: 'waiting', version, pendingDecisionId: decisionId },
             presentation: {
               decisionId,

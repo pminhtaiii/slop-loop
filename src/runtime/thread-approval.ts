@@ -43,16 +43,21 @@ function approvalActions(t, r, owner, view) {
     });
   }
   function present() {
-    status.textContent = view.actionOnly
+    status.textContent = tr('Awaiting approval', 'Chờ phê duyệt');
+    status.title = view.actionOnly
       ? tr('Waiting for action approval', 'Đang chờ phê duyệt hành động')
       : tr('Waiting for plan approval', 'Đang chờ phê duyệt kế hoạch');
-    choice(tr('Approve and continue', 'Phê duyệt và tiếp tục'), () => decide('approve'), true);
+    choice(view.actionOnly ? tr('Approve action', 'Duyệt hành động') : tr('Approve plan', 'Duyệt kế hoạch'), () => decide('approve'), true);
     feedbackForm();
-    choice(tr('Reject', 'Từ chối'), () => decide('reject'));
+    choice(tr('Decline', 'Từ chối'), async () => {
+      status.textContent = tr('Paused', 'Tạm dừng');
+      choice(tr('Revisit plan', 'Xem lại kế hoạch'), async () => present());
+      choice(tr('Confirm rejection', 'Xác nhận từ chối'), () => decide('reject'));
+    });
   }
   function rejected() {
     status.textContent = tr(
-      'Rejected. Work is paused until you request changes.',
+      'Declined. Work is paused until you request changes.',
       'Đã từ chối. Công việc tạm dừng đến khi bạn yêu cầu sửa đổi.',
     );
     feedbackForm();
@@ -92,6 +97,8 @@ function approvalActions(t, r, owner, view) {
     }
   }
   async function decide(decision, feedback) {
+    delete t.planQuestion;
+    render();
     status.textContent = tr('Checking the latest plan…', 'Đang kiểm tra kế hoạch mới nhất…');
     if (!attempted) {
       const exp = await repairSnapshot(t, r);
@@ -144,7 +151,12 @@ function approvalActions(t, r, owner, view) {
     );
     if (!next.activityId || next.direction?.experiment?.id !== r.experiment.id) throw Error();
     r.activityId = next.activityId;
-    await questionActivity(t, next.activityId, status);
+    const progress = append(t, el('small'));
+    try {
+      await questionActivity(t, next.activityId, progress);
+    } finally {
+      progress.remove();
+    }
     await advance(await repairSnapshot(t, r));
   }
   async function advance(exp) {

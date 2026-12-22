@@ -1,25 +1,38 @@
 export const threadApprovalView = String.raw`
-document.head.append(
-  el(
-    'style',
-    [
-      '.plan{border:1px solid var(--line);border-radius:16px;padding:16px;margin:18px 0;overflow-wrap:anywhere}',
-      '.plan h3{margin:0 0 14px;font-size:16px}.plan dl{margin:0 0 14px;display:grid;grid-template-columns:minmax(112px,23%) 1fr;gap:8px 12px;line-height:1.4}',
-      '.plan dt{font-size:13px;color:var(--dim);padding-top:2px}.plan dd{margin:0;white-space:pre-wrap;font-size:14px;min-width:0}',
-      '.plan .choices{display:flex;gap:5px;flex-wrap:wrap;font-size:14px}.plan [role=status]{color:var(--dim);margin:12px 0}',
-      '@media(max-width:560px){.plan dl{grid-template-columns:1fr;gap:2px}.plan dd{margin-bottom:5px}.plan .choices{font-size:13px}}.plan textarea{border:1px solid var(--line);padding:10px;margin-bottom:8px;resize:vertical}',
-    ].join(''),
-  ),
-);
+function planHeader(card, title) {
+  card.className = 'plan review';
+  const header = el('div', '', 'line');
+  const status = el('span', tr('Awaiting approval', 'Chờ phê duyệt'), 'subtle');
+  status.setAttribute('role', 'status');
+  header.append(el('strong', title), status);
+  card.append(header);
+  return status;
+}
+function planSteps(card, steps) {
+  const list = el('ol');
+  for (const step of steps) if (step) list.append(el('li', step));
+  card.append(list);
+}
+// Questions read the displayed evidence only. A message is never an approval or direction.
+function planQuestions(t, action, targets, checks, why, consequences) {
+  t.planQuestion = text => {
+    if (/approv|resume|continue|decline|reject|duyệt|tiếp tục|từ chối/iu.test(text))
+      return tr('Use the buttons on the plan to decide. Work is still paused.', 'Hãy dùng các nút trên kế hoạch. Công việc vẫn tạm dừng.');
+    if (/test|check|verify|kiểm tra/iu.test(text)) return checks;
+    if (/why|cause|explain|vì sao|tại sao/iu.test(text)) return why;
+    if (/file|where|scope|tệp|phạm vi/iu.test(text)) return targets;
+    return [action, targets, consequences].join('\n');
+  };
+}
 function planView(t, experiment, owner) {
   const card = append(t, el('section', null, 'plan'));
   const { elements: e } = owner.presentation;
   const prior = t.repair.prior;
   const milestones = experiment.milestones || [];
   const last = (...kinds) => milestones.findLast((m) => kinds.includes(m.kind) && m.summary)?.summary;
-  const facts = el('dl');
+  const facts = el('div', '', 'plan-facts');
   function fact(label, text) {
-    facts.append(el('dt', label), el('dd', text || tr('Not reported', 'Chưa có thông tin')));
+    if (text) facts.append(el('small', label), el('div', text));
   }
   const proposal = last('plan_proposed');
   const failure =
@@ -32,11 +45,13 @@ function planView(t, experiment, owner) {
     (prior.proposal !== proposal ||
       prior.targets !== e.targets.join(', ') ||
       (prior.action !== e.action && owner.binding?.planVersion > 1));
-  card.append(el('h3', revised ? tr('Revised plan', 'Kế hoạch đã sửa') : e.action), facts);
+  const version = owner.binding?.planVersion || (prior?.version || 0) + 1;
+  const heading = revised ? tr('Revised plan', 'Kế hoạch đã sửa') : tr('Repair plan', 'Kế hoạch sửa lỗi');
+  const status = planHeader(card, actionOnly ? tr('Action approval', 'Duyệt hành động') : heading + ' · v' + version);
+  card.append(facts);
   if (revised) {
     fact(tr('Previous approach', 'Phương án trước'), [prior.action, prior.proposal, prior.targets].join(' · '));
     fact(tr('New evidence', 'Bằng chứng mới'), last('verification_completed', 'review_completed', 'reproduction_completed'));
-    fact(tr('Requested action', 'Hành động cần duyệt'), e.action);
   }
   if (actionOnly) fact(tr('Purpose', 'Mục đích'), e.necessity);
   else fact(tr('Suspected cause', 'Nguyên nhân dự kiến'), cause);
@@ -44,15 +59,14 @@ function planView(t, experiment, owner) {
   fact(revised ? tr('Updated scope', 'Phạm vi mới') : tr('Affected locations', 'Vị trí ảnh hưởng'), e.targets.join(', '));
   if (!actionOnly && proposal && proposal !== e.action && !proposal.startsWith('Fix plan proposal finished'))
     fact(tr('Proposed change', 'Thay đổi đề xuất'), proposal);
-  fact(tr('Checks', 'Kiểm tra'), [experiment.checkSetId, e.verificationStatus].filter(Boolean).join(' · '));
-  fact(tr('Impact', 'Tác động'), e.consequences);
+  planSteps(card, [e.action, [experiment.checkSetId, e.verificationStatus].filter(Boolean).join(' · ')]);
+  card.append(el('small', e.consequences));
   const details = el('details');
   details.append(el('summary', tr('View evidence', 'Xem bằng chứng')), el('p', last('investigation_completed') || e.necessity));
   for (const page of owner.inspection.pages) details.append(el('pre', page));
-  const status = el('p');
-  status.setAttribute('role', 'status');
+  planQuestions(t, e.action, e.targets.join(', '), e.verificationStatus, e.necessity, e.consequences);
   const actions = el('div', '', 'choices');
-  card.append(details, status, actions);
-  return { status, actions, actionOnly, summary: { proposal, action: e.action, targets: e.targets.join(', ') } };
+  card.append(details, actions);
+  return { status, actions, actionOnly, summary: { version, proposal, action: e.action, targets: e.targets.join(', ') } };
 }
 `;

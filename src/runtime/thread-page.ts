@@ -20,9 +20,9 @@ export const threadPage = `<!doctype html>
 <div id="feed"><section id="home"><h1 id="welcome"></h1>
 <form id="auth"><input type="password" required autocomplete="off" id="token"><button id="connect" class="primary"></button></form></section>
 <div id="thread" role="log"></div></div>
-<div class="dock"><div role="status" id="notice"></div><form id="compose">
+<div class="dock"><div role="status" id="notice"></div><button id="jump" hidden></button><form id="compose">
 <textarea id="prompt" rows="2" maxlength="8192" disabled></textarea>
-<div class="actions"><span id="scope"></span><button id="send" class="primary" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V4m-7 7 7-7 7 7"/></svg></button></div>
+<div class="actions"><span id="scope"></span><button id="halt" type="button" hidden>■</button><button id="send" class="primary" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V4m-7 7 7-7 7 7"/></svg></button></div>
 </form><footer id="disclosure"></footer></div>
 </main>
 <dialog id="recovery" aria-labelledby="recovery-title">

@@ -17,7 +17,7 @@ async function journey(width, status, configure, check) {
     await page.press('#token', 'Enter');
     await page.fill('#prompt', positive);
     await page.press('#prompt', 'Enter');
-    await page.getByRole('button', { name: 'Approve and continue' }).click();
+    await page.getByRole('button', { name: 'Approve plan' }).click();
     try {
       await check(page);
     } catch (error) {
@@ -47,7 +47,7 @@ try {
         }
         const patch = page.getByText('+ return a-b', { exact: false });
         assert.equal(await patch.isVisible(), false);
-        await page.getByText('Review', { exact: true }).press('Enter');
+        await page.getByText('Review changes', { exact: true }).press('Enter');
         assert.ok(await patch.isVisible());
         await page.waitForFunction(() => {
           const pane = document.querySelector('#feed').getBoundingClientRect();
@@ -73,12 +73,12 @@ try {
     ['completed', steps => steps.splice(0, 4, ['plan_proposed', 'Model says all checks passed', 'info']), /Delivery unconfirmed/, /Plan approved/, /Check the owner/],
   ]) {
     await journey(1280, status, configure, async page => {
-      await page.getByText('Review', { exact: true }).waitFor();
+      await page.getByText('Review changes', { exact: true }).waitFor();
       const output = await page.locator('#feed').innerText();
       for (const text of [reason, progress, next]) assert.match(output, text);
       assert.doesNotMatch(output, /Delivered locally/);
       if (String(reason).includes('Rate limit')) {
-        await page.getByText('Review', { exact: true }).press('Space');
+        await page.getByText('Review changes', { exact: true }).press('Space');
         assert.match(await page.locator('details[open]').innerText(), /Proposed patch/);
       }
       console.log(status, reason, progress, next);

@@ -62,7 +62,16 @@ export const threadClient = String.raw`
       ? tr('What are we working on?', 'Bạn muốn làm gì?')
       : connected ? tr('No available project. Open Task recovery to inspect a local task.', 'Chưa có dự án. Mở Khôi phục tác vụ để kiểm tra tác vụ cục bộ.') : tr('Connect to Studio', 'Kết nối với Studio');
     $('auth').hidden = connected;
-    $('prompt').disabled = !project || !!current?.busy || !!current?.locked;
+    $('prompt').disabled = !project || !!current?.busy || (!!current?.locked && !current.planQuestion);
+    $('prompt').placeholder = current?.busy ? tr('Working…', 'Đang xử lý…')
+      : current?.planQuestion ? tr('Ask about the plan…', 'Hỏi về kế hoạch…')
+      : current?.resultQuestion ? tr('Ask about the fix or the tests…', 'Hỏi về bản sửa hoặc kiểm thử…')
+      : $('prompt').getAttribute('aria-label');
+    $('halt').hidden = !current?.stop;
+    $('send').hidden = !!current?.stop;
+    $('halt').title = tr('Stop repair (Esc)', 'Dừng sửa lỗi (Esc)');
+    $('halt').setAttribute('aria-label', tr('Stop repair', 'Dừng sửa lỗi'));
+    $('jump').textContent = tr('↓ Latest', '↓ Mới nhất');
     $('send').disabled = $('prompt').disabled || !$('prompt').value.trim();
     recent();
   }
@@ -133,9 +142,21 @@ export const threadClient = String.raw`
   ${threadRecovery}
   ${threadQuestions}
   ${threadIssue}
+  const feed = $('feed');
+  $('halt').onclick = () => current?.stop?.();
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && !panel.open && !(small.matches && !$('sidebar').hidden)) current?.stop?.();
+  }, true);
+  function latest() {
+    $('jump').hidden = true;
+    feed.scrollTop = feed.scrollHeight;
+  }
+  $('jump').onclick = latest;
+  feed.onscroll = () => $('jump').hidden = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 65;
+  new ResizeObserver(() => { if ($('jump').hidden) latest(); }).observe($('thread'));
   function append(t, node) {
     t.view.append(node);
-    if (t === current) $('feed').scrollTop = $('feed').scrollHeight;
+    if (t === current && $('jump').hidden) latest();
     return node;
   }
   $('compose').onsubmit = async e => {
@@ -146,6 +167,16 @@ export const threadClient = String.raw`
     if (!t) return;
     $('prompt').value = '';
     $('notice').textContent = '';
+    latest();
+    if (t.planQuestion || (t.resultQuestion && !/https?:|github\.com|^(?:fix|repair|sửa)\b/iu.test(text) && /\?|diff|patch|check|test|files?|kiểm tra|tệp/iu.test(text))) {
+      append(t, el('p', text, 'msg'));
+      const reply = t.planQuestion ? t.planQuestion(text) : t.resultQuestion(text);
+      append(t, typeof reply === 'string' ? el('p', reply, 'talk') : reply);
+      render();
+      return;
+    }
+    delete t.resultQuestion;
+    t.elapsed = 0;
     t.busy = true;
     append(t, el('p', text, 'msg'));
     render();

@@ -14,7 +14,7 @@ import { matchesStore } from './issue-pilot-checkout.ts';
 type Obj = Record<string, unknown>;
 type Target = Pick<IssuePilotConfig, 'commit' | 'revision' | 'repositoryId'> & { checkSetId: string };
 interface Command {
-  kind: 'start' | 'decision' | 'resume';
+  kind: 'start' | 'decision' | 'resume' | 'revise';
   taskId: string;
   report: ImportedIssue;
   request: Obj;
@@ -30,6 +30,7 @@ export interface RepairConfig extends Target {
   assess: Assess;
   admit: (report: ImportedIssue, taskId: string, signal: AbortSignal) => Promise<(Target & { taskId: string; request: Obj }) | undefined>;
   /** Authoritative read of the approved, still paused decision and its expected versions. */
+  permitsRevision?: (feedback: string) => boolean;
   confirmResume?: (id: string, direction: Readonly<Obj>) => Promise<boolean>;
   deliveredDiff?: (id: string) => string | { patch: string; changedFiles: readonly string[] } | undefined;
   /** Compare versions and actions atomically. Report only progress bound by the owner to this execution. */
@@ -51,6 +52,11 @@ interface Result {
   inspection?: string;
   evidence?: Obj;
   action?: string;
+  scope?: NonNullable<ReturnType<typeof issuePlan>>['scope'];
+  patch?: string;
+  actionOnly?: boolean;
+  canRevise?: boolean;
+  version?: number;
   uncertain?: boolean;
   actions?: { label: string; action: Action }[];
 }
@@ -76,7 +82,8 @@ export function createRepairLane(config: RepairConfig): NonNullable<IssuePilotCo
   const tasks = new Map<string, { key: string; threaded: boolean; handle: (action: Readonly<Obj>, signal: AbortSignal, observer?: IssueObservation) => Promise<Result> }>();
   function session(report: ImportedIssue, key: string) {
     const taskId = randomUUID();
-    let offset = 0;
+    let offset = 0,
+      planNumber = 0;
     const seen = new Set<string>();
     let current: Result = refused;
     let delivered: Obj | undefined;
@@ -98,7 +105,7 @@ export function createRepairLane(config: RepairConfig): NonNullable<IssuePilotCo
         registration === config.preauthorized
       );
     }
-    async function step(choice: string, signal: AbortSignal, observer?: IssueObservation): Promise<Result> {
+    async function step(choice: string, signal: AbortSignal, observer?: IssueObservation, feedback?: string): Promise<Result> {
       if (!matchesStore(config.source, config.revision)) return refused;
       if (choice === 'start') {
         if (registration) observer?.control?.begin('assessment', signal);
@@ -134,7 +141,11 @@ export function createRepairLane(config: RepairConfig): NonNullable<IssuePilotCo
         if (!bound) return refused;
         const common = { taskId, report, experimentId: bound.id };
         const idempotencyKey = randomUUID();
-        if (choice === 'resume') {
+        if (choice === 'revise') {
+          const request = direction && parseContinue({ ...direction, kind: 'revise', feedback, idempotencyKey });
+          if (!observer || !request?.feedback || !config.permitsRevision?.(request.feedback)) return refused;
+          command = { ...common, kind: 'revise', request };
+        } else if (choice === 'resume') {
           if (observer && (!direction || !(await config.confirmResume?.(bound.id, { ...direction })))) return stale;
           const request = direction && parseContinue({ ...direction, kind: 'resume', idempotencyKey });
           if (!request) return refused;
@@ -149,7 +160,7 @@ export function createRepairLane(config: RepairConfig): NonNullable<IssuePilotCo
       if (!matchesStore(config.source, config.revision) || config.preauthorized !== registration) return refused;
       const progress = issueProgress(config, taskId, report.digest, signal, event => observer?.progress(event), bound);
       if (command.kind === 'decision') observer?.stage('decision');
-      if (command.kind === 'resume') observer?.stage('continuation');
+      if (command.kind === 'resume' || command.kind === 'revise') observer?.stage('continuation');
       const { experiment: exp, approval, decision } = await config.execute(command, signal, observer ? progress.observe : undefined).finally(progress.close);
       signal.throwIfAborted();
       const id = idOf(exp['id']),
@@ -172,7 +183,13 @@ export function createRepairLane(config: RepairConfig): NonNullable<IssuePilotCo
         const ref = idOf(decision?.['eventRef']),
           out = decision?.['outcome'];
         if (!ref) return uncertain;
-        if (choice === 'reject') return out === 'paused' || out === 'ok' ? { message: 'Repair rejected.' } : uncertain;
+        if (choice === 'reject') {
+          if (out !== 'paused' && out !== 'ok') return uncertain;
+          direction = { expectedTaskVersion: decision?.['expectedTaskVersion'], expectedControlVersion: decision?.['expectedControlVersion'] };
+          return observer && config.permitsRevision && parseContinue({ ...direction, kind: 'revise' })
+            ? { message: 'Plan declined.', actions: buttons({ revise: 'Request changes' }) }
+            : { message: 'Repair rejected.' };
+        }
         if (out !== 'ok') return uncertain;
         direction = { decisionRef: ref, expectedTaskVersion: decision?.['expectedTaskVersion'], expectedControlVersion: decision?.['expectedControlVersion'] };
         if (!parseContinue({ ...direction, kind: 'resume' })) return uncertain;
@@ -209,10 +226,21 @@ export function createRepairLane(config: RepairConfig): NonNullable<IssuePilotCo
         seen.add(digest);
         const plan = issuePlan(exp, approval);
         if (config.confirmResume && !plan) return uncertain;
+        if (plan && !plan.actionOnly) planNumber = plan.version ?? planNumber + 1;
         return {
           message: reason,
           details: [plan?.details ?? text, patch].filter(Boolean).join('\n'),
-          ...(plan ? { action: plan.action, inspection: plan.inspection } : {}),
+          ...(plan
+            ? {
+                action: plan.action,
+                scope: plan.scope,
+                ...(patch ? { patch } : {}),
+                inspection: plan.inspection,
+                actionOnly: plan.actionOnly,
+                version: planNumber,
+                canRevise: !!config.permitsRevision,
+              }
+            : {}),
           actions: buttons(config.confirmResume ? { approve: 'Approve', reject: 'Reject' } : { reject: 'Reject' }),
         };
       }
@@ -231,7 +259,8 @@ export function createRepairLane(config: RepairConfig): NonNullable<IssuePilotCo
         return result;
       }
       const selected = current.actions?.find(x => x.action.token === action['token'] && x.action.choice === action['choice']);
-      if (!start && (!selected || action['kind'] !== 'repair' || !only(action, ['kind', 'key', 'choice', 'token']))) return stale;
+      const feedback = selected?.action.choice === 'revise' ? txt(action['feedback'], 4096) : undefined;
+      if (!start && (!selected || action['kind'] !== 'repair' || !only(action, ['kind', 'key', 'choice', 'token', ...(feedback ? ['feedback'] : [])]))) return stale;
       current = uncertain;
       const signal = AbortSignal.any([parent, AbortSignal.timeout(timeout())]);
       const choice = start ? 'start' : String(action['choice']);
@@ -239,7 +268,7 @@ export function createRepairLane(config: RepairConfig): NonNullable<IssuePilotCo
         if (signal.aborted) return uncertain;
         const stop = new Promise<Result>(resolve => signal.addEventListener('abort', () => resolve(uncertain), { once: true }));
         try {
-          return await Promise.race([stop, step(choice, signal, observer)]);
+          return await Promise.race([stop, step(choice, signal, observer, feedback)]);
         } catch {
           config.onStage?.('unknown');
           return uncertain;

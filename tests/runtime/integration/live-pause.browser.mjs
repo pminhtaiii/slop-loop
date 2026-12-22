@@ -26,7 +26,7 @@ try {
       assert.deepEqual(f.effects, ['classify', 'assess']);
       await resume.click();
       await page.click('#recovery-close');
-      await page.getByRole('button', { name: 'Approve and continue' }).waitFor();
+      await page.getByRole('button', { name: 'Approve plan' }).waitFor();
       assert.deepEqual(f.effects, ['classify', 'assess', 'admit', 'start']);
       console.log('Manual pause and resume passed', width);
     } finally {

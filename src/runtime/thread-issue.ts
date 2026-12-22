@@ -65,7 +65,7 @@ async function reopenRepair({ id, url }) {
     if (t === current) render();
   }
 }
-async function issueAction(t, action, reopened) {
+async function issueAction(t, action, reopened, actionFeedback) {
   const issue = t.issue;
   const body = reopened?.request || { url: issue.url, digest: issue.digest, action };
   const headers = reopened ? {} : { 'x-studio-action': crypto.randomUUID() };
@@ -117,6 +117,14 @@ async function issueAction(t, action, reopened) {
   }
   if (!reply.result || receipt.activityId !== reply.activityId) throw Error();
   const result = reply.result;
+  if (issue.badge && action.choice === 'approve' && result.actions?.some(x => x.action.choice === 'resume'))
+    issue.badge.textContent = tr('Approved', 'Đã phê duyệt');
+  if (issue.badge && action.choice === 'reject')
+    issue.badge.textContent = result.uncertain ? tr('Unconfirmed', 'Chưa xác nhận') : actionFeedback ? tr('Changes requested', 'Đã yêu cầu sửa đổi') : tr('Declined', 'Đã từ chối');
+  if (result.actions && action.choice === 'reject' && actionFeedback && !recovered && t === current) {
+    const next = result.actions.find(x => x.action.choice === 'revise' && x.action.key === issue.key);
+    if (next) return issueAction(t, { ...next.action, feedback: actionFeedback });
+  }
   if (result.actions && action.choice === 'approve' && !recovered && t === current) {
     const next = result.actions.find((x) => x.action.choice === 'resume');
     if (next && next.action.key === issue.key) return issueAction(t, next.action);
@@ -125,19 +133,18 @@ async function issueAction(t, action, reopened) {
   t.pending = !!(result.question || result.actions?.length || result.uncertain);
   t.locked = t.pending && !result.question;
   if (result.evidence) return displayOutcome(t, result.evidence, issue.plan);
+  if (result.scope) {
+    const { necessity, targets, checks, consequences } = result.scope;
+    planQuestions(t, result.action, targets, checks, necessity, consequences);
+    const diagnosis = result.message.includes('Defect reproduced.') ? tr('Defect reproduced.', 'Đã tái hiện lỗi.') : result.message;
+    append(t, el('p', diagnosis + ' ' + necessity, 'talk'));
+  }
   const card = append(t, el('section'));
   const plan = result.actions?.some((x) => x.action.choice === 'reject');
   if (plan) {
-    card.className = 'plan';
-    card.append(
-      el(
-        'strong',
-        issue.plan
-          ? tr('Revised plan · fresh approval required', 'Kế hoạch mới · cần duyệt lại')
-          : tr('Repair plan', 'Kế hoạch sửa lỗi'),
-      ),
-    );
-    if (issue.plan) {
+    const heading = issue.plan ? tr('Revised plan', 'Kế hoạch đã sửa') : tr('Repair plan', 'Kế hoạch sửa lỗi');
+    issue.badge = planHeader(card, result.actionOnly ? tr('Action approval', 'Duyệt hành động') : heading + (result.version ? ' · v' + result.version : ''));
+    if (!result.actionOnly && issue.plan) {
       const previous = el('details');
       previous.append(
         el('summary', tr('Compare previous plan', 'So sánh kế hoạch trước')),
@@ -145,13 +152,17 @@ async function issueAction(t, action, reopened) {
       );
       card.append(previous);
     }
-    issue.plan = { action: result.action, details: result.details };
+    if (!result.actionOnly) issue.plan = { action: result.action, details: result.details };
   } else card.append(el('strong', tr('Assistant', 'Trợ lý')));
-  if (plan && result.message.includes('Defect reproduced.')) card.append(el('p', tr('Defect reproduced.', 'Đã tái hiện lỗi.')));
-  else card.append(el('p', result.message));
-  if (result?.details) card.append(el('p', result.details, 'talk'));
+  if (!result.scope) card.append(el('p', result.message));
+  if (plan && result.scope) {
+    const { targets, checks, consequences } = result.scope;
+    planSteps(card, [result.action, checks]);
+    card.append(el('small', targets + ' · ' + consequences));
+    if (result.patch) card.append(el('pre', result.patch));
+  } else if (result?.details) card.append(el('p', result.details, 'talk'));
   if (plan && result.inspection) {
-    const evidence = el('details');
+    const evidence = el('details', '', 'trace');
     evidence.append(el('summary', tr('View evidence', 'Xem bằng chứng')), el('pre', result.inspection));
     card.append(evidence);
   }
@@ -165,19 +176,23 @@ async function issueAction(t, action, reopened) {
     const buttons = el('div', null, 'choices');
     for (const option of result.actions) {
       const choice = option.action.choice;
-      if (option.action.key !== issue.key || !['consent', 'cancel', 'approve', 'reject', 'resume'].includes(choice)) continue;
+      if (option.action.key !== issue.key || !['consent', 'cancel', 'approve', 'reject', 'resume', 'revise'].includes(choice)) continue;
       const label = {
-        approve: tr('Approve and continue', 'Duyệt và tiếp tục'),
-        reject: tr('Reject', 'Từ chối'),
+        approve: result.actionOnly ? tr('Approve action', 'Duyệt hành động') : tr('Approve plan', 'Duyệt kế hoạch'),
+        revise: tr('Request changes', 'Yêu cầu sửa đổi'),
+        reject: tr('Decline', 'Từ chối'),
         resume: tr('Continue', 'Tiếp tục'),
       };
       const button = el('button', label[choice] || option.label, choice === 'approve' ? 'primary' : '');
-      button.onclick = async () => {
+      async function submitChoice(feedback) {
         if (t !== current || t.busy || issue.result !== result || t.controller.signal.aborted) return;
         t.busy = true;
-        buttons.replaceChildren(el('p', button.textContent, 'msg'));
+        delete t.planQuestion;
+        buttons.replaceChildren();
+        if (issue.badge && ['approve','reject'].includes(choice)) issue.badge.textContent = tr('Checking…', 'Đang kiểm tra…');
+        render();
         try {
-          await issueAction(t, option.action);
+          await issueAction(t, choice === 'revise' ? { ...option.action, feedback } : option.action, undefined, feedback);
         } catch {
           if (!t.controller.signal.aborted)
             append(t, el('p', tr('Check owner status before retrying.', 'Kiểm tra trạng thái trước khi thử lại.')));
@@ -185,21 +200,56 @@ async function issueAction(t, action, reopened) {
           t.busy = false;
           if (t === current) render();
         }
-      };
+      }
+      function feedbackForm() {
+        const previous = [...buttons.children];
+        const field = el('textarea');
+        field.maxLength = 4096;
+        field.placeholder = tr('What should change?', 'Cần thay đổi điều gì?');
+        field.setAttribute('aria-label', field.placeholder);
+        const send = el('button', tr('Send feedback', 'Gửi phản hồi'), 'primary');
+        const cancel = el('button', tr('Cancel', 'Hủy'));
+        send.disabled = true;
+        field.oninput = () => send.disabled = !field.value.trim();
+        send.onclick = () => submitChoice(field.value.trim());
+        cancel.onclick = () => buttons.replaceChildren(...previous);
+        buttons.replaceChildren(field, send, cancel);
+        field.focus();
+      }
+      button.onclick = choice === 'revise' ? feedbackForm : () => submitChoice();
+      if (choice === 'reject') {
+        if (result.canRevise) {
+          const change = el('button', label.revise);
+          change.onclick = feedbackForm;
+          buttons.append(change);
+        }
+        button.onclick = () => {
+          const previous = [...buttons.children];
+          const revisit = el('button', tr('Revisit plan', 'Xem lại kế hoạch'));
+          revisit.onclick = () => {
+            issue.badge.textContent = tr('Awaiting approval', 'Chờ phê duyệt');
+            buttons.replaceChildren(...previous);
+          };
+          const reject = el('button', tr('Confirm rejection', 'Xác nhận từ chối'));
+          reject.onclick = () => submitChoice();
+          issue.badge.textContent = tr('Paused', 'Tạm dừng');
+          buttons.replaceChildren(revisit, reject);
+        };
+      }
       buttons.append(button);
     }
     card.append(buttons);
   }
-  if (t === current) $('feed').scrollTop = $('feed').scrollHeight;
+  if (t === current && $('jump').hidden) latest();
 }
 function showIssueReport(t, report, url) {
     t.issueTitle = report.title;
     t.title = '#' + url.split('/').pop() + ' · ' + report.title.replace(/ (?!$)/, '\u2060 ');
     if (t === current) render();
-    const d = append(t, el('details'));
+    const d = append(t, el('details', '', 'trace'));
     d.append(el('summary', report.title), el('p', report.body, 'talk'));
     for (const comment of report.comments) d.append(el('p', comment, 'talk'));
-    append(t, el('small', tr('Revision ', 'Phiên bản ') + report.commit));
+    d.append(el('small', tr('Revision ', 'Phiên bản ') + report.commit));
 }
 async function issueSubmission(t, text) {
   const project = t.project.issueProject;

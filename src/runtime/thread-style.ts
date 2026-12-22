@@ -37,6 +37,27 @@ h1{font-size:clamp(23px,3vw,32px);letter-spacing:-.04em;font-weight:550;margin:0
 details{margin:10px 0;border-radius:10px;background:var(--soft);padding:10px 14px}
 summary:hover{color:var(--ink)}
 pre{overflow:auto}
+#thread small,.subtle{color:var(--dim);font-size:13px}
+#thread .talk{margin:18px 0 12px;line-height:1.65}
+#thread .trace{background:none;margin:9px 0;padding:0}
+.trace summary,.trace ol,.trace p{font-size:13px;line-height:1.8;color:var(--dim)}
+.trace ol{padding:5px 14px;border-left:1px solid var(--line);margin-left:5px;list-style:none}
+.live{margin:12px 0;display:flex;align-items:center;gap:8px;font-size:13px;color:var(--dim)}
+.live:before{content:'';width:8px;height:8px;background:var(--ink);border-radius:50%;animation:pulse 1.4s infinite}
+@keyframes pulse{50%{opacity:.25}}@media(prefers-reduced-motion:reduce){.live:before{animation:none}}
+.line,.choices{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.line .subtle{margin-left:auto}.choices{margin-top:14px}.choices button{font-size:13px;padding:5px 10px}
+.review{background:var(--bg);border:1px solid var(--line);border-radius:14px;margin:16px 0;padding:14px 16px;overflow-wrap:anywhere}
+.review ol{padding-left:20px}.review li,.plan-facts div{white-space:pre-wrap}
+.plan-facts{margin-top:12px;display:grid;grid-template-columns:minmax(112px,23%) 1fr;gap:5px 10px}
+.plan textarea{border:1px solid var(--line);padding:10px;resize:vertical}
+@media(max-width:560px){.plan-facts{grid-template-columns:1fr}}
+.review pre,.trace pre{font:12.5px/1.75 Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+.add,.remove{display:block;padding:2px 6px}.add{color:#aff1c1;background:#24402d}.remove{color:#ffb5b5;background:#4d2b2b}
+.done{display:flex;align-items:center;gap:12px;color:var(--dim);font-size:12px;margin:22px 0 12px}
+.done:after{content:'';height:1px;background:var(--line);flex:1}
+#halt{background:var(--ink);color:var(--bg);border-radius:50%;width:34px;height:34px;justify-content:center;font-size:15px}
+#jump{margin:auto;font-size:12px}
 #compose{border:1px solid #515151;border-radius:22px;padding:10px 12px;box-shadow:0 5px 20px #0002}
 #compose:focus-within{border-color:var(--dim)}
 textarea{width:100%;outline:none;resize:none;font-size:15px;padding:5px}

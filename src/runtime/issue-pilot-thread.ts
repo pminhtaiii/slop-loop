@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { WorkspaceActivityRegistry } from './workspace-ui-activity.ts';
 import { progressProjector, projectRepair, commentarySeenSet } from './workspace-ui-repair-projection.ts';
 import { issueProject, liveControl } from './issue-live-control.ts';
-import { only, idOf, isObj, sendJson } from './workspace-ui-repair-request.ts';
+import { only, idOf, isObj, sendJson, txt } from './workspace-ui-repair-request.ts';
 import type { ImportedIssue } from './issue-pilot-import.ts';
 type Obj = Record<string, unknown>;
 export interface IssueProgress {
@@ -112,7 +112,13 @@ export function issueThreads(
           if (!result['question'] || action['activityId'] !== result['activityId']) return fail();
         } else {
           const choices = result['actions'];
-          if (!Array.isArray(choices) || !choices.some(option => isObj(option) && isDeepStrictEqual(option['action'], action))) return fail();
+          // Only revision text is editable. Every other field must equal the issued capability.
+          const offered = { ...action };
+          if (offered['choice'] === 'revise') {
+            if (!txt(offered['feedback'], 4096)) return fail();
+            delete offered['feedback'];
+          }
+          if (!Array.isArray(choices) || !choices.some(option => isObj(option) && isDeepStrictEqual(option['action'], offered))) return fail();
         }
       }
       const slot = registry.allocate({ workflow: 'repair', ownerScope, bindingKey: binding });

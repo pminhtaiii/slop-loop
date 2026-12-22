@@ -2,7 +2,10 @@ import { intOf, isObj, txt, listOk } from './workspace-ui-repair-request.ts';
 type Obj = Record<string, unknown>;
 
 /** Admit the waiting owner's inspected presentation for the exact decision sent on click. */
-export function issuePlan(exp: Obj, approval: Obj): { action: string; details: string; inspection: string } | undefined {
+export function issuePlan(
+  exp: Obj,
+  approval: Obj,
+): { action: string; scope: { necessity: string; targets: string; checks: string; consequences: string }; actionOnly: boolean; version?: number; details: string; inspection: string } | undefined {
   const owner = approval['owner'];
   if (!isObj(owner) || owner['taskId'] !== exp['taskId']) return;
   const control = owner['control'],
@@ -26,5 +29,14 @@ export function issuePlan(exp: Obj, approval: Obj): { action: string; details: s
     checks = txt(e['verificationStatus']),
     targets = e['targets'];
   if (!action || !necessity || !consequences || !checks || !Array.isArray(targets) || !targets.length || !listOk(targets, 128, 1024)) return;
-  return { action, details: [necessity, action, targets.join(', '), checks, consequences].join('\n'), inspection: pages.join('\n') };
+  const actionOnly = isObj(binding) && binding['actionKind'] === 'action';
+  const version = isObj(binding) ? intOf(binding['planVersion'], 1) : undefined;
+  return {
+    action,
+    scope: { necessity, targets: targets.join(', '), checks, consequences },
+    actionOnly,
+    ...(version ? { version } : {}),
+    details: [necessity, action, targets.join(', '), checks, consequences].join('\n'),
+    inspection: pages.join('\n'),
+  };
 }
