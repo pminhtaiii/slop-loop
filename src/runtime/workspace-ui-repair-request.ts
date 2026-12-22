@@ -13,10 +13,10 @@ interface RepairResponse {
 }
 
 /** Decode bounded progress lines, then preserve the original JSON body and HTTP status. */
-async function readProgress(res: IncomingMessage, admitted: RepairHint): Promise<RepairResponse> {
+export async function readProgress(res: AsyncIterable<string>, admitted: RepairHint): Promise<RepairResponse> {
   let pending = '';
   let status: number | undefined;
-  res.setEncoding('utf8');
+
   for await (const chunk of res) {
     pending += chunk;
     while (status === undefined) {
@@ -44,6 +44,7 @@ export function executeRepair(url: URL, headers: Record<string, string>, body: s
     const request = url.protocol === 'https:' ? httpsRequest : httpRequest;
     const req = request(url, { method: 'POST', headers: { ...headers, 'x-studio-progress': '1', 'x-studio-milestones': '1', 'x-studio-previews': '1' }, signal }, res => {
       if (res.statusCode === 200 && res.headers['content-type'] === REPAIR_PROGRESS_TYPE) {
+        res.setEncoding('utf8');
         resolve(
           readProgress(res, admitted).catch(error => {
             signal.throwIfAborted();

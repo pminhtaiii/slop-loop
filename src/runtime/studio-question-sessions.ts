@@ -1,6 +1,49 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { WorkspaceActivityRegistry } from './workspace-ui-activity.ts';
+import { buildSnap } from './workspace-ui-question-snapshot.ts';
+import { isObj, unwrap } from './workspace-ui-repair-request.ts';
+
+export interface Subject {
+  readonly text: string;
+  readonly selection: string;
+  readonly activityId: string;
+  claimed?: string;
+}
+export async function currentSubject(t: Tracked, url: string, token: string): Promise<boolean> {
+  const { uc02Id: sid, taskId, opId, turnId, ver, selectedFetch } = t;
+  if (!sid || !taskId || !opId || !turnId || !selectedFetch || t.unknown || t.active || t.expired || t.clarId) return false;
+  const origin = new URL(url).origin;
+  const get = async (path: string) => {
+    const reply = await selectedFetch(origin + '/api/uc02/' + path, { headers: { origin, 'x-operator-token': token }, method: 'GET', redirect: 'error', signal: AbortSignal.timeout(120000) });
+    return reply.ok ? unwrap(await reply.json()) : undefined;
+  };
+  const state = await get('sessions/' + encodeURIComponent(sid));
+  if (!state || state['sessionId'] !== sid || state['expired'] || state['closed'] || state['sessionVersion'] !== ver || ('turnId' in state && state['turnId'] !== turnId)) return false;
+  const op = await get('operations/' + encodeURIComponent(opId));
+  if (
+    !op ||
+    op['sessionId'] !== sid ||
+    op['taskId'] !== taskId ||
+    op['operationId'] !== opId ||
+    op['turnId'] !== turnId ||
+    op['sessionVersion'] !== ver ||
+    op['status'] !== 'completed' ||
+    !isObj(op['result'])
+  )
+    return false;
+  const snap = buildSnap(sid, ver, false, taskId, turnId, 'completed', op['result'], token);
+  return (
+    (snap.kind === 'answered' || snap.kind === 'answer') &&
+    !snap.clarification &&
+    snap.claims.length > 0 &&
+    snap.citations.length > 0 &&
+    t.activityId === t.subject?.activityId &&
+    t.opId === opId &&
+    t.ver === ver
+  );
+}
 export interface Tracked {
+  subject?: Subject;
   readonly ownerScope: string;
   readonly selectedFetch?: typeof fetch;
   uc02Id: string | null;

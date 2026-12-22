@@ -1,6 +1,8 @@
+import { threadPage } from '../runtime/thread-page.ts';
+import { issueThreads } from '../runtime/issue-pilot-thread.ts';
 import { issueActivity } from '../runtime/issue-pilot-activity.ts';
 import { issuePage } from '../runtime/issue-pilot-page.ts';
-import { createIssuePilot, type IssuePilotConfig } from '../runtime/issue-pilot.ts';
+import { threadIssueTarget, createIssuePilot, type IssuePilotConfig } from '../runtime/issue-pilot.ts';
 import { previewPage } from '../runtime/studio-pilot-page.ts';
 import { createPreview, type PreviewConfig } from '../runtime/studio-pilot-preview.ts';
 import { parseWorkspaceUiArgs } from './workspace-ui-args.ts';
@@ -176,11 +178,12 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
   );
   const missingHost = Boolean(options.live) && !options.hostPath && !options.targetUrl;
   const repairTimeoutMs = options.proxyTimeoutMs ?? 90 * 60_000;
-  const excerpts = options.live ? createStudioExcerpts() : undefined;
+  const excerpts = options.live ? createStudioExcerpts({ root: repoRoot, owner: options.fetch ?? globalThis.fetch }) : undefined;
   const getUc02TargetUrl = () => (options.live ? uc02TargetUrl : (uc02TargetUrl ?? targetUrl));
-  const targets = options.studio?.targets ? createTargetRegistry(options.studio.targets, proxyToken, getUc02TargetUrl, targetUrl) : undefined;
+  const targets = options.studio?.targets ? createTargetRegistry(options.studio.targets, proxyToken, getUc02TargetUrl, targetUrl, excerpts) : undefined;
+  const threadHistory = issueThreads(activityRegistry, req => studioScope(req, proxyToken));
   const issueHistory = issueActivity(activityRegistry);
-  const issues = options.studio?.issues && createIssuePilot(options.studio.issues, (req, result) => issueHistory.record(studioScope(req, proxyToken), result));
+  const issues = options.studio?.issues && createIssuePilot(options.studio.issues, (req, result) => issueHistory.record(studioScope(req, proxyToken), result), threadHistory);
   const preview = options.studio?.pilot && createPreview(options.studio.pilot);
   const intake = createIntake(options.studio?.intake, activityRegistry, proxyToken, missingHost ? undefined : targetUrl, options.studio?.auto, getUc02TargetUrl, repairTimeoutMs);
   const server = createServer((req, res) => {
@@ -211,8 +214,17 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
       }
     }
 
+    if (urlPath === '/conversation/thread' && (method === 'GET' || method === 'HEAD')) return sendWorkspacePage(req, res, threadPage);
     if (issues && urlPath === '/conversation/issues' && (method === 'GET' || method === 'HEAD')) return sendWorkspacePage(req, res, issuePage);
+    const store = req.headers['x-studio-thread'] === '1' ? options.studio?.issues : undefined;
+    const { eligible, list } = threadIssueTarget(req, store, targets);
     if (urlPath === '/api/conversations/issues' && issues) {
+      if (store && targets) {
+        void eligible(req.headers['x-studio-selection'])
+          .then(ok => (ok ? issues(req, res) : sendWorkspaceJsonError(res, 409, 'UNAVAILABLE', 'Project changed.')))
+          .catch(() => sendWorkspaceJsonError(res, 500, 'UNAVAILABLE', 'Check issue status.'));
+        return;
+      }
       void issues(req, res).catch(() => sendWorkspaceJsonError(res, 500, 'UNAVAILABLE', 'Check issue status.'));
       return;
     }
@@ -227,19 +239,18 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
       return;
     }
     if (urlPath === '/api/conversations/targets') {
-      if (!targets || method !== 'GET') return sendWorkspaceJsonError(res, 404, 'UNAVAILABLE', 'Targets unavailable.');
-      void targets
-        .list(req)
-        .then(result => {
+      if ((!targets && !store) || method !== 'GET') return sendWorkspaceJsonError(res, 404, 'UNAVAILABLE', 'Targets unavailable.');
+      void list()
+        .then(rows => {
           res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-          res.end(JSON.stringify({ ok: true, result }));
+          res.end(JSON.stringify({ ok: true, result: rows }));
         })
         .catch(() => sendWorkspaceJsonError(res, 503, 'UNAVAILABLE', 'Targets unavailable.'));
       return;
     }
     if (issues && urlPath.startsWith('/api/activity/')) {
       const streamId = urlPath.slice('/api/activity/'.length);
-      if (issueHistory.owns(streamId)) return activityRegistry.stream(req, res, streamId, studioScope(req, proxyToken));
+      if (threadHistory.owns(streamId) || issueHistory.owns(streamId)) return activityRegistry.stream(req, res, streamId, studioScope(req, proxyToken));
     }
     if (urlPath === '/api/studio' || /^\/api\/activity\/[a-f0-9-]{36}(?:\/result)?$/.test(urlPath)) {
       void studio.handle(req, res, urlPath).catch(() => sendWorkspaceJsonError(res, 500, 'UNAVAILABLE', 'Inspect current state.'));

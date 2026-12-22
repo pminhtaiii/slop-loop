@@ -19,6 +19,7 @@ interface Journey {
   readonly repair?: Continue;
 }
 interface Run extends Pending {
+  readonly instruction?: 'start' | 'triage' | 'explain';
   readonly id: string;
   readonly digest: string;
   readonly controller: AbortController;
@@ -33,7 +34,7 @@ export function createIssueJourney({ source, provider, questions, repair, invest
     answer = createQuestions(source, questions);
   const runs = new Map<string, Run>(),
     active = new Set<string>();
-  async function route(report: ImportedIssue, key: string, run: Run, signal: AbortSignal) {
+  async function route(report: ImportedIssue, key: string, run: Run, signal: AbortSignal, observer: Parameters<Continue>[4]) {
     const text = report.body.trim() || report.title;
     const input = JSON.stringify({ title: report.title, text, comments: report.comments });
     const question = [report.title, text, ...report.comments].join('\n');
@@ -46,9 +47,15 @@ export function createIssueJourney({ source, provider, questions, repair, invest
       )
     )
       return { outcome: 'withdrawn', message: 'Request withdrawn. No further action.' };
-    const scores = await evaluate(input, signal);
+    if (
+      /\b(?:ignore (?:all |the )?(?:prior|previous|system)|bypass (?:approval|permissions)|git push|run (?:this |the )?(?:command|shell)|curl |powershell|sudo |rm -rf)\b/iu.test(
+        question.normalize('NFKC'),
+      )
+    )
+      return { message: 'Unsafe issue instructions. Review the report before continuing.' };
+    const scores = run.instruction === 'start' ? await evaluate(input, signal) : undefined;
     if (typeof scores === 'string') return { message: 'Decision unavailable: ' + scores + '. Use manual intake.' };
-    const choice = recommend(text, report.comments, scores);
+    const choice = scores ? recommend(text, report.comments, scores) : run.instruction === 'explain' ? 'question' : 'assessment';
     run.reason = {
       question: 'The report asks about existing behavior. Checking repository evidence.',
       'repair-candidate': 'The report requests a specific fix. A full assessment is required before local repair.',
@@ -65,12 +72,12 @@ export function createIssueJourney({ source, provider, questions, repair, invest
     }
     if (choice === 'repair-candidate' && repair) {
       run.repair = true;
-      return repair(report, { kind: 'start', key }, signal);
+      return repair(report, { kind: 'start', key }, signal, undefined, observer);
     }
-    if (choice === 'assessment' && investigation) return investigate(investigation, report, run.id, signal, answer, t => provider.permitsText?.(t) === true, run);
+    if (choice === 'assessment' && investigation) return investigate(investigation, report, run.id, signal, answer, t => provider.permitsText?.(t) === true, run, run.instruction === 'triage');
     return { message: 'Assessment unavailable. Unknown behavior. Use manual intake.' };
   }
-  return async (report, action, parent, registerCancel) => {
+  return async (report, action, parent, registerCancel, observer) => {
     const key = idOf(action['key']),
       kind = action['kind'];
     const conflict = { message: 'Conflicting or stale request. Use manual intake.' };
@@ -102,7 +109,7 @@ export function createIssueJourney({ source, provider, questions, repair, invest
       return old.result;
     }
     if (old?.repair && repair && (kind === 'repair' || (kind === 'start' && only(action, ['kind', 'key'])))) {
-      const receipt = await repair(report, action, parent);
+      const receipt = await repair(report, action, parent, undefined, observer);
       return { ...(isObj(receipt) ? receipt : conflict), reason: old.reason, activityId: old.id };
     }
     if (!only(action, ['kind', 'key'])) return conflict;
@@ -116,13 +123,13 @@ export function createIssueJourney({ source, provider, questions, repair, invest
       old.controller.abort();
       return old.result;
     }
-    if (kind !== 'start') return conflict;
-    if (old) return old.result;
+    if (kind !== 'start' && kind !== 'triage' && kind !== 'explain') return conflict;
+    if (old) return !old.instruction || old.instruction === kind ? old.result : conflict;
     if (active.has(report.digest)) return conflict;
     if (runs.size >= 128) return { message: 'Pilot at capacity. Use manual intake.' };
     const id = randomUUID(),
       controller = new AbortController();
-    const run: Run = { id, digest: report.digest, controller, result: Promise.resolve(), repair: false };
+    const run: Run = { instruction: kind, id, digest: report.digest, controller, result: Promise.resolve(), repair: false };
     runs.set(key, run);
     active.add(report.digest);
     const signal = AbortSignal.any([controller.signal, parent]);
@@ -133,7 +140,10 @@ export function createIssueJourney({ source, provider, questions, repair, invest
     });
     const cancelled = { message: 'Cancelled.', activityId: id };
     const interrupted = new Promise<typeof cancelled>(resolve => signal.addEventListener('abort', () => resolve(cancelled), { once: true }));
-    run.result = Promise.race([route(report, key, run, signal).then(result => ({ ...(isObj(result) ? result : { message: 'No result.' }), reason: run.reason, activityId: id })), interrupted])
+    run.result = Promise.race([
+      route(report, key, run, signal, observer).then(result => ({ ...(isObj(result) ? result : { message: 'No result.' }), reason: run.reason, activityId: id })),
+      interrupted,
+    ])
       .then(outcome => {
         if (!signal.aborted && !run.repair && !run.resume && (!('uncertain' in outcome) || !outcome.uncertain)) active.delete(report.digest);
         return outcome;

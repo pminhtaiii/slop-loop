@@ -3,11 +3,14 @@ import type { GeminiObservedRequestV1, GeminiObservedContextV1 } from './questio
 import { validateQuestionIdentity } from '../contracts/questions/validation.ts';
 
 export interface StudioExcerpts {
+  bindTarget(root: string, owner: typeof fetch, selected: typeof fetch): void;
+  accepts(selected: typeof fetch): boolean;
   observe(event: GeminiObservedRequestV1): void;
   read(raw: unknown, sid: string, task: string | null, id: string, path: string, start: number, end: number): string | undefined;
 }
 
-export function createStudioExcerpts(): StudioExcerpts {
+export function createStudioExcerpts(embedded?: { root: string; owner: typeof fetch }): StudioExcerpts {
+  const local = new WeakSet<typeof fetch>();
   const spans = new Map<string, GeminiObservedContextV1>();
   function key(id: GeminiObservedRequestV1['identity'], evidenceId: string) {
     return JSON.stringify([
@@ -24,6 +27,10 @@ export function createStudioExcerpts(): StudioExcerpts {
     ]);
   }
   return {
+    bindTarget(root, owner, selected) {
+      if (embedded && root === embedded.root && owner === embedded.owner) local.add(selected);
+    },
+    accepts: selected => local.has(selected),
     observe({ identity, contexts }: GeminiObservedRequestV1) {
       for (const span of contexts) {
         if (span.excerpt.length > 32768) continue;
