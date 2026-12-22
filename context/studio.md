@@ -2,6 +2,8 @@
 
 The opt-in [project thread](../src/runtime/thread-page.ts) at /conversation/thread uses the registered Studio targets and issue reader. Its dark composer routes text or an eligible GitHub issue link. Answers cite a file, range and revision. Each tab retains 20 threads. Project and operator changes clear them. Only resolved threads can be evicted. The [issue journey](../src/runtime/thread-issue.ts) rechecks the imported report between actions. A registered start grant is scoped to that report. Combined approval requires an owner that can confirm resume. A changed report blocks the old action.
 
+[Task recovery](../src/runtime/thread-recovery.ts) inspects, pauses and resumes by task ID.
+
 [Thread activity](../src/runtime/thread-stream.ts) follows authenticated SSE from the last contiguous event. A gap means partial history. Switching views detaches the reader. Stop requires an owner control. System identifies confirmed assignments. Only admitted public text can appear provisionally, and drafts never enter replay.
 
 [Approve and continue](../src/runtime/thread-approval.ts) checks the decision before sending a separate resume. Unknown receipts hold work for reconciliation. Material revisions require a new decision. [Review](../src/runtime/thread-outcome.ts) exposes local evidence in the thread. Local delivery requires confirmed checks and acceptance. If an approved pilot stops before confirming a patch, check the repair host before retrying. Independent replay needs its own evidence.
