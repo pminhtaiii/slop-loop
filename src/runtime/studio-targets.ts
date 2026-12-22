@@ -1,3 +1,4 @@
+import type { StudioExcerpts } from './studio-question-excerpts.ts';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { computeCanonicalSha256 } from '../contracts/foundation/uc03/identity.ts';
 import { tmpdir } from 'node:os';
@@ -21,6 +22,7 @@ export interface StudioTargets {
   readonly current: () => readonly Target[];
   readonly fetchForRoot: (root: string) => typeof fetch;
   /** Optional read-only lookup on the exact transport that received the start. */
+  readonly stopExperiment?: (owner: typeof fetch, id: string) => Promise<'stopped' | 'completed' | 'unknown'>;
   readonly findExperiment?: (owner: typeof fetch, idempotencyKey: string) => Promise<string | undefined>;
   readonly now?: () => number;
 }
@@ -44,6 +46,7 @@ function structuredHistory() {
 }
 
 interface TargetRegistry {
+  stopExperiment: StudioTargets['stopExperiment'];
   findExperiment: StudioTargets['findExperiment'];
   pendingRepairs: Map<string, { id?: string }>;
   structuredStart: ReturnType<typeof structuredHistory>;
@@ -88,7 +91,7 @@ async function snapshot(root: string) {
   return { files, digest: hash.digest('hex') };
 }
 
-export function createTargetRegistry(config: StudioTargets, token: string, questions: () => string | undefined, repairs: string | undefined): TargetRegistry {
+export function createTargetRegistry(config: StudioTargets, token: string, questions: () => string | undefined, repairs: string | undefined, excerpts?: StudioExcerpts): TargetRegistry {
   const versions = new Map<string, { version: number; evidence?: string }>();
   const owners = new Map<string, typeof fetch | undefined>();
   // Only retry failed discards. A dispatched owner may outlive Studio.
@@ -136,6 +139,7 @@ export function createTargetRegistry(config: StudioTargets, token: string, quest
     );
   }
   const registry = {
+    stopExperiment: config.stopExperiment,
     findExperiment: config.findExperiment,
     pendingRepairs: new Map<string, { id?: string }>(),
     structuredStart: structuredHistory(),
@@ -175,6 +179,7 @@ export function createTargetRegistry(config: StudioTargets, token: string, quest
         if (checked)
           rows.push({
             name: target.name,
+            ...(req.headers['x-studio-thread'] === '1' ? { revision: target.revision } : {}),
             group: target.seed ? 'Demo' : 'Local',
             questions: !!target.questionId,
             repair: !!target.repair,
@@ -232,6 +237,7 @@ export function createTargetRegistry(config: StudioTargets, token: string, quest
           }
           return questionOwner(url, init);
         };
+        if (target.questionId === 'workspace') excerpts?.bindTarget(target.root, questionOwner, questionFetch);
         return { target, fetch: questionFetch, discard, prepareRepair };
       }
       return undefined;

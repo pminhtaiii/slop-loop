@@ -1,3 +1,4 @@
+import { recordReceipt, confirmTurn } from './workspace-ui-question-tracker.ts';
 import { logQuestionFailure } from './workspace-ui-question-log.ts';
 import type { StudioExcerpts } from './studio-question-excerpts.ts';
 /** UC-02 HTTP admission and sanitized activity streaming. */
@@ -105,15 +106,12 @@ function failOp(r: Runner, actId: string, t: Tracked, st: number, code: string, 
   });
 }
 
-async function finishQuestion(r: Runner, actId: string, t: Tracked, sid: string, taskId: string, opRes: Record<string, unknown>, submissionId?: string): Promise<void> {
+async function finishQuestion(r: Runner, actId: string, t: Tracked, sid: string, taskId: string, opRes: Record<string, unknown>, submissionId?: string, followup?: string): Promise<void> {
   let op = opRes;
   const opId = idOr(op['operationId'], '');
   if (!opId || op['sessionId'] !== sid || op['taskId'] !== taskId) return failOp(r, actId, t, 502, 'INVALID_UPSTREAM_RESPONSE', sid, taskId);
   const accepted = posInt(op['sessionVersion'], 0);
-  // Historical receipts are valid for this stream only.
-  t.unknown = false;
-  if (t.receiptVersion && accepted && accepted < t.receiptVersion) t = { ...t };
-  Object.assign(t, { opId, taskId, receiptVersion: accepted, activityId: actId, submissionId });
+  t = recordReceipt(t, accepted, opId, taskId, actId, submissionId);
   const retrieving = opRes['stage'] === 'retrieval-started';
   emit(r, actId, 'progress', retrieving ? 'retrieval-started' : 'accepted', retrieving ? 'Retrieving repository evidence.' : 'Question accepted.', {
     optionalFields: { sessionId: t.studioId ?? sid, taskId },
@@ -129,7 +127,7 @@ async function finishQuestion(r: Runner, actId: string, t: Tracked, sid: string,
   const ver = posInt(op['sessionVersion'], t.ver);
   const turnId = str(op['turnId']) ?? t.turnId;
   const snap = buildSnap(sid, ver, false, taskId, turnId, st, rec(op['result']) ? op['result'] : null, r.ctx.operatorToken);
-  Object.assign(t, { ver, taskId, turnId, expired: false, clarId: snap.clarification?.clarificationId ?? null });
+  confirmTurn(t, snap, followup, r.ctx.operatorToken);
   const fields = { sessionId: t.studioId ?? sid, taskId, ...(turnId ? { turnId } : {}), sessionVersion: ver };
   if (snap.kind === 'awaiting-clarification' || st === 'completed') {
     const wait = snap.kind === 'awaiting-clarification';
@@ -207,7 +205,7 @@ async function runWork(
     taskId,
   );
   if (!posted) return;
-  await finishQuestion(r, actId, t, activeSid, taskId, posted, submissionId);
+  await finishQuestion(r, actId, t, activeSid, taskId, posted, submissionId, clarId ? undefined : q);
 }
 
 function matches(op: Record<string, unknown>, sid: string, task: string, id: string) {
@@ -248,7 +246,7 @@ async function handleGetSession(res: ServerResponse, rawId: string, scope: strin
   const ver = rec(s) ? posInt(s['sessionVersion'], t.ver) : t.ver;
   const turnId = rec(s) && 'turnId' in s ? (str(s['turnId']) ?? null) : (str(op['turnId']) ?? t.turnId);
   const snap = buildSnap(
-    t.studioId ?? sid,
+    sid,
     ver,
     expired,
     taskId,
@@ -256,10 +254,10 @@ async function handleGetSession(res: ServerResponse, rawId: string, scope: strin
     expired ? 'expired' : (str(op['status']) ?? 'running'),
     rec(op['result']) ? op['result'] : null,
     r.ctx.operatorToken,
-    t.selectedFetch ? undefined : r.ctx.excerpts,
+    t.selectedFetch && !r.ctx.excerpts?.accepts(t.selectedFetch) ? undefined : r.ctx.excerpts,
   );
   Object.assign(t, { ver, turnId, expired, clarId: snap.clarification?.clarificationId ?? null });
-  json(res, 200, { ok: true, result: { ...snap, activityId: t.activityId, submissionId: t.submissionId } });
+  json(res, 200, { ok: true, result: { ...snap, sessionId: t.studioId ?? sid, activityId: t.activityId, submissionId: t.submissionId } });
   return true;
 }
 

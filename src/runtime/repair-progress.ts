@@ -4,7 +4,10 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
 export const REPAIR_PROGRESS_TYPE = 'application/vnd.studio.repair-progress';
-type RepairUpdate = BoundCommentaryUpdate | { preview: true; role: string; runId: string; eventId: string; assignment: number; turn: number; revision: number; text: string };
+type RepairUpdate =
+  | { specialistTurn: 'start' | 'interrupted'; role: string; runId: string; eventId: string; assignment: number; turn: number }
+  | BoundCommentaryUpdate
+  | { preview: true; role: string; runId: string; eventId: string; assignment: number; turn: number; revision: number; text: string };
 const updates = new AsyncLocalStorage<(update: RepairUpdate) => void>();
 const deferred = new WeakMap<ServerResponse, string[]>();
 
@@ -46,10 +49,11 @@ export function withRepairProgress<T>(req: IncomingMessage, res: ServerResponse,
   }
   function send(operation?: Operation, tool?: string, update?: RepairUpdate) {
     if (!id || res.destroyed || res.writableEnded || (res.headersSent && !streaming)) return;
+    if (update && 'specialistTurn' in update && req.headers['x-studio-turns'] !== '1') return;
     if (update && 'preview' in update && (req.headers['x-studio-previews'] !== '1' || (update.text && res.writableNeedDrain))) return;
     try {
-      // Keep ordinary 103 hints until the first complete message. No prose in headers.
-      if (streaming || update) {
+      // Fetch transports cannot receive 103. Send their admission in the bounded body instead.
+      if (streaming || update || (framed && req.headers['x-studio-framed-admission'] === '1')) {
         const preview = update && 'preview' in update ? update : undefined;
         const closing = preview && !preview.text && displayed === preview.eventId;
         if (blocked && !closing && !operation && !tool) return;

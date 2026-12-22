@@ -84,6 +84,7 @@ export async function investigate(
   answer: ReturnType<typeof createQuestions>,
   allow: (text: string) => boolean,
   pending: Pending,
+  triageOnly = false,
 ): Promise<unknown> {
   const input = repairInput(report, id, host.provenance);
   const seen = new Set<string>(),
@@ -103,14 +104,16 @@ export async function investigate(
   const facts = findings(result.assessment);
   const subquestion = 'How is the checkout total calculated in this store?';
   const partial =
-    /\bcheckout\b/iu.test(report.body) && allow(subquestion)
+    !triageOnly && /\bcheckout\b/iu.test(report.body) && allow(subquestion)
       ? await answer(report, subquestion, id, signal).catch((): Awaited<ReturnType<typeof answer>> => ({
           message: 'Partial answer interrupted. Inspect owner state before retrying.',
           uncertain: true,
         }))
       : undefined;
   signal.throwIfAborted();
-  const details = [...facts, partial?.sources ? 'Verified source excerpts below. Cited answer: ' + partial.details : (partial?.message ?? 'Unknown: no verified source.')].join('\n');
+  const details = triageOnly
+    ? [...facts, 'Classification: ' + result.assessment.classification.value, 'Destination: ' + result.assessment.destination.value].join('\n')
+    : [...facts, partial?.sources ? 'Verified source excerpts below. Cited answer: ' + partial.details : (partial?.message ?? 'Unknown: no verified source.')].join('\n');
   const question = result.assessment.questions[0];
   if (result.status !== 'needs-info' || !question || partial?.uncertain) return { ...partial, outcome: 'partial', message: 'Partial findings', details: details + '\nContinue in manual intake.' };
   pending.resume = async (text, nextSignal) => {
