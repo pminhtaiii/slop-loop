@@ -1,3 +1,4 @@
+import { checkedDaemonId, prefix, readDaemonId } from './docker-daemon-id.ts';
 import { beforeDeadline, verifyOriginalCustody, readOriginalIssuance, awaitProvisioningTls } from './docker-lifecycle-records.ts';
 /** Original operator provisioning only; no receipt/profile enrollment. */
 import { randomUUID } from 'node:crypto';
@@ -64,7 +65,6 @@ const capabilityHosts = new WeakMap<object, WorkspaceProvisioningCapability>();
 let scopeVerifier: ((scope: unknown, host: PinnedDockerHost) => boolean) | undefined;
 let recoveryVerifier: typeof RecoveryVerifier | undefined;
 const ID = /^[a-f0-9]{64}$/u;
-const DAEMON = /^[A-Za-z0-9:-]{8,128}$/u;
 const LOCAL = /^(?:unix:\/\/\/[A-Za-z0-9._/-]{1,512}|npipe:\/\/\/\/\.\/pipe\/[A-Za-z0-9._-]{1,128})$/u;
 const INNER = /^tcp:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})$/u;
 const IMAGE = /^(?:[a-z0-9./_-]+@)?sha256:[a-f0-9]{64}$/u;
@@ -135,13 +135,11 @@ async function call(op: Operator, args: readonly string[], deadline = performanc
   return spawnSucceeded(result) ? result.stdout : fail();
 }
 const outerPrefix = (config: WorkspaceProvisionerConfig) => [`--host=${config.outerEndpoint}`];
-function prefix(config: WorkspaceProvisionerConfig): readonly string[] {
-  const root = config.authorityRoot;
-  return [`--host=${config.endpoint}`, '--tlsverify', `--tlscacert=${join(root, 'ca.pem')}`, `--tlscert=${join(root, 'client.pem')}`, `--tlskey=${join(root, 'client-key.pem')}`];
-}
-async function daemon(op: Operator, args: readonly string[], deadline?: number): Promise<string> {
-  const result = (await call(op, [...args, 'info', '--format', '{{.ID}}'], deadline)).trim();
-  return DAEMON.test(result) ? result : fail();
+async function daemon(op: Operator, inner: boolean, deadline?: number): Promise<string> {
+  const c = op.config;
+  if (!op.controlled && c.outerEndpoint.startsWith('npipe:')) return readDaemonId(inner ? c.endpoint : c.outerEndpoint, c.authorityRoot, deadline);
+  const args = inner ? prefix(c) : outerPrefix(c);
+  return checkedDaemonId((await call(op, [...args, 'info', '--format', '{{.ID}}'], deadline)).trim());
 }
 
 async function inspect(op: Operator, id: string, running: boolean, deadline?: number): Promise<Readonly<{ configuration: unknown; lifetime: unknown }>> {
@@ -207,13 +205,13 @@ async function inspect(op: Operator, id: string, running: boolean, deadline?: nu
 }
 
 async function observe(op: Operator, id: string, material: MaterialRecord, deadline?: number): Promise<Issuance> {
-  const outer = await daemon(op, outerPrefix(op.config), deadline);
+  const outer = await daemon(op, false, deadline);
   const observed = await inspect(op, id, true, deadline);
   const peer = await op.transport.authenticate(op.config.authorityRoot, op.config.endpoint);
   if (!peer || peer.server !== material.server || peer.client !== material.client) return fail();
-  const inner = await daemon(op, prefix(op.config), deadline);
+  const inner = await daemon(op, true, deadline);
   if ((await call(op, [...prefix(op.config), 'image', 'inspect', op.config.preparedImage, '--format', '{{.Id}}'], deadline)).trim() !== op.config.preparedImage) fail();
-  if (!same(observed, await inspect(op, id, true, deadline)) || outer !== (await daemon(op, outerPrefix(op.config), deadline))) return fail();
+  if (!same(observed, await inspect(op, id, true, deadline)) || outer !== (await daemon(op, false, deadline))) return fail();
   return { outer, inner, id, ...observed, material };
 }
 
@@ -267,7 +265,7 @@ export async function provisionWorkspace(handle: WorkspaceProvisioner): Promise<
     await custody(op.config.authorityRoot);
     const material = await materialRecord(op.config.authorityRoot, op.controlled);
     await append(op.config.authorityRoot, 1, issuer, material);
-    const outer = await daemon(op, outerPrefix(op.config), deadline);
+    const outer = await daemon(op, false, deadline);
     const image = (await call(op, [...outerPrefix(op.config), 'image', 'inspect', op.config.provisioningImage, '--format', '{{.Id}}'], deadline)).trim();
     if (!/^sha256:[a-f0-9]{64}$/u.test(image)) fail();
     const args = createArgs(op.config, issuer);
