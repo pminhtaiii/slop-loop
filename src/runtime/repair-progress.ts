@@ -15,6 +15,18 @@ export function reportRepairUpdate(update: RepairUpdate): void {
   updates.getStore()?.(update);
 }
 
+/** Observe a same-process Studio repair through the same public projections as the HTTP transport. */
+export function observeLocalRepair<T>(send: (event: { operation?: string; tool?: string; update?: RepairUpdate; admittedRefs?: unknown }) => void, run: () => T): T {
+  return updates.run(
+    update => send({ update, ...('evidenceRefs' in update ? { admittedRefs: update.evidenceRefs } : {}) }),
+    () =>
+      observeTools(
+        tool => send({ tool }),
+        () => observeOperations(operation => send({ operation }), run),
+      ),
+  );
+}
+
 /** Only an opted-in, already started progress response uses a status line before the final JSON. */
 export function finishRepairProgress(res: ServerResponse, status: number, body: unknown): boolean {
   if (!res.headersSent || res.getHeader('content-type') !== REPAIR_PROGRESS_TYPE) return false;

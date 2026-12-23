@@ -93,7 +93,8 @@ function displayOutcome(t, exp, prior) {
   const evidence = outcomeEvidence(exp);
   const { confirmed, files, checks } = evidence;
   const message = el('section');
-  message.append(el('strong', tr('Assistant', 'Trợ lý')));
+  const duration = Math.max(1, Math.round(t.elapsed / 1000));
+  message.append(el('div', t.elapsed ? tr('Worked for ', 'Đã làm việc trong ') + duration + 's' : tr('Run summary', 'Tóm tắt'), 'done'));
   if (confirmed) {
     const action = prior?.action || prior?.proposal || t.repair?.facts?.goal || tr('Applied the repair', 'Đã áp dụng bản sửa');
     const where = files.length
@@ -123,6 +124,16 @@ function displayOutcome(t, exp, prior) {
     files.length || planText(evidence.diff?.patch) ||
     evidence.steps.some(step => ['investigation_completed', 'patch_applied', 'verification_completed', 'review_completed'].includes(step?.kind));
   if (hasEvidence) message.append(outcomeReview(evidence));
+  if (confirmed) {
+    t.resultQuestion = text => {
+      const question = text.toLowerCase().replace(/[.?!]+$/, '').trim();
+      if (/^(?:(?:show|review|see)(?: me)? (?:the )?)?(?:diff|patch|changes|changed files|files changed)$|^(?:what changed|which files changed|xem thay đổi|tệp nào đã thay đổi)$/.test(question))
+        return outcomeReview(evidence);
+      if (/^(?:(?:which|what) )?(?:tests|checks)(?: passed| did you run| were run)?$|^(?:did (?:the )?(?:tests|checks) pass|kết quả kiểm tra)$/.test(question))
+        return [checks, evidence.verification.summary, evidence.review.summary].filter(Boolean).join(' · ');
+      if (/^(?:what did you fix|summarize the fix|tóm tắt bản sửa)$/.test(question)) return message.querySelector('.talk').textContent;
+    };
+  }
   append(t, message);
 }
 `;

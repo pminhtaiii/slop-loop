@@ -16,7 +16,7 @@ try {
       const state = p.waitForResponse(r => r.request().headers()['x-studio-read'] === '1');
       await p.press('#prompt', 'Enter');
       const feed = p.locator('#thread');
-      const approve = feed.getByRole('button', { name: 'Approve and continue' });
+      const approve = feed.getByRole('button', { name: 'Approve plan' });
       const response = await state;
       if (mode === 'during-admission') {
         await feed.getByText(/Issue changed/).waitFor();

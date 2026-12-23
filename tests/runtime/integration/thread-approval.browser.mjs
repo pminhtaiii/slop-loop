@@ -21,7 +21,7 @@ async function open(f, width = 1280) {
   return page;
 }
 const button = (page, name) => page.getByRole('button', { name, exact: true });
-const approve = 'Approve and continue';
+const approve = 'Approve plan';
 const twice = b =>
   b.evaluate(node => {
     node.click();
@@ -130,8 +130,12 @@ try {
   }
   await journey('reject then explicit feedback only', async (page, f) => {
     const calls = f.models();
-    await button(page, 'Reject').click();
-    await page.getByText(/Rejected. Work/).waitFor();
+    await button(page, 'Decline').click();
+    await button(page, 'Revisit plan').click();
+    assert.deepEqual(f.mutations, []);
+    await button(page, 'Decline').click();
+    await button(page, 'Confirm rejection').click();
+    await page.getByText(/Declined. Work/).waitFor();
     assert.ok(await page.isDisabled('#prompt'));
     assert.equal(f.models(), calls);
     assert.deepEqual(

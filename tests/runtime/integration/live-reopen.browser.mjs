@@ -47,10 +47,10 @@ for (const width of [1280, 390]) {
         .waitFor();
       await button('Open session').click();
     } else await page.click('#recovery-close');
-    await button('Approve and continue').waitFor();
+    await button('Approve plan').waitFor();
     assert.ok((await page.innerText('#thread')).includes(f.url));
     assert.deepEqual(f.effects, ['classify', 'assess', 'admit', 'start']);
-    await button('Approve and continue').click();
+    await button('Approve plan').click();
     await page.getByText(/Delivered locally/).waitFor();
     assert.deepEqual(f.effects, ['classify', 'assess', 'admit', 'start', 'decision', 'resume']);
     console.log('Fresh Chrome recovery passed', width);

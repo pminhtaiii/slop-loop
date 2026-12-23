@@ -39,7 +39,7 @@ async function journey(options, check) {
 }
 try {
   await journey({ stop: true }, async ({ f, p, thread, see, cursors, response }) => {
-    assert.equal(await thread.locator('details').getAttribute('open'), null);
+    assert.equal(await thread.locator('details').first().getAttribute('open'), null);
     await p.click('#new');
     f.release.resolve();
     const replay = p.waitForRequest(r => r.url() === response.url());
@@ -50,10 +50,16 @@ try {
     const text = await thread.innerText();
     assert.match(text, /Coder.*Prepare the patch[\s\S]*Reviewer.*Review the verified patch[\s\S]*Coder.*Address the review findings/);
     assert.equal(text.match(/Assigned to Investigator/g).length, 1);
-    await thread.locator('summary').first().click();
-    assert.match(await thread.locator('ol').innerText(), /Reading file.*\d+ ms[\s\S]*Applying patch.*\d+ ms/);
+    for (const row of await thread.locator('.trace summary').all()) await row.click();
+    assert.match(
+      await thread
+        .locator('.trace ol')
+        .allInnerTexts()
+        .then(rows => rows.join(' ')),
+      /Reading file.*\d+ ms[\s\S]*Applying patch.*\d+ ms/,
+    );
     assert.deepEqual(f.stopped, []);
-    await thread.getByRole('button', { name: 'Stop repair' }).click();
+    await thread.page().getByRole('button', { name: 'Stop repair' }).click();
     await see(/Waiting for confirmation/);
     f.confirmation.resolve('stopped');
     await see(/Host confirmed stop/);
@@ -71,7 +77,7 @@ try {
   });
   for (const outcome of ['completed', 'unknown']) {
     await journey({ stop: true, hold: true }, async ({ f, thread, see }) => {
-      await thread.getByRole('button', { name: 'Stop repair' }).click();
+      await thread.page().getByRole('button', { name: 'Stop repair' }).click();
       await see(/Waiting for confirmation/);
       f.release.resolve();
       f.finish.resolve();
