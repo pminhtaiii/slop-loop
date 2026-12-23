@@ -90,7 +90,7 @@ export function createIssuePilot(
     if (!threaded) res.once('close', () => controller.abort());
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(operationTimeoutMs)]);
     const result = await read(url, signal);
-    if (result.status !== 'ready') return sendJson(res, 200, result);
+    if (result.status !== 'ready') return sendJson(res, 200, { status: result.status, reason: result.reason });
     if (!continueIssue || !isObj(action)) return sendJson(res, 200, { ...result, automatic: Boolean(continueIssue) });
     const binding = JSON.stringify([url, result.report.issueId, digest, action['key']]);
     if (result.report.digest !== digest) {
