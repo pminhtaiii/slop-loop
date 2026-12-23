@@ -2,7 +2,7 @@
 
 The [thread](../src/runtime/thread-page.ts) at /conversation/thread routes text and eligible issues to registered targets. Answers cite file ranges and revisions. Tabs keep 20 threads until project or operator changes and evict only resolved ones. The [issue journey](../src/runtime/thread-issue.ts) rechecks reports. Changes void grants. Combined approval requires confirmed resume.
 
-[Task recovery](../src/runtime/thread-recovery.ts) handles saved IDs. Pause preauthorized repairs during assessment or admission. Reopen on the same server and project. Resume after settlement. Deadlines and approvals still apply.
+[Task recovery](../src/runtime/thread-recovery.ts) handles saved IDs. Pause preauthorized repairs during assessment or admission. Reopen on the same server and project. Retry only rereads. Changed issues block recovery. Resume after settlement. Deadlines and approvals still apply.
 
 [Activity](../src/runtime/thread-stream.ts) replays authenticated SSE from the last contiguous event. Gaps mark partial history. Switching detaches the reader. Tools expand inline. Latest follows new events. Stop and Esc require owner support. System shows confirmed assignments. Only admitted public previews appear and drafts never replay.
 

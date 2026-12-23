@@ -26,7 +26,7 @@ export interface ImportedIssue extends Registration {
   readonly comments: readonly string[];
   readonly digest: string;
 }
-type ImportResult = { readonly status: 'ready'; readonly report: ImportedIssue } | { readonly status: 'blocked' | 'incomplete'; readonly reason: string };
+type ImportResult = { readonly status: 'ready'; readonly report: ImportedIssue } | { readonly status: 'blocked' | 'incomplete'; readonly reason: string; readonly readUnavailable?: true };
 function text(v: unknown, max: number): v is string {
   return typeof v === 'string' && v.isWellFormed() && Buffer.byteLength(v) <= max;
 }
@@ -132,7 +132,7 @@ export function createIssueReader(config: IssueSource): (url: string, signal?: A
       const digest = createHash('sha256').update(JSON.stringify({ report, ids, version })).digest('hex');
       return { status: 'ready', report: Object.freeze({ ...report, digest }) };
     } catch {
-      return { status: 'blocked', reason: signal.aborted ? 'Read interrupted. Refresh the issue.' : 'Read unavailable. Check repository access and refresh.' };
+      return { status: 'blocked', readUnavailable: true, reason: signal.aborted ? 'Read interrupted. Refresh the issue.' : 'Read unavailable. Check repository access and refresh.' };
     }
   };
 }

@@ -68,7 +68,10 @@ export function issueThreads(
       const fail = () => sendJson(res, 409, { status: 'blocked' });
       for (const [key, entry] of actions) {
         if (entry.ownerScope !== ownerScope || entry.project !== project || entry.session?.id !== id || latest.get(entry.binding) !== key) continue;
-        if (entry.binding !== JSON.stringify([report.url, report.issueId, report.digest, entry.session.key])) return fail();
+        if (entry.binding !== JSON.stringify([report.url, report.issueId, report.digest, entry.session.key])) {
+          if (entry.session.url !== report.url) return fail();
+          return sendJson(res, 409, { status: 'blocked', recoveryError: 'issue-changed' });
+        }
         if (entry.observer.current && !(await entry.observer.current())) return fail();
         const session = sessionView(entry);
         if (!session || latest.get(entry.binding) !== key) return fail();

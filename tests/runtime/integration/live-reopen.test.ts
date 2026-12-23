@@ -22,8 +22,19 @@ test('reopen reads only the matching current repair receipt', async () => {
     const view = (await response.json()) as { activityId: string; key: string };
     assert.equal(view.activityId, activityId);
     assert.equal(view.key, 'thread');
+    const reply = f.options.reply;
+    f.options.reply = () => {
+      throw Error('unavailable');
+    };
+    const unavailable = await post(body, read);
+    assert.equal(unavailable.status, 409);
+    assert.deepEqual(await unavailable.json(), { status: 'blocked', recoveryError: 'read-unavailable' });
+    f.options.reply = reply;
+    assert.equal((await post(body, read)).status, 200);
     f.comments.push('changed');
-    assert.equal((await post(body, read)).status, 409);
+    const changed = await post(body, read);
+    assert.equal(changed.status, 409);
+    assert.deepEqual(await changed.json(), { status: 'blocked', recoveryError: 'issue-changed' });
     assert.deepEqual(f.effects, ['classify', 'assess']);
   } finally {
     f.release();

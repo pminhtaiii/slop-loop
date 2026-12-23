@@ -75,7 +75,7 @@ export function createIssuePilot(
       only(body, ['recovery', 'id', 'url'])
     ) {
       const result = await read(url, AbortSignal.timeout(operationTimeoutMs));
-      if (result.status !== 'ready') return sendJson(res, 409, { status: 'blocked' });
+      if (result.status !== 'ready') return sendJson(res, 409, { status: 'blocked', recoveryError: result.readUnavailable ? 'read-unavailable' : 'unverified' });
       return threads.open(req, res, body['id'], result.report);
     }
     if (

@@ -1,6 +1,6 @@
 // A link selects the registered issue reader. The host alone owns start and action authority.
 export const threadIssue = String.raw`
-async function issuePost(t, body, headers = {}) {
+async function issuePost(t, body, headers = {}, onBlocked) {
   const response = await fetch('/api/conversations/issues', {
     method: 'POST',
     headers: {
@@ -17,6 +17,7 @@ async function issuePost(t, body, headers = {}) {
   });
   const data = await response.json();
   if (!response.ok || data.status !== 'ready') {
+    if (onBlocked) return onBlocked(data.recoveryError);
     append(
       t,
       el(
@@ -35,13 +36,35 @@ async function reopenRepair({ id, url }) {
   if (existing) return openThread(existing);
   const t = createThread(url);
   if (!t) return;
-  t.busy = true;
   t.liveId = id;
-  render();
   append(t, el('p', url, 'msg'));
+  await attachRepair(t, id, url);
+}
+async function attachRepair(t, id, url) {
+  t.busy = true;
+  render();
   try {
     const request = { recovery: 'open', id, url };
-    const view = await issuePost(t, request, { 'x-studio-read': '1' });
+    const view = await issuePost(t, request, { 'x-studio-read': '1' }, error => {
+      const unavailable = error === 'read-unavailable';
+      const message = unavailable
+        ? tr('Could not read the issue. Check access and try again.', 'Không đọc được vấn đề. Hãy kiểm tra quyền truy cập và thử lại.')
+        : error === 'issue-changed'
+          ? tr('Issue changed. Review the latest issue before starting a new repair.', 'Vấn đề đã thay đổi. Hãy xem lại trước khi bắt đầu sửa lỗi mới.')
+          : tr('Session could not be verified. Check Task recovery.', 'Không xác minh được phiên. Hãy kiểm tra Khôi phục tác vụ.');
+      const notice = append(t, el('section', message));
+      notice.dataset.recoveryError = unavailable ? 'read-unavailable' : error === 'issue-changed' ? error : 'unverified';
+      if (!unavailable) return;
+      const retry = el('button', tr('Retry opening session', 'Thử mở lại phiên'), 'secondary');
+      retry.type = 'button';
+      retry.onclick = () => {
+        if (t !== current || t.busy || t.controller.signal.aborted || t.project !== project || !notice.isConnected) return;
+        notice.remove();
+        t.liveFailed = t.locked = false;
+        attachRepair(t, id, url);
+      };
+      notice.append(retry);
+    });
     if (!view) {
       t.liveFailed = t.locked = true;
       return;
