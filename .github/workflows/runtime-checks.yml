@@ -2,7 +2,7 @@ name: Runtime checks
 
 on:
   push:
-    branches: [main, development]
+    branches: [main]
   pull_request:
   workflow_dispatch:
 

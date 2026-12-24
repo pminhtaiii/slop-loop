@@ -8,7 +8,7 @@ import { captureOwnedHandoff, validateOwnedPaths, validateSessionRef, verifyOwne
 import { bindAssignment, recordEditReadiness, reserveBinding, startBinding, validateBindingMetadata, verifyAssignmentBinding, verifyHandoffAssignment, verifyReadinessReceipt } from './active-task-binding.mjs';
 import { importLegacyViews, migrateLegacyViews, parseLegacyView, readLegacyViews, writeSessionProgress } from './active-task-legacy.mjs';
 import { reassign, retireReassigned } from './active-task-reassignment.mjs';
-import { updateOwnedPaths, validateOwnershipExtensions } from './active-task-ownership.mjs';
+import { checkCheckoutOwnership, updateOwnedPaths, validateOwnershipExtensions } from './active-task-ownership.mjs';
 import { pinFactoryHandoff, preserveFactoryManaged, takeStartFlags, usage, validateFactoryAssignment, verifyFactoryHandoff, verifyGuardedStart } from './active-task-factory.mjs';
 
 function parseArguments(args) {
@@ -41,7 +41,7 @@ function parseArguments(args) {
     if (!values[name]) throw new Error(`--${name} is required.`);
   }
   if (['start', 'reserve', 'reassign'].includes(command)) validateSessionRef(values.session);
-  if (command === 'reserve' && (!values['base-sha'] || !/^[0-9a-f]{40,64}$/i.test(values['base-sha']))) throw new Error('reserve requires a full --base-sha from fetched origin/development.');
+  if (command === 'reserve' && (!values['base-sha'] || !/^[0-9a-f]{40,64}$/i.test(values['base-sha']))) throw new Error('reserve requires a full --base-sha from fetched origin/main.');
   if (command === 'bind' && !values.worktree) throw new Error('bind requires --worktree.');
   if (['bind', 'edit-ready'].includes(command) && !values.root) throw new Error(`${command} requires --root.`);
   if (command === 'reassign' && (!values['new-owner'] || !values.reason)) throw new Error('reassign requires --new-owner and --reason.');
@@ -212,6 +212,7 @@ async function run(args) {
       if (index === -1) throw new Error('No entry matches that owner and task.');
       const entry = entries[index];
       await bindAssignment(entry, repo, values.worktree);
+      if (entry.ownedPaths?.length) await checkCheckoutOwnership(entries, entry, repo, entry.ownedPaths);
       entry.updatedAt = new Date().toISOString();
     } else if (command === 'start') {
       if (index !== -1) throw new Error('Entry already exists; use update or finish instead of overwriting it.');
@@ -219,6 +220,7 @@ async function run(args) {
       const ownedPaths = validateOwnedPaths(values['owned-path'] ?? []);
       if (role === 'worker' && !ownedPaths.length) throw new Error('Worker start requires at least one --owned-path.');
       const entry = { owner: values.owner, task: values.task, checkout: repo.root, session: values.session, role, summary: values.summary, next: values.next, status: 'active', verification: '', ...(values.factoryManaged ? { factoryManaged: true } : {}), ...(ownedPaths.length ? { ownedPaths } : {}), updatedAt: new Date().toISOString() };
+      if (ownedPaths.length) await checkCheckoutOwnership(entries, entry, repo, ownedPaths);
       if (role === 'worker') {
         entry.binding = await startBinding(repo, entry);
         await verifyGuardedStart(entry, repo, factoryOptions);

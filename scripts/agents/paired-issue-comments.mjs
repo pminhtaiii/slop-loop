@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { withPublicationBody } from './publication-targets.mjs';
 import { command, pages, sides } from './paired-issue-api.mjs';
-import { hasLine, privateIdentityAppears } from './paired-issue-resolution.mjs';
+import { hasLine } from './paired-issue-resolution.mjs';
 
 export function commentBody(pr, evidence, marker) {
   return [
@@ -42,11 +42,9 @@ export async function postComment(repo, call, target, issue, body) {
 export function issueCommentsState(call, repo, targets, current, evidence, record) {
   const bodies = {
     primary: commentBody(current.publicPr, evidence, record.completionMarker),
-    submission: commentBody(current.submissionPr, evidence, record.completionMarker),
   };
   for (const side of sides) {
     if (Buffer.byteLength(bodies[side], 'utf8') > 65_536) throw new Error(`The ${side} completion comment exceeds 65536 bytes.`);
-    if (side === 'primary' && privateIdentityAppears(bodies[side], targets.submission.repository)) throw new Error('Public completion comments must not include the private repository identity.');
   }
   const comments = {};
   for (const side of sides) {

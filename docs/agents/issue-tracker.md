@@ -1,17 +1,17 @@
 # Issue tracker: GitHub
 
-Issues and specs for this repo live as GitHub issues. With [paired publication](paired-publication.md) configured, create or update project tickets in both repositories through the helper backed by `gh`:
+Create or update a ticket on the public repository through the helper backed by `gh`.
 
 ```powershell
 node scripts/agents/paired-issues.mjs publish --key <stable-key> --title "<title>" --body-file <file>
 ```
 
-Retain the key for later updates and use the returned URLs; issue numbers differ between repositories. Read and triage with `gh --repo <owner/repository>` for the intended target. With `issue-project.json`, the helper assigns both issues to the authenticated human from `gh api user` and adds the configured side to the Project, preserving existing project status. The helper preserves closed state and does not mirror comments. GitHub operations use CLI only; the token needs repository write and `project` access.
+Use the stable key on retry. Optional project assignment applies only to the public issue.
 
 ## Conventions
 
-- **Ticket-file features**: always run `node scripts/agents/publish-tickets.mjs --feature specs/<feature> --key-prefix <prefix>` after writing or revising tickets to publish every paired issue and native blocking edge.
-- **Create or update a paired issue**: use `paired-issues.mjs publish` above. For explicitly single-target work use `gh issue create --repo <owner/repository> --title "..." --body-file <file>`.
+- **Ticket-file features**: always run `node scripts/agents/publish-tickets.mjs --feature specs/<feature> --key-prefix <prefix>` after writing or revising tickets to publish every public issue and native blocking edge.
+- **Create or update a public issue**: use `paired-issues.mjs publish` above. For explicitly single-target work use `gh issue create --repo <owner/repository> --title "..." --body-file <file>`.
 - **Read an issue**: `gh issue view <number> --json number,title,body,labels,comments`.
 - **List issues**: `gh issue list --state open --json number,title,body,labels,comments --jq '[.[] | {number, title, body, labels: [.labels[].name], comments: [.comments[].body]}]'` with appropriate `--label` and `--state` filters.
 - **Make an issue a sub-issue of a parent**: `gh issue create --parent <parent> ...`, or `gh issue edit <parent> --add-sub-issue <child>` afterwards (`gh` 2.94+). Older `gh`: `gh api --method POST repos/<owner>/<repo>/issues/<parent>/sub_issues -F sub_issue_id=<child-db-id>` (database id, as in **Blocking** below). Without sub-issues, put `Part of #<parent>` at the top of the child body.
@@ -19,9 +19,9 @@ Retain the key for later updates and use the returned URLs; issue numbers differ
 - **Apply / remove labels**: `gh issue edit <number> --add-label "..."` / `--remove-label "..."`
 - **Close**: `gh issue close <number> --comment "..."`
 
-For paired issues resolved by a PR, follow [Complete paired tickets](paired-publication.md#complete-paired-tickets): verify every acceptance criterion and preview during review; apply only after both resolving PRs merge and the public exact-head CI passes. That helper closes the exact stable-key pair with evidence and per-side audit comments.
+For PR work, follow [ticket completion](paired-publication.md#complete-paired-tickets). Preview during review and apply after the resolving PR merges into main with verified evidence.
 
-Resolve repository identities from the configured Git remotes. For paired work use explicit returned URLs or `--repo`; automatic `gh` inference selects only one repository.
+Use the URL returned by the helper or pass the origin repository explicitly with `--repo`.
 
 ## Pull requests as a triage surface
 
@@ -37,7 +37,7 @@ GitHub shares one number space across issues and PRs, so a bare `#42` may be eit
 
 ## When a skill says "publish to the issue tracker"
 
-Create the configured GitHub issue pair using the stable-key helper. Explicitly single-target requests retain their stated scope.
+Create the public GitHub issue using the stable-key helper.
 
 ## When a skill says "fetch the relevant ticket"
 

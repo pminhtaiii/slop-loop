@@ -32,8 +32,8 @@ test('preflight reports freshness, dirty paths, naming, and size without publish
     assert.equal(result.status, 0, result.stderr);
     return result.stdout.trim();
   };
-  const advanced = git('commit-tree', 'HEAD^{tree}', '-p', 'origin/development', '-m', 'base advances');
-  git('update-ref', 'refs/remotes/origin/development', advanced);
+  const advanced = git('commit-tree', 'HEAD^{tree}', '-p', 'origin/main', '-m', 'base advances');
+  git('update-ref', 'refs/remotes/origin/main', advanced);
   assert.equal((await f.run('preflight')).behind, 1);
   git('checkout', '-b', 'wrong-name');
   assert.equal((await f.run('preflight')).branchValid, false);
@@ -49,7 +49,7 @@ test('preflight reports freshness, dirty paths, naming, and size without publish
   );
 });
 
-test('preflight measures the fetched development tip even without a tracking refspec', async t => {
+test('preflight measures the fetched main tip even without a tracking refspec', async t => {
   const f = await checkout(t);
   const git = (...args) => {
     const result = spawnSync('git', args, { cwd: f.root, encoding: 'utf8', windowsHide: true });
@@ -58,9 +58,9 @@ test('preflight measures the fetched development tip even without a tracking ref
   };
   const remote = join(f.root, '.agent-work/remote.git');
   git('init', '--bare', '--quiet', remote);
-  git('push', remote, 'refs/remotes/origin/development:refs/heads/development');
-  const advanced = git('commit-tree', 'HEAD^{tree}', '-p', 'origin/development', '-m', 'remote base advances');
-  git('push', remote, `${advanced}:refs/heads/development`);
+  git('push', remote, 'refs/remotes/origin/main:refs/heads/main');
+  const advanced = git('commit-tree', 'HEAD^{tree}', '-p', 'origin/main', '-m', 'remote base advances');
+  git('push', remote, `${advanced}:refs/heads/main`);
   git('config', `url.${remote.split('\\').join('/')}.insteadOf`, 'https://github.com/example/project.git');
   git('config', '--unset-all', 'remote.origin.fetch');
   const report = await runWorkflow(['preflight', '--root', f.root], {
@@ -87,17 +87,42 @@ test('a failed local gate never pushes or opens a PR', async t => {
   );
 });
 
-test('configured paired publication refuses a missing submission remote before primary gates or writes', async t => {
+test('legacy configuration cannot trigger a second target or change the public base', async t => {
   const f = await checkout(t);
   await writeFile(join(f.root, 'publication-targets.json'), JSON.stringify({ schemaVersion: 1, submission: { remote: 'submission', base: 'development' } }));
   const committed = spawnSync('git', ['add', 'publication-targets.json'], { cwd: f.root, windowsHide: true });
   assert.equal(committed.status, 0);
-  const saved = spawnSync('git', ['commit', '--quiet', '-m', 'enable paired publication'], { cwd: f.root, windowsHide: true });
+  const saved = spawnSync('git', ['commit', '--quiet', '-m', 'retain legacy configuration'], { cwd: f.root, windowsHide: true });
   assert.equal(saved.status, 0);
   f.calls.length = 0;
-  await assert.rejects(f.run('publish', '--body-file', f.body), /submission|No such remote/);
+  const result = await f.run('publish', '--body-file', f.body);
+  assert.equal(result.base, 'main');
+  assert.equal('submission' in result, false);
+  await f.run('status');
+  const creates = f.calls.filter(call => call[0] === 'gh' && call[1] === 'pr' && call[2] === 'create');
+  assert.equal(creates.length, 1);
+  const [create] = creates;
+  assert.equal(create[create.indexOf('--repo') + 1], 'example/project');
+  assert.equal(create[create.indexOf('--base') + 1], 'main');
+  assert.deepEqual(
+    f.calls.filter(call => call[1] === 'push').map(call => call[3]),
+    ['origin'],
+  );
   assert.equal(
-    f.calls.some(call => call[0] === process.execPath || call[1] === 'push' || (call[0] === 'gh' && ['create', 'edit'].includes(call[2]))),
+    f.calls.some(call => call.includes('submission')),
+    false,
+  );
+});
+
+test('multiple or redirected origin push URLs stop publication before any remote write', async t => {
+  const f = await checkout(t);
+  for (const url of ['https://github.com/example/other.git', 'https://github.com/example/project.git']) {
+    const config = spawnSync('git', ['config', '--add', 'remote.origin.pushurl', url], { cwd: f.root, windowsHide: true });
+    assert.equal(config.status, 0);
+    await assert.rejects(f.run('publish', '--body-file', f.body), /exactly one push URL/);
+  }
+  assert.equal(
+    f.calls.some(call => call[1] === 'push' || call[2] === 'create'),
     false,
   );
 });
@@ -182,6 +207,35 @@ test('push-only rechecks closed and changed PR identity before publication write
   }
 });
 
+test('historical development accounting permits only merged observations and a fresh main-based branch', async t => {
+  const f = await checkout(t);
+  const path = join(f.root, '.agent-work/pr-workflow/010-tooling-example.json');
+  const original = JSON.parse(await readFile(path, 'utf8'));
+  const retained = JSON.stringify({ ...original, base: 'development', pr: 1, repairRounds: [{ head: f.e.head }], submission: { number: 9 } });
+  await writeFile(path, retained);
+  f.e.pr.baseRefName = 'development';
+  const next = () => f.run('prepare-next', '--branch', 'feat/tooling-next-work');
+  await assert.rejects(next(), /merged/);
+  f.e.pr.state = 'MERGED';
+  f.e.pr.number = 2;
+  await assert.rejects(next(), /merged/);
+  f.e.pr.number = 1;
+  const status = await f.run('status');
+  assert.equal(status.status, 'MERGED');
+  assert.equal(status.pr, 1);
+  assert.equal(status.repairRounds, 1);
+  assert.equal('submission' in status, false);
+  await assert.rejects(f.run('publish', '--body-file', f.body), /mismatched/);
+  await assert.rejects(f.run('ready'), /mismatched/);
+  const result = await next();
+  assert.equal(result.head, f.execute('git', ['rev-parse', 'origin/main']));
+  assert.equal(await readFile(path, 'utf8'), retained);
+  assert.equal(
+    f.calls.some(call => call.includes('submission') || call[1] === 'push'),
+    false,
+  );
+});
+
 test('prepare-next preserves the merged feature and refuses dirty, unmerged or existing targets', async t => {
   const f = await checkout(t);
   await f.run('publish', '--body-file', f.body);
@@ -199,8 +253,8 @@ test('prepare-next preserves the merged feature and refuses dirty, unmerged or e
   assert.equal(result.status, 'READY_TO_WORK');
   const git = (...args) => spawnSync('git', args, { cwd: f.root, encoding: 'utf8', windowsHide: true });
   assert.equal(git('rev-parse', 'feat/010-tooling-example').stdout.trim(), source);
-  assert.equal(git('rev-parse', 'HEAD').stdout.trim(), git('rev-parse', 'origin/development').stdout.trim());
-  assert.notEqual(git('rev-parse', '--abbrev-ref', '@{upstream}').status, 0, 'new branch must not track development');
+  assert.equal(git('rev-parse', 'HEAD').stdout.trim(), git('rev-parse', 'origin/main').stdout.trim());
+  assert.notEqual(git('rev-parse', '--abbrev-ref', '@{upstream}').status, 0, 'new branch must not track main');
   assert.equal(
     f.calls.some(call => ['reset', 'clean'].includes(call[1]) || call.includes('--force')),
     false,
@@ -216,7 +270,7 @@ test('publication tracks the remote feature and post-squash preparation survives
   };
   const remote = join(f.root, '.agent-work/remote.git');
   git('init', '--bare', '--quiet', remote);
-  git('push', remote, 'refs/remotes/origin/development:refs/heads/development');
+  git('push', remote, 'refs/remotes/origin/main:refs/heads/main');
   git('config', `url.${remote.split('\\').join('/')}.insteadOf`, 'https://github.com/example/project.git');
   const execute = (binary, args, cwd, timeout) => {
     if (binary !== 'git') return f.execute(binary, args, cwd, timeout);
@@ -226,8 +280,8 @@ test('publication tracks the remote feature and post-squash preparation survives
   await runWorkflow(['publish', '--root', f.root, '--body-file', f.body, '--summary', 'configure remote tracking'], { execute });
   assert.equal(git('rev-parse', '--abbrev-ref', '@{upstream}'), 'origin/feat/010-tooling-example');
   const source = git('rev-parse', 'HEAD');
-  const squash = git('commit-tree', 'HEAD^{tree}', '-p', 'origin/development', '-m', 'squash merge');
-  git('push', remote, `${squash}:refs/heads/development`);
+  const squash = git('commit-tree', 'HEAD^{tree}', '-p', 'origin/main', '-m', 'squash merge');
+  git('push', remote, `${squash}:refs/heads/main`);
   git('push', remote, '--delete', 'feat/010-tooling-example');
   f.e.pr.state = 'MERGED';
   const result = await runWorkflow(['prepare-next', '--root', f.root, '--branch', 'feat/tooling-fresh'], { execute });

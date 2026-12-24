@@ -50,7 +50,7 @@ function executor({
     if (binary === 'git') {
       if (args[0] === 'remote' && args[1] === 'get-url') return 'https://github.com/example/repo.git';
       if (args[0] === 'fetch') return '';
-      if (args[0] === 'rev-parse' && ['HEAD', 'origin/development'].includes(args[1])) return head;
+      if (args[0] === 'rev-parse' && ['HEAD', 'origin/main'].includes(args[1])) return head;
       if (args[0] === 'rev-parse' && args[1] === '--verify') return started ? (postStartHead ?? registerHead) : registerHead;
       if (args[0] === 'rev-list') return '0\t0';
       if (args[0] === 'status') return started ? (postStartDirty ?? dirty) : dirty;
@@ -75,6 +75,17 @@ function executor({
     throw new Error(`Unexpected command: ${binary} ${args.join(' ')}`);
   };
 }
+
+test('historical development PRs only allow a next branch after merge', async t => {
+  const f = await fixture(t);
+  const pr = { number: 17, headRefName: 'feat/tooling-demo', baseRefName: 'development', headRefOid: f.head };
+  for (const state of ['OPEN', 'CLOSED', 'MERGED']) {
+    const execute = executor({ head: f.head, calls: [], pullRequests: [{ ...pr, state }] });
+    const report = await contributorPrepare(['--root', f.root], { execute });
+    assert.equal(report.status, state === 'MERGED' ? 'NEEDS_NEXT_BRANCH' : 'BLOCKED');
+    if (state === 'MERGED') assert.equal(report.nextCommand.args[1], 'prepare-next');
+  }
+});
 
 test('merged PR preparation requires a new branch before worker registration', async t => {
   const f = await fixture(t);
@@ -104,7 +115,7 @@ test('merged PR preparation requires a new branch before worker registration', a
       execute: executor({
         head: f.head,
         calls,
-        pullRequests: [{ number: 17, state: 'MERGED', mergedAt: '2026-10-30T10:00:00Z', url: 'https://github.com/example/repo/pull/17', headRefName: 'feat/tooling-demo', baseRefName: 'development' }],
+        pullRequests: [{ number: 17, state: 'MERGED', mergedAt: '2026-10-30T10:00:00Z', url: 'https://github.com/example/repo/pull/17', headRefName: 'feat/tooling-demo', baseRefName: 'main' }],
       }),
     },
   );
@@ -131,9 +142,7 @@ test('open PR with a stale live head is not considered ready', async t => {
     execute: executor({
       head: f.head,
       calls,
-      pullRequests: [
-        { number: 21, state: 'OPEN', mergedAt: null, url: 'https://github.com/example/repo/pull/21', headRefName: 'feat/tooling-demo', baseRefName: 'development', headRefOid: 'f'.repeat(40) },
-      ],
+      pullRequests: [{ number: 21, state: 'OPEN', mergedAt: null, url: 'https://github.com/example/repo/pull/21', headRefName: 'feat/tooling-demo', baseRefName: 'main', headRefOid: 'f'.repeat(40) }],
     }),
   });
 
@@ -151,7 +160,7 @@ test('open PR with a missing live head blocks readiness', async t => {
     execute: executor({
       head: f.head,
       calls: [],
-      pullRequests: [{ number: 23, state: 'OPEN', mergedAt: null, url: 'https://github.com/example/repo/pull/23', headRefName: 'feat/tooling-demo', baseRefName: 'development' }],
+      pullRequests: [{ number: 23, state: 'OPEN', mergedAt: null, url: 'https://github.com/example/repo/pull/23', headRefName: 'feat/tooling-demo', baseRefName: 'main' }],
     }),
   });
 
@@ -166,9 +175,7 @@ test('open PR with a malformed live head blocks before ancestry lookup', async t
     execute: executor({
       head: f.head,
       calls,
-      pullRequests: [
-        { number: 25, state: 'OPEN', mergedAt: null, url: 'https://github.com/example/repo/pull/25', headRefName: 'feat/tooling-demo', baseRefName: 'development', headRefOid: 'f'.repeat(39) },
-      ],
+      pullRequests: [{ number: 25, state: 'OPEN', mergedAt: null, url: 'https://github.com/example/repo/pull/25', headRefName: 'feat/tooling-demo', baseRefName: 'main', headRefOid: 'f'.repeat(39) }],
     }),
   });
 
@@ -187,9 +194,7 @@ test('open PR head may be an ancestor of the prepared local follow-up', async t 
       head: f.head,
       calls,
       mergeBase: f.ancestorHead,
-      pullRequests: [
-        { number: 24, state: 'OPEN', mergedAt: null, url: 'https://github.com/example/repo/pull/24', headRefName: 'feat/tooling-demo', baseRefName: 'development', headRefOid: f.ancestorHead },
-      ],
+      pullRequests: [{ number: 24, state: 'OPEN', mergedAt: null, url: 'https://github.com/example/repo/pull/24', headRefName: 'feat/tooling-demo', baseRefName: 'main', headRefOid: f.ancestorHead }],
     }),
   });
 
@@ -223,7 +228,7 @@ test('closed PR preparation blocks worker registration', async t => {
       execute: executor({
         head: f.head,
         calls,
-        pullRequests: [{ number: 18, state: 'CLOSED', mergedAt: null, url: 'https://github.com/example/repo/pull/18', headRefName: 'feat/tooling-demo', baseRefName: 'development' }],
+        pullRequests: [{ number: 18, state: 'CLOSED', mergedAt: null, url: 'https://github.com/example/repo/pull/18', headRefName: 'feat/tooling-demo', baseRefName: 'main' }],
       }),
     },
   );
@@ -266,7 +271,7 @@ test('merged PR remains a next-branch route even when other preflight blockers e
         head: f.head,
         calls,
         dirty: ' M source.txt',
-        pullRequests: [{ number: 19, state: 'MERGED', mergedAt: '2026-10-30T10:00:00Z', url: 'https://github.com/example/repo/pull/19', headRefName: 'feat/tooling-demo', baseRefName: 'development' }],
+        pullRequests: [{ number: 19, state: 'MERGED', mergedAt: '2026-10-30T10:00:00Z', url: 'https://github.com/example/repo/pull/19', headRefName: 'feat/tooling-demo', baseRefName: 'main' }],
       }),
     },
   );
@@ -359,7 +364,7 @@ test('preparation refuses registration when the checkout head changes after pref
 test('registration rechecks live PR identity and head before creating a worker', async t => {
   const f = await fixture(t);
   const calls = [];
-  const row = { number: 22, state: 'OPEN', mergedAt: null, url: 'https://github.com/example/repo/pull/22', headRefName: 'feat/tooling-demo', baseRefName: 'development', headRefOid: f.head };
+  const row = { number: 22, state: 'OPEN', mergedAt: null, url: 'https://github.com/example/repo/pull/22', headRefName: 'feat/tooling-demo', baseRefName: 'main', headRefOid: f.head };
   const report = await contributorPrepare(
     [
       '--root',
@@ -402,7 +407,7 @@ test('registration rechecks live PR identity and head before creating a worker',
 test('registration routes to a new branch if the PR merges during preparation', async t => {
   const f = await fixture(t);
   const calls = [];
-  const row = { number: 26, state: 'OPEN', mergedAt: null, url: 'https://github.com/example/repo/pull/26', headRefName: 'feat/tooling-demo', baseRefName: 'development', headRefOid: f.head };
+  const row = { number: 26, state: 'OPEN', mergedAt: null, url: 'https://github.com/example/repo/pull/26', headRefName: 'feat/tooling-demo', baseRefName: 'main', headRefOid: f.head };
   const report = await contributorPrepare(
     [
       '--root',

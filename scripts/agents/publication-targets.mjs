@@ -1,4 +1,4 @@
-import { readFile, unlink } from 'node:fs/promises';
+import { unlink } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { atomicWrite, dataDirectory } from './agent-store.mjs';
@@ -23,17 +23,6 @@ export function githubRepository(url) {
 }
 
 export async function publicationTargets(repo, execute) {
-  let config;
-  try {
-    config = JSON.parse(await readFile(resolve(repo.root, 'publication-targets.json'), 'utf8'));
-  } catch (error) {
-    if (error.code === 'ENOENT') return null;
-    throw error;
-  }
-  if (config.schemaVersion !== 1 || config.submission?.remote !== 'submission' || !['development', 'main'].includes(config.submission?.base))
-    throw new Error('publication-targets.json requires schemaVersion 1 and submission remote submission / base development (or historical main).');
-  const target = (remote, base) => ({ remote, base, repository: githubRepository(execute('git', ['remote', 'get-url', remote], repo.root, 30_000)) });
-  const targets = { primary: target('origin', 'development'), submission: target('submission', config.submission.base) };
-  if (targets.primary.repository.toLowerCase() === targets.submission.repository.toLowerCase()) throw new Error('Primary and submission repositories must be different.');
-  return targets;
+  const repository = githubRepository(execute('git', ['remote', 'get-url', 'origin'], repo.root, 30_000));
+  return { primary: { remote: 'origin', base: 'main', repository } };
 }

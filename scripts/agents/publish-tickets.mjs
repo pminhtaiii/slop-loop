@@ -1,4 +1,4 @@
-// Publishes repository ticket ledgers as stable issue pairs and reconciles their blocking edges.
+// Publishes repository ticket ledgers as stable public issues and reconciles their blocking edges.
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, resolve } from 'node:path';
@@ -26,7 +26,7 @@ function parseArgs(args) {
   return values;
 }
 
-/** Publishes through the paired helper; dry-run validates the graph without executing commands or writing receipts. */
+/** Publishes through the public issue helper; dry-run validates the graph without executing commands or writing receipts. */
 export async function runPublishTickets(args, dependencies = {}) {
   const values = parseArgs(args);
   const root = resolve(values.root ?? defaultRoot);
@@ -53,11 +53,11 @@ export async function runPublishTickets(args, dependencies = {}) {
     for (const ticket of tickets) {
       const key = `${values['key-prefix']}-${ticket.nn}`;
       const ready = ticket.status === 'ready-for-agent' || (ticket.status === 'pending-dependencies' && ticket.blockers.every(nn => done.has(nn)));
-      const summary = { key, file: ticket.file, primary: null, submission: null, label: ready ? 'ready-for-agent' : null, blockers: ticket.blockers };
+      const summary = { key, file: ticket.file, primary: null, label: ready ? 'ready-for-agent' : null, blockers: ticket.blockers };
       if (!values['dry-run']) {
         const bodyFile = resolve(scratch, key + '.md');
         await writeFile(bodyFile, `Repository ticket file: \`${ticket.file}\`. Spec: \`${values.feature}/spec.md\`.\n\n${ticket.body}`);
-        const pair = await runPairedIssues(
+        const result = await runPairedIssues(
           [
             'publish',
             '--key',
@@ -73,38 +73,33 @@ export async function runPublishTickets(args, dependencies = {}) {
           ],
           dependencies,
         );
-        summary.primary = pair.primary;
-        summary.submission = pair.submission;
-        for (const side of ['primary', 'submission']) {
-          const issue = pair[side];
-          const remote = JSON.parse(call(['api', `repos/${issue.repository}/issues/${issue.number}`]));
-          if (!Number.isSafeInteger(remote.id) || remote.id < 1 || !Array.isArray(remote.labels)) throw new Error('GitHub returned invalid issue metadata.');
-          ids.set(`${ticket.nn}/${side}`, remote.id);
-          const unwanted = remote.labels.map(label => (typeof label === 'string' ? label : label.name)).filter(label => triageLabels.includes(label) && label !== summary.label);
-          if (unwanted.length) call(['issue', 'edit', String(issue.number), '--repo', issue.repository, ...unwanted.flatMap(label => ['--remove-label', label])]);
-        }
+        const issue = result.primary;
+        summary.primary = issue;
+        const remote = JSON.parse(call(['api', `repos/${issue.repository}/issues/${issue.number}`]));
+        if (!Number.isSafeInteger(remote.id) || remote.id < 1 || !Array.isArray(remote.labels)) throw new Error('GitHub returned invalid issue metadata.');
+        ids.set(ticket.nn, remote.id);
+        const unwanted = remote.labels.map(label => (typeof label === 'string' ? label : label.name)).filter(label => triageLabels.includes(label) && label !== summary.label);
+        if (unwanted.length) call(['issue', 'edit', String(issue.number), '--repo', issue.repository, ...unwanted.flatMap(label => ['--remove-label', label])]);
       }
       results.push(summary);
       published.set(ticket.nn, summary);
     }
     if (!values['dry-run']) {
       for (const ticket of tickets) {
-        for (const side of ['primary', 'submission']) {
-          const issue = published.get(ticket.nn)[side];
-          const endpoint = `repos/${issue.repository}/issues/${issue.number}/dependencies/blocked_by`;
-          const pages = JSON.parse(call(['api', '--paginate', '--slurp', '--method', 'GET', endpoint + '?per_page=100']));
-          if (!Array.isArray(pages) || pages.some(page => !Array.isArray(page))) throw new Error('Could not confirm complete blocked_by pagination.');
-          const existing = new Set(pages.flat().map(edge => edge.id));
-          const desired = new Set(ticket.blockers.map(blocker => ids.get(`${blocker}/${side}`)));
-          for (const id of existing) {
-            if (!desired.has(id)) call(['api', '--method', 'DELETE', `${endpoint}/${id}`]);
-          }
-          for (const blocker of ticket.blockers) {
-            const id = ids.get(`${blocker}/${side}`);
-            if (!existing.has(id)) {
-              call(['api', '--method', 'POST', endpoint, '-F', `issue_id=${id}`]);
-              existing.add(id);
-            }
+        const issue = published.get(ticket.nn).primary;
+        const endpoint = `repos/${issue.repository}/issues/${issue.number}/dependencies/blocked_by`;
+        const pages = JSON.parse(call(['api', '--paginate', '--slurp', '--method', 'GET', endpoint + '?per_page=100']));
+        if (!Array.isArray(pages) || pages.some(page => !Array.isArray(page))) throw new Error('Could not confirm complete blocked_by pagination.');
+        const existing = new Set(pages.flat().map(edge => edge.id));
+        const desired = new Set(ticket.blockers.map(blocker => ids.get(blocker)));
+        for (const id of existing) {
+          if (!desired.has(id)) call(['api', '--method', 'DELETE', `${endpoint}/${id}`]);
+        }
+        for (const blocker of ticket.blockers) {
+          const id = ids.get(blocker);
+          if (!existing.has(id)) {
+            call(['api', '--method', 'POST', endpoint, '-F', `issue_id=${id}`]);
+            existing.add(id);
           }
         }
       }

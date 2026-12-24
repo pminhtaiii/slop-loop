@@ -5,25 +5,18 @@ import { assertNoTrackedArtifacts } from '../ci/check-tracked-files.mjs';
 import { ACTIVE_POLICY_ID } from '../ci/required-checks.mjs';
 import { dataDirectory } from './agent-store.mjs';
 import { assertAvailableNumber, assertAvailableBranch, assertNewDescription, assertNewSummary } from './pr-conventions.mjs';
-import { inspectSubmissionTarget, publishSubmission } from './submission-pr.mjs';
-import { withPublicationBody } from './publication-targets.mjs';
+import { githubRepository, withPublicationBody } from './publication-targets.mjs';
 import { packageScriptCommand, runGate } from './workflow-gate.mjs';
 import { changedLines } from './pr-workflow-status.mjs';
 import { selectPublicationPolicy } from './publication-policy.mjs';
 
-export async function publishCommand({ values, record, branch, repo, remote, git, find, pairedExecute, targets, dependencies, call, save, gh, json }) {
+export async function publishCommand({ values, record, branch, repo, remote, git, find, inventoryExecute, targets, dependencies, call, save, gh, json }) {
   const { requestedMode, reason } = values.publication;
   const title = `${branch}: ${values.summary}`;
   const bodyPath = resolve(values['body-file']);
   if ((await stat(bodyPath)).size > 65_536) throw new Error('PR body exceeds 65536 bytes.');
   const body = await readFile(bodyPath, 'utf8');
   if (!body.trim() || Buffer.byteLength(body) > 65_536) throw new Error('PR body must contain 1–65536 bytes.');
-  if (targets) {
-    const publicContent = `${title}\n${body}`.toLowerCase();
-    const privateRepository = targets.submission.repository.toLowerCase();
-    if (publicContent.includes(privateRepository) || publicContent.includes(encodeURIComponent(privateRepository)))
-      throw new Error('Public PR content must not include the private repository identity.');
-  }
   if (git('status', '--porcelain', '--untracked-files=all')) throw new Error('Commit the assigned changes before publishing; checkout must be clean.');
   assertNoTrackedArtifacts(git('ls-files', '-z'));
   const initialPr = find();
@@ -33,38 +26,36 @@ export async function publishCommand({ values, record, branch, repo, remote, git
   if (conventionVersion !== undefined && ![1, 2].includes(conventionVersion)) throw new Error('Unsupported convention version; retain accounting and inspect before publishing.');
   const newConventions = conventionVersion !== undefined;
   if (newConventions) {
-    if (targets && targets.submission.base !== 'development') throw new Error('New paired work requires submission/development; retain historical main configuration only for existing pairs.');
     assertNewSummary(values.summary);
     assertNewDescription(body);
     const inventory = conventionVersion === 1 ? assertAvailableNumber : assertAvailableBranch;
     inventory({
       branch,
-      targets: targets ?? { primary: { remote: 'origin', repository: remote } },
-      execute: pairedExecute,
+      targets,
+      execute: inventoryExecute,
       root: repo.root,
       fresh: !record.pr && !record.publicationStarted,
       hasPr: Boolean(record.pr),
     });
   }
-  git('fetch', '--no-tags', 'origin', 'refs/heads/development:refs/remotes/origin/development');
+  git('fetch', '--no-tags', 'origin', 'refs/heads/main:refs/remotes/origin/main');
   const head = git('rev-parse', 'HEAD');
   if (
     dependencies.expectedCandidate &&
     (head !== dependencies.expectedCandidate.head || branch !== dependencies.expectedCandidate.branch || git('branch', '--show-current') !== dependencies.expectedCandidate.branch)
   )
     throw new Error('Checkout changed since job launch; publication refused before gates.');
-  const [behind] = git('rev-list', '--left-right', '--count', `origin/development...${head}`).split(/\s+/).map(Number);
-  if (behind > 0) throw new Error('Branch is behind development; integrate its changes before publishing.');
-  const base = git('rev-parse', 'origin/development');
+  const [behind] = git('rev-list', '--left-right', '--count', `origin/main...${head}`).split(/\s+/).map(Number);
+  if (behind > 0) throw new Error('Branch is behind main; integrate its changes before publishing.');
+  const base = git('rev-parse', 'origin/main');
   const publicationPolicy = await selectPublicationPolicy({ requestedMode, reason, base, head, git });
   const { mode } = publicationPolicy;
   record.publicationMode = mode;
   record.publicationReason = publicationPolicy.reason;
   record.publicationProvenance = publicationPolicy.provenance;
   record.publicationPolicy = publicationPolicy;
-  const size = changedLines(git('diff', '--numstat', '--no-renames', `origin/development...${head}`));
-  if (!size.reviewable && !size.generated && !size.binaries) throw new Error('No changes against development.');
-  if (targets) await inspectSubmissionTarget({ repo, targets, branch, execute: pairedExecute });
+  const size = changedLines(git('diff', '--numstat', '--no-renames', `origin/main...${head}`));
+  if (!size.reviewable && !size.generated && !size.binaries) throw new Error('No changes against main.');
   if (record.localVerifiedHead === undefined && record.localVerification?.head) record.localVerifiedHead = record.localVerification.head;
   let localVerification;
   if (mode === 'full') {
@@ -88,7 +79,7 @@ export async function publishCommand({ values, record, branch, repo, remote, git
     const dependencyChanges = git(
       'diff',
       '--name-only',
-      record.localVerifiedHead ?? 'origin/development',
+      record.localVerifiedHead ?? 'origin/main',
       'HEAD',
       '--',
       'package.json',
@@ -123,10 +114,12 @@ export async function publishCommand({ values, record, branch, repo, remote, git
     record.localVerification = localVerification;
     record.localVerifiedHead = head;
   }
+  // Git can fan a single push out to multiple URLs even when only origin is named.
+  const pushUrls = git('remote', 'get-url', '--push', '--all', 'origin').split(/\r?\n/);
+  if (pushUrls.length !== 1 || githubRepository(pushUrls[0]).toLowerCase() !== remote.toLowerCase()) throw new Error('Origin must have exactly one push URL for the public repository.');
   delete record.completion;
   record.publicationStarted = true;
   if (newConventions) record.conventionVersion = conventionVersion;
-  if (targets) record.pairedTargets = targets;
   await save();
   git('push', '--set-upstream', 'origin', `HEAD:refs/heads/${branch}`);
   record.publishedHead = head;
@@ -135,26 +128,13 @@ export async function publishCommand({ values, record, branch, repo, remote, git
   await withPublicationBody(repo, body, async frozenBodyPath => {
     if (pr) gh('pr', 'edit', String(pr.number), '--repo', remote, '--title', title, '--body-file', frozenBodyPath);
     else {
-      gh('pr', 'create', '--repo', remote, '--head', branch, '--base', 'development', '--draft', '--title', title, '--body-file', frozenBodyPath);
+      gh('pr', 'create', '--repo', remote, '--head', branch, '--base', 'main', '--draft', '--title', title, '--body-file', frozenBodyPath);
       pr = find();
       if (!pr) throw new Error('PR created but lookup failed; rerun publish to recover.');
     }
   });
   Object.assign(record, { pr: pr.number, url: pr.url, head, publishedHead: head, size, status: 'PUBLISHED' });
   await save();
-  if (targets) {
-    try {
-      record.submission = await publishSubmission({ repo, targets, branch, head, title, body, primaryPr: { number: pr.number, url: pr.url }, execute: pairedExecute });
-      delete record.submissionError;
-      delete record.reason;
-      await save();
-    } catch (error) {
-      record.status = 'PARTIAL_PUBLICATION';
-      record.reason = record.submissionError = error.message;
-      await save();
-      throw new Error(`Public PR published at ${pr.url}; submission publication incomplete. Retain accounting and rerun publish. ${error.message}`, { cause: error });
-    }
-  }
   if (!values['skip-review-request'] && record.requestedReviewHead !== head) {
     const request = `@coderabbitai review\n\n<!-- slop-loop-review:${head} -->`;
     const pages = json('api', '--paginate', '--slurp', `repos/${remote}/issues/${pr.number}/comments?per_page=100`);

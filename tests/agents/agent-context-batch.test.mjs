@@ -177,7 +177,34 @@ test('batch surfaces exact path collisions at the ready frontier', async t => {
     output.readyFrontier.map(task => task.id),
     ['T003', 'T004'],
   );
+  assert.deepEqual(output.blockers.conflicts, []);
+  assert.equal(output.conflicts[0].resolution, 'use-separate-worktrees');
   assert.ok(output.conflicts.some(conflict => conflict.path === 'src/shared.ts' && conflict.tasks.includes('T003') && conflict.tasks.includes('T004')));
+});
+
+test('an unrelated worker editing the same path in another worktree does not hold review', async t => {
+  const current = await checkout(t);
+  const peer = join(current.root, 'peer');
+  git(current.root, ['worktree', 'add', '-b', 'peer', peer, 'HEAD']);
+  const worker = {
+    owner: 'peer',
+    role: 'worker',
+    task: 'other',
+    status: 'active',
+    checkout: peer,
+    ownedPaths: ['src/task-T003.ts'],
+    summary: 'Independent patch',
+    next: 'Review separately',
+  };
+  await writeAssignments(current, [worker]);
+  const result = run(current, 'review-ready', ['--scope', 'T003']);
+  assert.equal(result.status, 0, result.stderr);
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.workers[0].owner, 'peer');
+  assert.equal(report.status, 'ready');
+  await writeAssignments(current, [{ ...worker, checkout: current.root }]);
+  const shared = run(current, 'review-ready', ['--scope', 'T003']);
+  assert.equal(JSON.parse(shared.stdout).status, 'blocked');
 });
 
 test('batch exposes declared acceptance and external prerequisites without certifying partial work', async t => {

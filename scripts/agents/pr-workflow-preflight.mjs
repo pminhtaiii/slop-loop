@@ -1,15 +1,15 @@
 import { changedLines, featureName } from './pr-workflow-status.mjs';
 
 export function preflight({ git, branch }) {
-  git('fetch', '--no-tags', 'origin', 'refs/heads/development:refs/remotes/origin/development');
+  git('fetch', '--no-tags', 'origin', 'refs/heads/main:refs/remotes/origin/main');
   const head = git('rev-parse', 'HEAD'),
-    base = git('rev-parse', 'origin/development');
+    base = git('rev-parse', 'origin/main');
   const [behind, ahead] = git('rev-list', '--left-right', '--count', `${base}...${head}`).split(/\s+/).map(Number);
   const dirty = git('status', '--porcelain', '--untracked-files=all');
   const branchValid = featureName.test(branch);
   const blockers = [
     !branchValid && 'Use a feat/scope-description branch.',
-    behind > 0 && 'Branch is behind development; integrate its changes before editing.',
+    behind > 0 && 'Branch is behind main; integrate its changes before editing.',
     dirty && 'Review existing dirty paths before starting another assignment.',
   ].filter(Boolean);
   const size = changedLines(git('diff', '--numstat', '--no-renames', `${base}...${head}`));

@@ -14,7 +14,7 @@ const enforcement = new Set([
   'scripts/agents/verification-receipt.mjs',
   'scripts/agents/pr-workflow-status.mjs',
   'scripts/agents/pr-workflow.mjs',
-  'scripts/agents/merge-pair.mjs',
+  'scripts/agents/merge-pr.mjs',
 ]);
 const protectedPath = path => guarded.test(path) || enforcement.has(path);
 export function relevant(paths) {

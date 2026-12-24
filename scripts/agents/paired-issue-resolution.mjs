@@ -14,13 +14,8 @@ export function hasLine(text, marker) {
   return typeof text === 'string' && text.split(/\r\n|\n|\r/).includes(marker);
 }
 
-export function privateIdentityAppears(text, repositoryName) {
-  const normalized = String(text).toLowerCase();
-  return normalized.includes(repositoryName.toLowerCase()) || normalized.includes(encodeURIComponent(repositoryName).toLowerCase());
-}
-
 export function validateTarget(side, target, metadata) {
-  const expectedVisibility = side === 'primary' ? 'PUBLIC' : 'PRIVATE';
+  const expectedVisibility = 'PUBLIC';
   if (!metadata || typeof metadata !== 'object' || metadata.nameWithOwner?.toLowerCase() !== target.repository.toLowerCase())
     throw new Error(`GitHub repository identity does not match the configured ${side} target.`);
   if (metadata.visibility !== expectedVisibility) throw new Error(`The ${side} repository must be ${expectedVisibility.toLowerCase()}.`);
@@ -70,10 +65,10 @@ export function findIssue(call, repo, target, marker) {
 
 export function validateIssueRecord(record, key, marker, targets, found) {
   if (!record || typeof record !== 'object' || Array.isArray(record) || record.schemaVersion !== 1 || record.key !== key || record.marker !== marker)
-    throw new Error('Paired issue record has a mismatched stable-key identity.');
+    throw new Error('Public issue record has a mismatched stable-key identity.');
   if (!record.targets || sides.some(side => typeof record.targets[side] !== 'string' || record.targets[side].toLowerCase() !== targets[side].repository.toLowerCase()))
-    throw new Error('Paired issue targets changed; restore their configuration or reconcile the retained record.');
-  if (!record.receipts || sides.some(side => !Object.hasOwn(record.receipts, side))) throw new Error('Paired issue record has invalid receipts.');
+    throw new Error('Public issue targets changed; restore their configuration or reconcile the retained record.');
+  if (!record.receipts || sides.some(side => !Object.hasOwn(record.receipts, side))) throw new Error('Public issue record has invalid receipts.');
   for (const side of sides) {
     const receipt = record.receipts[side];
     if (!receipt) continue;
@@ -94,6 +89,6 @@ export async function resolveIssuePair(call, repo, values, targets) {
   }
   const found = Object.fromEntries(sides.map(side => [side, findIssue(call, repo, targets[side], marker)]));
   if (existing) validateIssueRecord(existing, values.key, marker, targets, found);
-  if (sides.some(side => !found[side])) throw new Error('Could not find both issues by their stable marker; markerless issues are never adopted.');
+  if (sides.some(side => !found[side])) throw new Error('Could not find the issue by its stable marker; markerless issues are never adopted.');
   return { marker, issues: found };
 }

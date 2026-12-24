@@ -30,14 +30,14 @@ function alternateCase(path) {
   return path.slice(0, index) + (letter === letter.toLowerCase() ? letter.toUpperCase() : letter.toLowerCase()) + path.slice(index + 1);
 }
 
-async function fixture(t, { originDevelopment = true } = {}) {
+async function fixture(t, { originMain = true } = {}) {
   const directory = await realpath(await mkdtemp(join(tmpdir(), 'active-task-binding-')));
   const repo = join(directory, 'repo');
   const origin = join(directory, 'origin.git');
   await mkdir(repo);
   git(directory, ['init', '--quiet', '--bare', origin]);
   t.after(() => rm(directory, { recursive: true, force: true }));
-  git(repo, ['init', '--quiet', '-b', 'development']);
+  git(repo, ['init', '--quiet', '-b', 'main']);
   git(repo, ['config', 'core.autocrlf', 'false']);
   await mkdir(join(repo, 'context'));
   await writeFile(join(repo, 'context/active_task.md'), '# Active task\nPermanent instructions.\n<!-- active-task:start -->\n```json\n[]\n```\n<!-- active-task:end -->\nPermanent footer.\n');
@@ -47,10 +47,10 @@ async function fixture(t, { originDevelopment = true } = {}) {
   git(repo, ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', 'base']);
   const baseSha = git(repo, ['rev-parse', 'HEAD']);
   git(repo, ['remote', 'add', 'origin', origin]);
-  if (originDevelopment) {
-    git(repo, ['push', '--quiet', 'origin', 'HEAD:refs/heads/development']);
-    git(origin, ['symbolic-ref', 'HEAD', 'refs/heads/development']);
-    git(repo, ['fetch', '--quiet', '--no-tags', 'origin', '+refs/heads/development:refs/remotes/origin/development']);
+  if (originMain) {
+    git(repo, ['push', '--quiet', 'origin', 'HEAD:refs/heads/main']);
+    git(origin, ['symbolic-ref', 'HEAD', 'refs/heads/main']);
+    git(repo, ['fetch', '--quiet', '--no-tags', 'origin', '+refs/heads/main:refs/remotes/origin/main']);
   }
   const worker = join(directory, 't3-app', 'worker');
   await mkdir(dirname(worker), { recursive: true });
@@ -65,14 +65,14 @@ function stateFile(repo) {
   return join(repo, '.agent-work/state/active-tasks.json');
 }
 
-async function advanceBareDevelopment(directory, origin, fileName) {
+async function advanceBareMain(directory, origin, fileName) {
   const peer = join(directory, 'origin-writer');
   git(directory, ['clone', '--quiet', origin, peer]);
   await writeFile(join(peer, fileName), 'origin moved ahead\n');
   git(peer, ['add', fileName]);
   git(peer, ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', 'advance bare origin']);
   const remoteSha = git(peer, ['rev-parse', 'HEAD']);
-  git(peer, ['push', '--quiet', 'origin', 'HEAD:refs/heads/development']);
+  git(peer, ['push', '--quiet', 'origin', 'HEAD:refs/heads/main']);
   return remoteSha;
 }
 
@@ -131,10 +131,10 @@ test('reserve records only fetched-base provenance, then bind, edit, hand off, a
   assert.equal(entries[0].reservation.schemaVersion, 2);
   assert.equal(entries[0].reservation.coordinatorCheckout, await realpath(repo));
   assert.equal(entries[0].reservation.primaryCheckout, await realpath(repo));
-  assert.deepEqual(entries[0].reservation.base, { ref: 'refs/remotes/origin/development', sha: baseSha });
+  assert.deepEqual(entries[0].reservation.base, { ref: 'refs/remotes/origin/main', sha: baseSha });
 
-  const advancedRemoteSha = await advanceBareDevelopment(directory, origin, 'remote-advance.txt');
-  assert.equal(git(repo, ['rev-parse', 'refs/remotes/origin/development']), baseSha, 'pushing to the local bare origin must leave the cached tracking ref stale');
+  const advancedRemoteSha = await advanceBareMain(directory, origin, 'remote-advance.txt');
+  assert.equal(git(repo, ['rev-parse', 'refs/remotes/origin/main']), baseSha, 'pushing to the local bare origin must leave the cached tracking ref stale');
   assert.notEqual(advancedRemoteSha, baseSha);
 
   await addWorker(repo, worker, baseSha);
@@ -164,7 +164,7 @@ test('reserve records only fetched-base provenance, then bind, edit, hand off, a
   assert.equal(readiness.checkout, await realpath(worker));
   assert.equal(readiness.repository, await realpath(join(repo, '.git')));
   assert.equal(readiness.branch, 'refs/heads/worker');
-  assert.deepEqual(readiness.base, { ref: 'refs/remotes/origin/development', sha: baseSha });
+  assert.deepEqual(readiness.base, { ref: 'refs/remotes/origin/main', sha: baseSha });
   const originalReadyAt = readiness.readyAt;
   result = invoke(worker, 'edit-ready', '--owner', 'worker', '--task', 'binding');
   assert.equal(result.status, 0, result.stderr);
@@ -347,12 +347,12 @@ test('handoff rejects stale readiness identity, checkout, or creation base', asy
 });
 
 test('reserve refuses a stale local branch, a feature commit, an unrelated SHA, or an unavailable origin branch', async t => {
-  for (const mode of ['stale-development', 'feature-commit', 'unrelated-sha', 'missing-fetched-ref']) {
-    const { directory, origin, repo, baseSha } = await fixture(t, { originDevelopment: mode !== 'missing-fetched-ref' });
+  for (const mode of ['stale-main', 'feature-commit', 'unrelated-sha', 'missing-fetched-ref']) {
+    const { directory, origin, repo, baseSha } = await fixture(t, { originMain: mode !== 'missing-fetched-ref' });
     let requestedSha = baseSha;
-    if (mode === 'stale-development') {
-      await advanceBareDevelopment(directory, origin, 'new-development.txt');
-      requestedSha = git(repo, ['rev-parse', 'refs/remotes/origin/development']);
+    if (mode === 'stale-main') {
+      await advanceBareMain(directory, origin, 'new-main.txt');
+      requestedSha = git(repo, ['rev-parse', 'refs/remotes/origin/main']);
     } else if (mode === 'feature-commit') {
       git(repo, ['checkout', '--quiet', '-b', 'feature']);
       await writeFile(join(repo, 'feature.txt'), 'feature tip\n');
@@ -361,7 +361,7 @@ test('reserve refuses a stale local branch, a feature commit, an unrelated SHA, 
     } else if (mode === 'unrelated-sha') {
       const other = await mkdtemp(join(tmpdir(), 'unrelated-base-'));
       t.after(() => rm(other, { recursive: true, force: true }));
-      git(other, ['init', '--quiet', '-b', 'development']);
+      git(other, ['init', '--quiet', '-b', 'main']);
       await writeFile(join(other, 'other.txt'), 'unrelated\n');
       git(other, ['add', 'other.txt']);
       git(other, ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', 'unrelated']);
@@ -369,33 +369,33 @@ test('reserve refuses a stale local branch, a feature commit, an unrelated SHA, 
     }
     const result = reserve(repo, requestedSha);
     assert.equal(result.status, 1, `${mode} unexpectedly reserved: ${result.stdout}`);
-    assert.match(result.stderr, /origin\/development|fetched base|does not match/i);
+    assert.match(result.stderr, /origin\/main|fetched base|does not match/i);
     assert.deepEqual(await state(repo).catch(error => (error.code === 'ENOENT' ? [] : Promise.reject(error))), []);
   }
 });
 
 test('reserve fetches a remote advance before comparing the supplied SHA and leaves no stale-base reservation', async t => {
   const { directory, origin, repo, baseSha } = await fixture(t);
-  const remoteSha = await advanceBareDevelopment(directory, origin, 'remote-advance.txt');
+  const remoteSha = await advanceBareMain(directory, origin, 'remote-advance.txt');
   assert.equal(git(repo, ['rev-parse', 'HEAD']), baseSha);
-  assert.equal(git(repo, ['rev-parse', 'refs/remotes/origin/development']), baseSha);
+  assert.equal(git(repo, ['rev-parse', 'refs/remotes/origin/main']), baseSha);
 
   const result = reserve(repo, baseSha);
   assert.equal(result.status, 1, `stale fetched base unexpectedly reserved: ${result.stdout}`);
-  assert.match(result.stderr, /fetched origin\/development|match.*base|fetch/i);
-  assert.equal(git(repo, ['rev-parse', 'refs/remotes/origin/development']), remoteSha, 'reserve must refresh the tracking ref before comparing');
+  assert.match(result.stderr, /fetched origin\/main|match.*base|fetch/i);
+  assert.equal(git(repo, ['rev-parse', 'refs/remotes/origin/main']), remoteSha, 'reserve must refresh the tracking ref before comparing');
   assert.deepEqual(await state(repo).catch(error => (error.code === 'ENOENT' ? [] : Promise.reject(error))), []);
 });
 
 test('reserve fails closed when fetch fails even though a valid stale tracking ref exists', async t => {
   const { directory, repo, baseSha } = await fixture(t);
   git(repo, ['remote', 'set-url', 'origin', join(directory, 'missing-origin.git')]);
-  assert.equal(git(repo, ['rev-parse', 'refs/remotes/origin/development']), baseSha);
+  assert.equal(git(repo, ['rev-parse', 'refs/remotes/origin/main']), baseSha);
 
   const result = reserve(repo, baseSha);
   assert.equal(result.status, 1, `reservation unexpectedly survived failed fetch: ${result.stdout}`);
   assert.match(result.stderr, /fetch.*failed|could not fetch|failed to fetch/i);
-  assert.equal(git(repo, ['rev-parse', 'refs/remotes/origin/development']), baseSha, 'failed fetch must leave the old tracking ref untouched and unusable');
+  assert.equal(git(repo, ['rev-parse', 'refs/remotes/origin/main']), baseSha, 'failed fetch must leave the old tracking ref untouched and unusable');
   assert.deepEqual(await state(repo).catch(error => (error.code === 'ENOENT' ? [] : Promise.reject(error))), []);
 });
 
@@ -496,7 +496,7 @@ test('start remains an in-place backward-compatible worker assignment', async t 
   let entries = await state(repo);
   assert.equal(entries.length, 1);
   assert.equal(await realpath(entries[0].checkout), await realpath(repo));
-  assert.equal(entries[0].binding.branch, 'refs/heads/development');
+  assert.equal(entries[0].binding.branch, 'refs/heads/main');
   assert.equal(entries[0].binding.base.ref, 'existing-checkout');
   result = invoke(repo, 'edit-ready', '--owner', 'legacy-worker', '--task', 'existing');
   assert.equal(result.status, 0, result.stderr);

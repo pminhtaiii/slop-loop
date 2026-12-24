@@ -18,7 +18,7 @@ Commands:
   clear --owner <id> --task <id>
   archive --owner <id> --task <id> --output docs/verification/<name>.json [--apply]
   migrate-legacy|list [--compact]|render [--output .agent-work/<date>/<session>/progress.md]
-All commands accept --root <checkout>. reserve fetches/pins origin/development; bind rejects coordinator paths. Reserved workers require clean pre-edit readiness before handoff; start remains in-place.
+All commands accept --root <checkout>. reserve fetches/pins origin/main; bind rejects coordinator paths. Reserved workers require clean pre-edit readiness before handoff; start remains in-place.
 Factory-managed handoffs require coordinator-pinned manifest and evidence. The coordinator runs pin-factory-handoff locally; it does not authenticate an OS identity.
 finish requires a published linked PR and passing current-head CI. Archive/clear require terminal state; reassignment preserves history; busy locks are never reclaimed.`;
 

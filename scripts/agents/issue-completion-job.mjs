@@ -21,7 +21,7 @@ function validateRecord(record, repo, key, directory) {
     record.key !== key ||
     !['STARTING', 'RUNNING', 'COMPLETED', 'BLOCKED'].includes(record.status) ||
     !hash(record.evidenceSha256) ||
-    !['primary', 'submission'].every(side => hash(record.issueBodies?.[side])) ||
+    !hash(record.issueBodies?.primary) ||
     !(record.projectSha256 === null || hash(record.projectSha256)) ||
     record.evidenceFile !== resolve(directory, `${key}.evidence.json`) ||
     record.log !== resolve(directory, `${key}.log`) ||
@@ -63,13 +63,13 @@ export async function runCompletionJob(root, key, dependencies = {}) {
       record.status = 'RUNNING';
       while (true) {
         if ((await issueProjectDigest(repo.root)) !== record.projectSha256 || (await readEvidence(record.evidenceFile)).sha256 !== record.evidenceSha256)
-          throw new Error('Queued project configuration or evidence changed; inspect and reconcile the retained job.');
+          throw new Error('Queued project configuration or evidence changed. Retain the old job, reconcile the evidence and project, then preview manual completion after the worker stops.');
         const args = completionArgs(record);
         const options = { execute: dependencies.execute, expectedIssueBodies: record.issueBodies, expectedEvidenceSha256: record.evidenceSha256, expectedProjectSha256: record.projectSha256 };
         record.result = await complete(args, options);
         if (record.result.status === 'READY_TO_COMPLETE') record.result = await complete([...args, '--apply'], options);
         record.updatedAt = new Date().toISOString();
-        if (!['WAITING_PR', 'WAITING_SUBMISSION_PR', 'WAITING_CI'].includes(record.result.status)) {
+        if (!['WAITING_PR', 'WAITING_CI'].includes(record.result.status)) {
           record.status = record.result.status === 'COMPLETED' ? 'COMPLETED' : 'BLOCKED';
           break;
         }
@@ -142,16 +142,15 @@ export async function completionJob(args, dependencies = {}) {
       const initialArgs = ['--root', repo.root, '--key', values.key, '--pr', values.pr, '--evidence-file', resolve(values['evidence-file'])];
       const call = dependencies.execute ?? execute;
       const targets = await publicationTargets(repo, call);
-      if (!targets) throw new Error('Completion jobs require paired targets.');
       const pair = await resolveIssuePair(call, repo, values, targets);
-      const issueBodies = Object.fromEntries(['primary', 'submission'].map(side => [side, pair.issues[side].bodySha256]));
+      const issueBodies = { primary: pair.issues.primary.bodySha256 };
       const preview = await (dependencies.complete ?? runIssueCompletion)(initialArgs, {
         execute: dependencies.execute,
         expectedIssueBodies: issueBodies,
         expectedEvidenceSha256: evidence.sha256,
         expectedProjectSha256: projectSha256,
       });
-      if (!['READY_TO_COMPLETE', 'COMPLETED', 'WAITING_PR', 'WAITING_SUBMISSION_PR', 'WAITING_CI'].includes(preview.status)) throw new Error('Completion preview is blocked; inspect before queueing.');
+      if (!['READY_TO_COMPLETE', 'COMPLETED', 'WAITING_PR', 'WAITING_CI'].includes(preview.status)) throw new Error('Completion preview is blocked; inspect before queueing.');
       await atomicWrite(evidenceFile, evidence.source);
       record = {
         schemaVersion: 1,
@@ -176,7 +175,7 @@ export async function completionJob(args, dependencies = {}) {
       key: values.key,
       record: path,
       log: record.log,
-      next: 'Yield; the local process waits for merges and CI, then closes this verified pair and updates its project item. Inspect status after interruptions.',
+      next: 'Yield; the local process waits for merge and CI, then closes this verified issue and updates its project item. Inspect status after interruptions.',
     };
   });
 }

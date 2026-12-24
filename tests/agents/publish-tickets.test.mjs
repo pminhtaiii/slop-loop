@@ -11,7 +11,6 @@ async function workspace(t, tickets) {
   const root = await mkdtemp(join(tmpdir(), 'publish-tickets-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   assert.equal(spawnSync('git', ['init', '--initial-branch=main'], { cwd: root }).status, 0);
-  await writeFile(join(root, 'publication-targets.json'), JSON.stringify({ schemaVersion: 1, submission: { remote: 'submission', base: 'development' } }));
   await mkdir(join(root, 'specs/example/tickets'), { recursive: true });
   await copyFile(new URL('./fixtures/sdd-sample/spec.md', import.meta.url), join(root, 'specs/example/spec.md'));
   for (const [nn, blockers, status] of tickets) {
@@ -31,7 +30,7 @@ function github() {
   const commands = [];
   const execute = (binary, args) => {
     commands.push(args);
-    if (binary === 'git') return `https://github.com/${args[2] === 'origin' ? 'example/public' : 'course/private'}.git`;
+    if (binary === 'git') return args[2] === 'origin' ? 'https://github.com/example/public.git' : assert.fail('Unexpected remote');
     assert.equal(binary, 'gh');
     const repo = args[args.indexOf('--repo') + 1];
     if (args[0] === 'repo') return JSON.stringify({ nameWithOwner: args[2], visibility: args[2] === 'example/public' ? 'PUBLIC' : 'PRIVATE', viewerPermission: 'WRITE', hasIssuesEnabled: true });
@@ -88,7 +87,7 @@ function github() {
 
 const argsFor = root => ['--feature', 'specs/example', '--key-prefix', 'example', '--root', root];
 
-test('publishes CRLF tickets in dependency order with stable keys and both URLs', async t => {
+test('publishes CRLF tickets in dependency order with stable keys and a public URL', async t => {
   const root = await workspace(t, [
     ['01', '02', 'pending-dependencies'],
     ['02', 'None (can start immediately)', 'done'],
@@ -99,9 +98,9 @@ test('publishes CRLF tickets in dependency order with stable keys and both URLs'
     result.map(ticket => ticket.key),
     ['example-02', 'example-01'],
   );
-  assert.deepEqual(client.created, ['specs/example/tickets/02-ticket.md', 'specs/example/tickets/02-ticket.md', 'specs/example/tickets/01-ticket.md', 'specs/example/tickets/01-ticket.md']);
+  assert.deepEqual(client.created, ['specs/example/tickets/02-ticket.md', 'specs/example/tickets/01-ticket.md']);
+  assert.deepEqual([...client.issues.keys()], ['example/public']);
   assert.equal(result[1].primary.url, 'https://github.com/example/public/issues/2');
-  assert.equal(result[1].submission.url, 'https://github.com/course/private/issues/2');
   assert.deepEqual(result[1].blockers, ['02']);
   assert.match([...client.issues.values()][0][1].body, /Useful behavior\.[\s\S]*- \[ \] Works/);
 });
@@ -131,20 +130,17 @@ test('readiness uses file status and blockers and removes stale triage labels', 
 
 const triageNames = ['needs-triage', 'needs-info', 'ready-for-agent', 'ready-for-human', 'wontfix'];
 
-test('native blocked_by edges exist on both repositories and retries skip existing edges', async t => {
+test('native blocked_by edges exist on the public repository and retries skip existing edges', async t => {
   const root = await workspace(t, [
     ['01', 'None', 'done'],
     ['02', '01', 'pending-dependencies'],
   ]);
   const client = github();
   await runPublishTickets(argsFor(root), client);
-  assert.deepEqual(client.posts, [
-    { key: 'example/public/2', id: 101 },
-    { key: 'course/private/2', id: 1001 },
-  ]);
+  assert.deepEqual(client.posts, [{ key: 'example/public/2', id: 101 }]);
   await runPublishTickets(argsFor(root), client);
-  assert.equal(client.posts.length, 2);
-  assert.equal([...client.issues.values()].flat().length, 4);
+  assert.equal(client.posts.length, 1);
+  assert.equal([...client.issues.values()].flat().length, 2);
 });
 
 test('dry-run reports readiness and graph without any executor calls or receipts', async t => {
@@ -158,8 +154,8 @@ test('dry-run reports readiness and graph without any executor calls or receipts
     },
   });
   assert.deepEqual(result, [
-    { key: 'example-01', file: 'specs/example/tickets/01-ticket.md', primary: null, submission: null, label: null, blockers: [] },
-    { key: 'example-02', file: 'specs/example/tickets/02-ticket.md', primary: null, submission: null, label: null, blockers: ['01'] },
+    { key: 'example-01', file: 'specs/example/tickets/01-ticket.md', primary: null, label: null, blockers: [] },
+    { key: 'example-02', file: 'specs/example/tickets/02-ticket.md', primary: null, label: null, blockers: ['01'] },
   ]);
   assert.equal(existsSync(join(root, '.agent-work')), false);
 });
@@ -226,7 +222,7 @@ test('invalid ledger publishes nothing, including invalid spec, status, blockers
   }
 });
 
-test('publication deletes dropped blocked_by edges on both repositories', async t => {
+test('publication deletes dropped blocked_by edges on the public repository', async t => {
   const root = await workspace(t, [
     ['01', 'None', 'done'],
     ['02', '01', 'pending-dependencies'],
@@ -237,7 +233,6 @@ test('publication deletes dropped blocked_by edges on both repositories', async 
   await writeFile(path, readFileSync(path, 'utf8').replace('**Blocked by:** 01', '**Blocked by:** None'));
   await runPublishTickets(argsFor(root), client);
   assert.deepEqual(client.edges.get('example/public/2'), []);
-  assert.deepEqual(client.edges.get('course/private/2'), []);
 });
 
 test('unlabelled tickets never add or remove needs-triage during publication or retry', async t => {
@@ -247,7 +242,7 @@ test('unlabelled tickets never add or remove needs-triage during publication or 
   await runPublishTickets(argsFor(root), client);
   assert.deepEqual(
     [...client.issues.values()].map(list => list[0].labels),
-    [[], []],
+    [[]],
   );
   assert.equal(
     client.commands.some(args => args[0] === 'issue' && args.includes('needs-triage')),

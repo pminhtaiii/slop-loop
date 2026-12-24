@@ -26,7 +26,7 @@ export function evidence({ includeRegressions = false } = {}) {
       headRefName: 'feat/010-tooling-example',
       title: 'feat/010-tooling-example: add the example workflow',
       body: BODY,
-      baseRefName: 'development',
+      baseRefName: 'main',
       reviewDecision: 'APPROVED',
       reviews: { pageInfo: { hasPreviousPage: false }, nodes: [{ author: { login: 'coderabbitai', __typename: 'Bot' }, state: 'APPROVED', commit: { oid: HEAD } }] },
       reviewThreads: { pageInfo: { hasNextPage: false }, nodes: [] },
@@ -56,7 +56,7 @@ export async function checkout(t) {
   await writeFile(join(root, '.gitignore'), '.agent-work/\n');
   git('add', '.gitignore');
   git('commit', '--quiet', '-m', 'base');
-  git('update-ref', 'refs/remotes/origin/development', 'HEAD');
+  git('update-ref', 'refs/remotes/origin/main', 'HEAD');
   git('checkout', '--quiet', '-b', 'feat/010-tooling-example');
   git('remote', 'add', 'origin', 'https://github.com/example/project.git');
   await writeFile(join(root, 'change.md'), 'change\n');
@@ -67,7 +67,7 @@ export async function checkout(t) {
   await mkdir(join(root, '.agent-work/pr-workflow'));
   await writeFile(
     join(root, '.agent-work/pr-workflow/010-tooling-example.json'),
-    JSON.stringify({ schemaVersion: 1, repository: 'example/project', branch: 'feat/010-tooling-example', base: 'development', repairRounds: [], conventionVersion: 1 }),
+    JSON.stringify({ schemaVersion: 1, repository: 'example/project', branch: 'feat/010-tooling-example', base: 'main', repairRounds: [], conventionVersion: 1 }),
   );
   const body = join(root, '.agent-work/body.md');
   await writeFile(body, BODY);
@@ -127,7 +127,7 @@ export async function checkout(t) {
     await writeFile(
       receipt,
       JSON.stringify({
-        base: git('rev-parse', 'refs/remotes/origin/development'),
+        base: git('rev-parse', 'refs/remotes/origin/main'),
         head: git('rev-parse', 'HEAD'),
         axes: [
           { name: 'standards', findings: [] },

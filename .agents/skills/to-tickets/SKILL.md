@@ -12,7 +12,7 @@ metadata:
 
 Break a plan, spec, or conversation into a set of **tickets**: tracer-bullet vertical slices, each declaring the tickets that **block** it.
 
-Repository files are the source of truth. Read [planning workflow](../../../context/planning.md) for applicable review gates and the feature's `contracts/decisions.md` for authorization. Features 001-009 retain their existing Spec Kit workflow. Every ticket file must be published as a paired GitHub issue using [issue tracker guidance](../../../docs/agents/issue-tracker.md) and the five [canonical triage labels](../../../docs/agents/triage-labels.md).
+Repository files are the source of truth. Read [planning workflow](../../../context/planning.md) for applicable review gates and the feature's `contracts/decisions.md` for authorization. Features 001-009 retain their existing Spec Kit workflow. Every ticket file must be published as a public GitHub issue using [issue tracker guidance](../../../docs/agents/issue-tracker.md) and the five [canonical triage labels](../../../docs/agents/triage-labels.md).
 
 ## Process
 
@@ -86,11 +86,11 @@ Honor draft-only and local-only limits. Otherwise, after validation, both indepe
 node scripts/agents/publish-tickets.mjs --feature specs/<feature> --key-prefix <feature-stable-prefix>
 ```
 
-Retain the same prefix on retries and updates; each ticket's stable key is `<feature-stable-prefix>-<NN>`. Inspect existing paired markers/receipts before selecting a prefix. The command publishes in dependency order through the paired publisher, reconciles native `blocked_by` edges on both repositories, and prints JSON with each key, ticket file, both issue URLs, label and blockers. A partial publication requires retry with the same prefix. Verify returned URLs, assignees and configured project membership, preserving existing project status. Link children to an existing parent as the tracker guidance specifies; keep parent issues unchanged and local ticket numbers as repository graph identities.
+Retain the same prefix on retries and updates; each ticket's stable key is `<feature-stable-prefix>-<NN>`. Inspect existing markers/receipts before selecting a prefix. The command publishes in dependency order through the public publisher, reconciles native `blocked_by` edges on origin, and prints JSON with each key, ticket file, the public issue URL, label and blockers. A partial publication requires retry with the same prefix. Verify returned URLs, assignees and configured project membership, preserving existing project status. Link children to an existing parent as the tracker guidance specifies; keep parent issues unchanged and local ticket numbers as repository graph identities.
 
 The command applies `ready-for-agent` only when the ticket's Status is `ready-for-agent`, or is `pending-dependencies` with every blocker `done`. Done and in-progress tickets receive no triage label. Otherwise it leaves no triage label, including `needs-triage`. Rerun `publish-tickets.mjs` with the same prefix after every Status change. File statuses remain the ledger; publication does not grant implementation authorization.
 
-Hand each worker its paired stable key and both issue URLs from the successful JSON summary. Publication is complete only when every ticket has both URLs and its native dependency edges. Verify every criterion before queuing the exact key, public PR and evidence through [automatic completion](../../../docs/agents/paired-publication.md#automatic-completion). Close a pair only through the completion helper after both resolving PRs merge and its evidence gates pass. Incomplete or dependency-blocked tickets remain open; publication or a partial merge does not establish acceptance.
+Hand each worker its stable key and the public issue URL from the successful JSON summary. Publication is complete only when every ticket has a public URL and its native dependency edges. Verify every criterion before queuing the exact key, public PR and evidence through [automatic completion](../../../docs/agents/paired-publication.md#automatic-completion). Close an issue only through the completion helper after the resolving PR merges and its evidence gates pass. Incomplete or dependency-blocked tickets remain open; publication or a partial merge does not establish acceptance.
 
 <local-ticket-template>
 

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-export const projectConfig = { schemaVersion: 1, owner: 'team', number: 33, id: 'PVT_example', side: 'submission', statusField: 'Status', doneStatus: 'Done' };
+export const projectConfig = { schemaVersion: 1, owner: 'team', number: 33, id: 'PVT_example', side: 'primary', statusField: 'Status', doneStatus: 'Done' };
 
 export async function projectFixture(
   root,

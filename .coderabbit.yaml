@@ -9,7 +9,7 @@ reviews:
     drafts: true
     auto_incremental_review: true
     base_branches:
-      - '^development$'
+      - '^main$'
 knowledge_base:
   code_guidelines:
     enabled: true

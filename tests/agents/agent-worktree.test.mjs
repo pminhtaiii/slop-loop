@@ -55,7 +55,7 @@ async function fixture(t, { externalWorker = false } = {}) {
   git(root, ['add', '.']);
   git(root, ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', 'fixture']);
   const base = git(root, ['rev-parse', 'HEAD']);
-  git(root, ['update-ref', 'refs/remotes/origin/development', base]);
+  git(root, ['update-ref', 'refs/remotes/origin/main', base]);
   const worker = externalWorker ? join(directory, 't3-app', 'worker') : join(root, '.agent-work/worktrees/worker');
   await mkdir(dirname(worker), { recursive: true });
   git(root, ['worktree', 'add', '-b', 'worker', worker]);
@@ -264,7 +264,7 @@ test('external app-owned worktrees require explicit registration and are never c
   const checkout = await realpath(worker);
   const repository = await realpath(join(root, '.git'));
   const identity = { owner: 'worker', task: 'T001', session: '2026-10-15/run' };
-  const originBase = { ref: 'refs/remotes/origin/development', sha: base };
+  const originBase = { ref: 'refs/remotes/origin/main', sha: base };
   entries[0] = {
     ...entries[0],
     session: identity.session,

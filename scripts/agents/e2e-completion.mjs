@@ -29,7 +29,7 @@ export function baseScope(root, git, remote, pr) {
       output = join(dir, 'result');
     writeFileSync(policy, git('show', pr.base.sha + ':scripts/ci/e2e-policy.mjs'));
     writeFileSync(event, JSON.stringify({ pull_request: pr }));
-    execFileSync(process.execPath, [policy, 'ci'], { cwd: root, timeout: 30000, env: { ...process.env, GITHUB_REPOSITORY: remote, GITHUB_EVENT_PATH: event, GITHUB_OUTPUT: output } });
+    execFileSync(process.execPath, [policy, 'ci'], { stdio: 'pipe', cwd: root, timeout: 30000, env: { ...process.env, GITHUB_REPOSITORY: remote, GITHUB_EVENT_PATH: event, GITHUB_OUTPUT: output } });
     const scope = readFileSync(output, 'utf8').trim();
     if (!['relevant=true', 'relevant=false'].includes(scope)) throw Error('Missing trusted E2E scope');
     return scope === 'relevant=true';
@@ -60,22 +60,31 @@ export function scopedChecks(api, pr) {
 }
 
 export function studioChecks(root, git, head, number) {
-  // Unconfigured repositories have neither the workflow nor a development base containing it.
-  const base = git('for-each-ref', '--format=%(objectname)', 'refs/remotes/origin/development');
+  // Unconfigured repositories have neither the workflow nor a main base containing it.
+  const base = git('for-each-ref', '--format=%(objectname)', 'refs/remotes/origin/main');
   const configured = git('ls-tree', '--name-only', head, '--', workflow);
   const adopted = base && git('ls-tree', '--name-only', base, '--', workflow);
   if (!configured && !adopted) return [];
-  if (!base || !configured) throw Error('End-to-end workflow or development base missing');
+  if (!base || !configured) throw Error('End-to-end workflow or main base missing');
   const remote = git('remote', 'get-url', 'origin').match(/^(?:https:\/\/github\.com\/|git@github\.com:)([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?$/)?.[1];
   if (!remote) throw Error('End-to-end run requires a GitHub origin');
   const api = path => JSON.parse(execFileSync('gh', ['api', 'repos/' + remote + '/' + path], { cwd: root, timeout: 30000, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 }));
   const branch = git('branch', '--show-current');
-  const prs = api('pulls?state=open&base=development&head=' + encodeURIComponent(remote.split('/')[0] + ':' + branch));
+  const prs = api('pulls?state=open&base=main&head=' + encodeURIComponent(remote.split('/')[0] + ':' + branch));
   const pr = prs[0];
-  if (prs.length !== 1 || !Number.isSafeInteger(pr.number) || pr.head.ref !== branch || pr.head.sha !== head || pr.base.ref !== 'development')
-    throw Error('End-to-end run requires the current open development PR');
-  if ((number !== undefined && number !== pr.number) || pr.base.sha !== base) throw Error('Studio PR identity or development base changed. Refresh development.');
-  if (adopted && !baseScope(root, git, remote, pr)) return [];
+  if (prs.length !== 1 || !Number.isSafeInteger(pr.number) || pr.head.ref !== branch || pr.head.sha !== head || pr.base.ref !== 'main') throw Error('End-to-end run requires the current open main PR');
+  if ((number !== undefined && number !== pr.number) || pr.base.sha !== base) throw Error('Studio PR identity or main base changed. Refresh main.');
+  if (adopted) return policyChecks(root, git, remote, pr, api);
+  return scopedChecks(api, pr);
+}
+
+// A rejected base policy blocks readiness, but must leave status and repair usable.
+export function policyChecks(root, git, remote, pr, api) {
+  try {
+    if (!baseScope(root, git, remote, pr)) return [];
+  } catch {
+    return [{ name: 'E2E base policy', status: 'completed', conclusion: 'failure', details_url: pr.html_url + '/checks' }];
+  }
   return scopedChecks(api, pr);
 }
 

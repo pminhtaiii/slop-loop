@@ -5,7 +5,7 @@ import { inside, repository, samePath } from './agent-store.mjs';
 import { publicationTargets } from './publication-targets.mjs';
 import { execute, runIssueCompletion } from './complete-paired-issues.mjs';
 import { findIssue, issueMarker, validateIssueRecord } from './paired-issue-resolution.mjs';
-import { completionMarker, parsePullUrl, validHash, validPrUrl, validateCompletionRecord } from './paired-issue-state.mjs';
+import { completionMarker, parsePullUrl, publicCompletionRecord, validHash, validPrUrl, validateCompletionRecord } from './paired-issue-state.mjs';
 import { sides } from './paired-issue-api.mjs';
 import { featureBranch } from './pr-conventions.mjs';
 import { loadIssueProject, projectItem } from './issue-project.mjs';
@@ -80,7 +80,7 @@ async function readPair(call, repo, targets, key) {
 async function readCompletion(repo, targets, pair, key, publicUrl) {
   const directory = resolve(repo.primary, '.agent-work', 'paired-issue-completion');
   const entries = await localDirectory(repo.primary, directory);
-  const record = await localJson(repo.primary, directory, `${key}.json`, entries);
+  const record = publicCompletionRecord(await localJson(repo.primary, directory, `${key}.json`, entries));
   if (!record) return null;
   const issues = Object.fromEntries(sides.map(side => [side, { number: pair.issues[side].number, url: pair.issues[side].url }]));
   const expected = {
@@ -88,40 +88,31 @@ async function readCompletion(repo, targets, pair, key, publicUrl) {
     key,
     issueMarker: pair.marker,
     completionMarker: completionMarker(targets.primary.repository, key),
-    targets: { primary: targets.primary.repository, submission: targets.submission.repository },
+    targets: { primary: targets.primary.repository },
     issues,
     resolvingPr: record.resolvingPr,
     evidenceSha256: record.evidenceSha256,
   };
   validateCompletionRecord(record, expected);
   const primary = record.resolvingPr?.primary;
-  const submission = record.resolvingPr?.submission;
   if (
     !Number.isSafeInteger(primary?.number) ||
     !validPrUrl(primary?.url, targets.primary.repository, primary.number) ||
     primary.repository?.toLowerCase() !== targets.primary.repository.toLowerCase() ||
     !featureBranch.test(primary.branch ?? '') ||
-    primary.base !== 'development' ||
+    !['main', 'development'].includes(primary.base) ||
     !validHash(record.evidenceSha256)
   )
     throw new Error('Retained completion record has an invalid public PR identity or evidence digest.');
-  if (
-    !Number.isSafeInteger(submission?.number) ||
-    !validPrUrl(submission?.url, targets.submission.repository, submission.number) ||
-    submission.repository?.toLowerCase() !== targets.submission.repository.toLowerCase() ||
-    submission.branch !== primary.branch ||
-    submission.base !== targets.submission.base
-  )
-    throw new Error('Retained completion record has an invalid paired PR identity.');
   return { record, matchesPublicPr: primary.number === publicUrl.number && primary.url.toLowerCase() === publicUrl.url.toLowerCase() };
 }
 
 function completionState(record, issues) {
   const closed = sides.map(side => issues[side] === 'closed');
-  if (closed.every(Boolean) && record?.progress?.primary?.closed === true && record?.progress?.submission?.closed === true) return 'COMPLETED';
+  if (closed.every(Boolean) && record?.progress?.primary?.closed === true) return 'COMPLETED';
   const progressed = record?.applyStarted === true || sides.some(side => ['commentIntent', 'commented', 'closeIntent', 'closed'].some(field => record?.progress?.[side]?.[field] === true));
   if (closed.some(Boolean) || (progressed && !closed.every(Boolean))) return 'RECOVER_PARTIAL';
-  return record ? 'PREVIEWED' : closed.every(Boolean) ? 'CLOSED_BOTH_UNTRACKED' : 'NOT_STARTED';
+  return record ? 'PREVIEWED' : 'NOT_STARTED';
 }
 
 function quotePowerShell(value) {
@@ -142,7 +133,6 @@ function completionCommand(key, publicUrl, evidenceFile, root, apply = false) {
 }
 
 function statusForPreview(status) {
-  if (status === 'WAITING_SUBMISSION_PR') return 'WAITING_PR';
   if (status === 'BLOCKED') return 'NOT_MET';
   return status;
 }
@@ -153,7 +143,6 @@ export async function runIssueFollowup(args, dependencies = {}) {
   const repo = await repository(values.root ?? defaultRoot);
   const call = (binary, argv, cwd, timeout) => (dependencies.execute ?? execute)(binary, argv, cwd, timeout);
   const targets = await publicationTargets(repo, call);
-  if (!targets) throw new Error('Paired issue followup requires publication-targets.json.');
   const project = await loadIssueProject(repo, call);
   const publicUrl = parsePullUrl(values.pr, targets.primary.repository);
   const explicitKeys = values.keys.length > 0;
@@ -171,6 +160,8 @@ export async function runIssueFollowup(args, dependencies = {}) {
     const retained = await readCompletion(repo, targets, pair, key, publicUrl);
     const association = retained ? (retained.matchesPublicPr ? 'RETAINED' : 'MISMATCH') : explicitKeys ? 'EXPLICIT' : 'NOT_ASSERTED';
     let state = completionState(retained?.record, issues);
+    const staleAcceptance = state === 'COMPLETED' && retained.record.verified?.issueBodies?.primary !== pair.issues.primary.bodySha256;
+    if (staleAcceptance) state = 'RECOVER_PARTIAL';
     if (state === 'COMPLETED' && project && projectItem(repo, call, project, pair.issues[project.side].url)?.fieldValueByName?.optionId !== project.doneId) state = 'PROJECT_PENDING';
     const item = {
       key,
@@ -184,6 +175,12 @@ export async function runIssueFollowup(args, dependencies = {}) {
 
     if (association === 'MISMATCH') {
       item.status = 'ASSOCIATION_MISMATCH';
+      items.push(item);
+      continue;
+    }
+    if (staleAcceptance) {
+      item.status = 'RECOVER_PARTIAL';
+      item.nextStep = 'Reconcile the current issue body with the original acceptance evidence before retrying.';
       items.push(item);
       continue;
     }

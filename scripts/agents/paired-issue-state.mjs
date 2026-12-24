@@ -3,7 +3,6 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { atomicWrite, readJson } from './agent-store.mjs';
 import { command, json, sides } from './paired-issue-api.mjs';
-import { featureBranch } from './pr-conventions.mjs';
 import { ACTIVE_POLICY_ID, createPolicyState, parseHistoricalBindings, resolvePolicy, selectLatest } from '../ci/required-checks.mjs';
 
 const activePolicy = createPolicyState(ACTIVE_POLICY_ID).policy;
@@ -42,34 +41,6 @@ export function validPrUrl(value, repositoryName, number) {
   return typeof value === 'string' && value.toLowerCase() === `https://github.com/${repositoryName}/pull/${number}`.toLowerCase();
 }
 
-export function readPr(call, repo, repositoryName, number, side, branch, expectedBase) {
-  const fields = 'number,url,state,mergedAt,headRefName,headRefOid,baseRefName,isDraft,isCrossRepository';
-  const pr = json(call, ['pr', 'view', String(number), '--repo', repositoryName, '--json', fields], repo, `${side} PR`);
-  if (pr.number !== number || !validPrUrl(pr.url, repositoryName, number) || pr.isCrossRepository !== false) throw new Error(`The ${side} PR identity is invalid, cross-repository, or changed.`);
-  if (pr.headRefName !== branch || pr.baseRefName !== expectedBase || !featureBranch.test(pr.headRefName ?? '') || !validHash(pr.headRefOid)) {
-    throw new Error(`The ${side} PR must use the expected feature branch and base.`);
-  }
-  if (!['OPEN', 'CLOSED', 'MERGED'].includes(pr.state)) throw new Error(`GitHub returned an invalid ${side} PR state.`);
-  if (pr.state === 'MERGED' && (typeof pr.mergedAt !== 'string' || !pr.mergedAt.trim())) throw new Error(`The merged ${side} PR has no mergedAt timestamp.`);
-  return pr;
-}
-
-export function readSubmissionPr(call, repo, target, branch) {
-  const listed = json(
-    call,
-    ['pr', 'list', '--repo', target.repository, '--head', branch, '--state', 'all', '--limit', '1000', '--json', 'number,url,baseRefName,headRefName,state'],
-    repo,
-    'submission PR list',
-  );
-  if (!Array.isArray(listed)) throw new Error('GitHub returned an invalid submission PR list.');
-  if (listed.length > 1) throw new Error('Multiple submission PRs use this feature branch; inspect before completing issues.');
-  if (!listed.length) return null;
-  const item = listed[0];
-  if (!Number.isSafeInteger(item?.number) || item.number < 1 || item.headRefName !== branch || item.baseRefName !== target.base)
-    throw new Error('The submission PR does not use the public feature branch and configured base (historical main requires its original configuration).');
-  return readPr(call, repo, target.repository, item.number, 'submission', branch, target.base);
-}
-
 export function prIdentity(pr, repositoryName) {
   return { repository: repositoryName, number: pr.number, url: pr.url, branch: pr.headRefName, base: pr.baseRefName };
 }
@@ -79,6 +50,23 @@ export function completionMarker(publicRepository, key) {
     .update(publicRepository.toLowerCase() + '\0' + key)
     .digest('hex');
   return `<!-- paired-issue-completion:sha256:${digest} -->`;
+}
+
+// Keep the original paired receipt locally. Only its public bindings participate in future checks.
+export function publicCompletionRecord(record) {
+  if (!record?.targets || !Object.hasOwn(record.targets, 'submission')) return record;
+  const current = { ...record, legacyPairedRecord: record };
+  for (const field of ['targets', 'issues', 'resolvingPr', 'progress']) {
+    current[field] = { primary: structuredClone(record[field]?.primary) };
+  }
+  if (record.verified) {
+    const verified = { ...record.verified, issueBodies: { primary: record.verified.issueBodies?.primary } };
+    delete verified.submissionHead;
+    delete verified.submissionTree;
+    delete verified.submissionMergedAt;
+    current.verified = verified;
+  }
+  return current;
 }
 
 export function validateCompletionRecord(record, expected) {
@@ -91,14 +79,14 @@ export function validateCompletionRecord(record, expected) {
     record.issueMarker !== expected.issueMarker ||
     record.completionMarker !== expected.completionMarker
   )
-    throw new Error('Paired issue completion record has a mismatched stable-key identity.');
+    throw new Error('Public issue completion record has a mismatched stable-key identity.');
   if (
     JSON.stringify(record.targets) !== JSON.stringify(expected.targets) ||
     JSON.stringify(record.issues) !== JSON.stringify(expected.issues) ||
     JSON.stringify(record.resolvingPr) !== JSON.stringify(expected.resolvingPr)
   )
-    throw new Error('Paired issue targets, issue identities, or resolving PR changed; inspect the retained completion record.');
-  if (!record.progress || sides.some(side => !record.progress[side] || typeof record.progress[side] !== 'object')) throw new Error('Paired issue completion record has invalid per-side progress.');
+    throw new Error('Public issue targets, issue identities, or resolving PR changed; inspect the retained completion record.');
+  if (!record.progress || sides.some(side => !record.progress[side] || typeof record.progress[side] !== 'object')) throw new Error('Public issue completion record has invalid per-side progress.');
   const effectsStarted = record.applyStarted === true || sides.some(side => ['commentIntent', 'commented', 'closeIntent', 'closed'].some(field => record.progress[side][field] === true));
   if (record.evidenceSha256 !== expected.evidenceSha256 && effectsStarted) throw new Error('Completion evidence changed after apply intent or an audit effect began.');
   if (record.evidenceSha256 !== expected.evidenceSha256) delete record.verified;
@@ -107,12 +95,12 @@ export function validateCompletionRecord(record, expected) {
 
 export async function loadCompletionRecord(path, expected) {
   try {
-    const record = await readJson(path);
+    const record = publicCompletionRecord(await readJson(path));
     validateCompletionRecord(record, expected);
     return record;
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
-    return { ...expected, progress: { primary: {}, submission: {} } };
+    return { ...expected, progress: { primary: {} } };
   }
 }
 
@@ -161,12 +149,12 @@ export function readCommitTree(call, repo, repositoryName, head) {
   return commit.tree.sha.toLowerCase();
 }
 
-export function mergedSnapshot(call, repo, targets, publicPr, submissionPr) {
+export function mergedSnapshot(call, repo, targets, publicPr) {
   const repositoryName = targets.primary.repository;
   const bindings = parseHistoricalBindings(readFileSync(resolve(repo.root, 'config/legacy-ci-heads.json'), 'utf8'));
   const state = createPolicyState(ACTIVE_POLICY_ID, bindings);
   const publicTree = readCommitTree(call, repo, repositoryName, publicPr.headRefOid);
-  let policy = state.policy;
+  let selected = resolvePolicy(state, { policyId: ACTIVE_POLICY_ID });
   if (bindings.some(entry => entry.number === publicPr.number && entry.head.toLowerCase() === publicPr.headRefOid.toLowerCase())) {
     const observed = json(call, ['api', `repos/${repositoryName}/pulls/${publicPr.number}`], repo, 'public PR binding identity');
     if (
@@ -193,21 +181,17 @@ export function mergedSnapshot(call, repo, targets, publicPr, submissionPr) {
         entry.head.toLowerCase() === identity.head.toLowerCase() &&
         entry.tree.toLowerCase() === identity.tree,
     );
-    policy = resolvePolicy(state, { policyId: binding?.policy ?? ACTIVE_POLICY_ID, pr: identity }).policy;
+    selected = resolvePolicy(state, { policyId: binding?.policy ?? ACTIVE_POLICY_ID, pr: identity });
   }
-  const checks = assessChecks(call, repo, repositoryName, publicPr.headRefOid, policy);
+  if (publicPr.baseRefName === 'development' && !selected.historical) throw new Error('The public PR requires a main base unless an audited historical binding matches the merged development PR.');
+  const checks = assessChecks(call, repo, repositoryName, publicPr.headRefOid, selected.policy);
   if (checks.status !== 'READY') return { ...checks };
-  const submissionTree = readCommitTree(call, repo, targets.submission.repository, submissionPr.headRefOid);
-  if (publicTree !== submissionTree) return { status: 'BLOCKED', reason: 'The public and submission PR heads have different Git trees.' };
   return {
     status: 'READY',
     verified: {
       publicHead: publicPr.headRefOid.toLowerCase(),
-      submissionHead: submissionPr.headRefOid.toLowerCase(),
       publicTree,
-      submissionTree,
       publicMergedAt: publicPr.mergedAt,
-      submissionMergedAt: submissionPr.mergedAt,
       checks: checks.checks,
     },
   };

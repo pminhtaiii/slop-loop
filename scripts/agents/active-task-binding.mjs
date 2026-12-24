@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { git, samePath } from './agent-store.mjs';
 import { realDirectoryWithoutLinks } from './worktree-path.mjs';
 
-export const originDevelopmentBaseRef = 'refs/remotes/origin/development';
+export const originMainBaseRef = 'refs/remotes/origin/main';
 const commitPattern = /^[0-9a-f]{40,64}$/i;
 const readinessFields = ['base', 'branch', 'checkout', 'identity', 'readyAt', 'repository', 'schemaVersion'];
 
@@ -33,9 +33,9 @@ function validRepositoryPath(path) {
 
 function validBase(base, reservation = false) {
   if (!isRecord(base) || typeof base.ref !== 'string') return false;
-  if (reservation && base.ref !== originDevelopmentBaseRef) return false;
   if (!reservation && base.ref === 'existing-checkout') return base.sha === null || (typeof base.sha === 'string' && commitPattern.test(base.sha));
-  return base.ref === originDevelopmentBaseRef && typeof base.sha === 'string' && commitPattern.test(base.sha);
+  // Old entries retain their original pin in the shared registry. New reservations always fetch main.
+  return [originMainBaseRef, 'refs/remotes/origin/development'].includes(base.ref) && typeof base.sha === 'string' && commitPattern.test(base.sha);
 }
 
 function readinessMatches(entry, readiness) {
@@ -140,22 +140,22 @@ async function inspectWorktree(repo, requestedPath, { requireBranch = false } = 
 }
 
 export async function reserveBinding(repo, entry, baseSha) {
-  if (!commitPattern.test(baseSha ?? '')) throw new Error('reserve requires a full fetched origin/development commit SHA.');
+  if (!commitPattern.test(baseSha ?? '')) throw new Error('reserve requires a full fetched origin/main commit SHA.');
   try {
-    git(repo.root, ['fetch', '--no-tags', 'origin', `+refs/heads/development:${originDevelopmentBaseRef}`]);
+    git(repo.root, ['fetch', '--no-tags', 'origin', `+refs/heads/main:${originMainBaseRef}`]);
   } catch {
-    throw new Error('Could not fetch origin/development; reservation was not written.');
+    throw new Error('Could not fetch origin/main; reservation was not written.');
   }
   let currentHead;
   let fetchedHead;
   try {
     currentHead = git(repo.root, ['rev-parse', '--verify', 'HEAD^{commit}']).stdout.trim();
-    fetchedHead = git(repo.root, ['rev-parse', '--verify', `${originDevelopmentBaseRef}^{commit}`]).stdout.trim();
+    fetchedHead = git(repo.root, ['rev-parse', '--verify', `${originMainBaseRef}^{commit}`]).stdout.trim();
   } catch {
-    throw new Error('Fetched origin/development is unavailable after fetch; reservation was not written.');
+    throw new Error('Fetched origin/main is unavailable after fetch; reservation was not written.');
   }
   if (currentHead !== baseSha || fetchedHead !== baseSha) {
-    throw new Error('The parent checkout and freshly fetched origin/development must both match the reserved base SHA exactly.');
+    throw new Error('The parent checkout and freshly fetched origin/main must both match the reserved base SHA exactly.');
   }
   return {
     schemaVersion: 2,
@@ -163,7 +163,7 @@ export async function reserveBinding(repo, entry, baseSha) {
     repository: await commonGitDirectory(repo.root),
     coordinatorCheckout: await realpath(repo.root),
     primaryCheckout: await realpath(repo.primary),
-    base: { ref: originDevelopmentBaseRef, sha: baseSha },
+    base: { ref: originMainBaseRef, sha: baseSha },
   };
 }
 

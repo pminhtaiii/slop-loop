@@ -3,11 +3,11 @@ import test from 'node:test';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { completionJob, runCompletionJob } from '../../scripts/agents/issue-completion-job.mjs';
-import { fixture, mergePair } from './support/complete-paired-issues-fixture.mjs';
+import { fixture, mergePr } from './support/complete-paired-issues-fixture.mjs';
 import { projectFixture } from './support/issue-project-fixture.mjs';
 import { runIssueCompletion } from '../../scripts/agents/complete-paired-issues.mjs';
 
-test('queued completion waits, closes the merged pair and confirms project Done', async t => {
+test('queued completion waits, closes the issue after merge and confirms project Done', async t => {
   const f = await fixture(t, { loseCloseResponse: false });
   const p = await projectFixture(f.root, f.execute);
   let launches = 0;
@@ -28,13 +28,12 @@ test('queued completion waits, closes the merged pair and confirms project Done'
     wait: async ms => {
       assert.equal(ms, 60_000);
       waits++;
-      mergePair(f);
+      mergePr(f);
     },
   });
   assert.equal(waits, 1);
   assert.equal(result.status, 'COMPLETED');
   assert.equal(f.publicIssue.state, 'closed');
-  assert.equal(f.privateIssue.state, 'closed');
   assert.deepEqual(p.state.writes, ['add', 'done']);
   assert.equal((await completionJob(['status', '--key', 'localized-bug', '--root', f.root])).status, 'COMPLETED');
 });
@@ -42,8 +41,8 @@ test('queued completion waits, closes the merged pair and confirms project Done'
 test('queued acceptance drift is refused before any comment, closure or project write', async t => {
   const f = await fixture(t, { loseCloseResponse: false });
   await completionJob(['start', ...f.args], { execute: f.execute, launch: async () => {} });
-  mergePair(f);
-  f.privateIssue.body += '\nAn additional acceptance criterion.';
+  mergePr(f);
+  f.publicIssue.body += '\nAn additional acceptance criterion.';
   const result = await runCompletionJob(f.root, 'localized-bug', { execute: f.execute });
   assert.equal(result.status, 'BLOCKED');
   assert.match(result.error, /acceptance changed/);
@@ -61,7 +60,7 @@ test('queued evidence and project configuration are immutable; changed inputs ne
         evidence.summary = 'Substituted evidence';
         await writeFile(record.evidenceFile, JSON.stringify(evidence));
       } else await writeFile(join(f.root, 'issue-project.json'), '{}');
-      mergePair(f);
+      mergePr(f);
       const result = await runCompletionJob(f.root, 'localized-bug', { execute: f.execute });
       assert.equal(result.status, 'BLOCKED');
       assert.match(result.error, /configuration or evidence changed/);
@@ -73,7 +72,7 @@ test('queued evidence and project configuration are immutable; changed inputs ne
 test('failed exact-head checks stop a queued job without issue writes', async t => {
   const f = await fixture(t, { loseCloseResponse: false });
   await completionJob(['start', ...f.args], { execute: f.execute, launch: async () => {} });
-  mergePair(f);
+  mergePr(f);
   f.checks[0].conclusion = 'failure';
   const result = await runCompletionJob(f.root, 'localized-bug', { execute: f.execute });
   assert.equal(result.status, 'BLOCKED');
@@ -96,11 +95,11 @@ test('queue admission pins acceptance before preview rather than adopting change
     launch: async () => {},
     complete: async (args, options) => {
       const result = await runIssueCompletion(args, options);
-      f.privateIssue.body += '\nNew criterion after preview.';
+      f.publicIssue.body += '\nNew criterion after preview.';
       return result;
     },
   });
-  mergePair(f);
+  mergePr(f);
   const result = await runCompletionJob(f.root, 'localized-bug', { execute: f.execute });
   assert.equal(result.status, 'BLOCKED');
   assert.match(result.error, /acceptance changed/);
@@ -113,7 +112,7 @@ test('missing persisted acceptance bindings cannot disable drift checks', async 
   const record = JSON.parse(await readFile(started.record, 'utf8'));
   delete record.issueBodies;
   await writeFile(started.record, JSON.stringify(record));
-  mergePair(f);
+  mergePr(f);
   await assert.rejects(runCompletionJob(f.root, 'localized-bug', { execute: f.execute }), /Invalid completion job/);
   assert.deepEqual(f.writes, []);
 });
@@ -124,7 +123,7 @@ test('evidence or project substitution between ready preview and apply cannot cl
       const f = await fixture(t, { loseCloseResponse: false });
       const started = await completionJob(['start', ...f.args], { execute: f.execute, launch: async () => {} });
       const record = JSON.parse(await readFile(started.record, 'utf8'));
-      mergePair(f);
+      mergePr(f);
       const result = await runCompletionJob(f.root, 'localized-bug', {
         execute: f.execute,
         complete: async (args, options) => {

@@ -15,15 +15,13 @@ Run `pnpm test:e2e` for the complete seeded Studio suite. Use `pnpm test:e2e:smo
 - Before editing, deleting, moving, skipping or weakening an existing E2E test, its assertions, shared fixtures or runner, stop and ask the user for explicit permission. Describe the affected files and intended behavior change. Permission to fix an application bug does not grant permission to change its tests. Add new tests independently and preserve existing expectations. Leave protected-change sign-off to the human PR author on GitHub. Never post approval or revocation on their behalf.
 - For relevant changes, check the core and integration results for the exact published commit. Report failed journeys, pending or missing checks and coverage limitations. Never claim completion from a local smoke pass, an older run or a skipped check. Follow the [shared safeguards](docs/agents/e2e.md) for approval and verification.
 
-## Temporary public migration
-
-During the transition publish only to origin. The metadata validator accepts feature branches into development and main. Keep the existing development publication route for the compatibility release and obtain explicit approval for each merge. Pause legacy paired ticket jobs and use the public issue tracker directly until the public-only helpers land. These instructions override older paired-publication directions below.
+Use isolated worktrees for concurrent edits to the same paths. Record scope, integrate one change at a time, resolve conflicts and retest the combined result. Publish issues and PRs only on origin. The PR author personally signs off on protected changes under [the E2E policy](docs/agents/e2e.md).
 
 ## Agent skills
 
 ### Issue tracker
 
-Paired GitHub tickets via the helper backed by `gh`. See `docs/agents/issue-tracker.md` and `docs/agents/paired-publication.md`.
+Public GitHub tickets via the helper backed by `gh`. See `docs/agents/issue-tracker.md` and `docs/agents/paired-publication.md`.
 
 ### Triage labels
 
@@ -57,7 +55,7 @@ After implementation, follow the [context refresh](context/workflow.md#context-r
 
 Before creating a feature branch, publishing or updating a PR, read the [branch and PR conventions](docs/agents/pr-conventions.md), the single source of truth for unnumbered scoped names, matching PR titles, descriptions and historical compatibility.
 
-The contributor PR pilot targets `development` and treats about 1,000 added plus deleted lines against the immediate base as a soft size target. Report reviewable lines, generated lockfile lines, binaries, and total (`reviewable + generated`). The coordinator has standing limited authorization to commit scoped contributor work, push feature branches, and create or update pilot PRs; worker agents have no remote authority. Never push directly to `main` or `development`. A human decides each merge; the coordinator may execute it only when explicitly instructed for that PR and all required checks pass. Open the draft early once the scoped change passes the local publish gates. Follow [the PR workflow](docs/agents/pr-workflow.md) for status, review, repair, and readiness.
+The contributor PR pilot targets `main` and treats about 1,000 added plus deleted lines against the immediate base as a soft size target. Report reviewable lines, generated lockfile lines, binaries, and total (`reviewable + generated`). The coordinator has standing limited authorization to commit scoped contributor work, push feature branches, and create or update pilot PRs; worker agents have no remote authority. Never push directly to `main` or `development`. A human decides each merge; the coordinator may execute it only when explicitly instructed for that PR and all required checks pass. Open the draft early once the scoped change passes the local publish gates. Follow [the PR workflow](docs/agents/pr-workflow.md) for status, review, repair, and readiness.
 
 <!-- SPECKIT START -->
 ## Active Spec Kit features
