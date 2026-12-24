@@ -247,3 +247,18 @@ test('malformed evidence remains rejected by the existing completion helper', as
   );
   assert.deepEqual(f.writes, []);
 });
+
+test('follow-up only reports completion for the accepted public issue body', async t => {
+  const f = await fixture(t, { loseCloseResponse: false });
+  mergePr(f);
+  await savePairRecord(f);
+  await runIssueCompletion([...f.args, '--apply'], { execute: f.execute });
+  const follow = () => runIssueFollowup(['--pr', f.prs.primary.url, '--root', f.root], { execute: f.execute });
+  assert.equal((await follow()).items[0].status, 'COMPLETED');
+  const writes = [...f.writes];
+  f.publicIssue.body += '\nAnother acceptance criterion';
+  const item = (await follow()).items[0];
+  assert.equal(item.status, 'RECOVER_PARTIAL');
+  assert.equal(item.completionState, 'RECOVER_PARTIAL');
+  assert.deepEqual(f.writes, writes);
+});

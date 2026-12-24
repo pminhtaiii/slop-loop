@@ -26,9 +26,9 @@ For existing and new public tickets, verify all acceptance criteria and save the
 node scripts/agents/complete-paired-issues.mjs --key <stable-key> --pr <public-PR-URL> --evidence-file <evidence.json> [--apply] [--root <checkout>]
 ```
 
-Preview first. Apply only after the resolving PR is merged into main and its exact-head checks pass. Preserve the local receipts across retries. The audit comment contains the PR link, criterion count and evidence digest. Keep private evidence out of public text.
+Preview first. Read the JSON status even when the command exits successfully. Only `COMPLETED` confirms cleanup. `WAITING_CI`, `WAITING_PR` and `BLOCKED` require follow-up. Apply only after the resolving PR is merged into main and its exact-head checks pass. Preserve the local receipts across retries. The audit comment contains the PR link, criterion count and evidence digest. Keep private evidence out of public text.
 
-For a historical development merge, completion requires an exact audited historical CI binding. Follow-up reads the public fields in older two-repository records. The next successful save preserves the original locally. If project configuration changed, inspect the retained job and reconcile any previous effects before starting a replacement. Never edit a pinned digest to resume a job.
+For a historical development merge, completion requires an exact audited historical CI binding. Follow-up reads the public fields in older two-repository records. The next successful save preserves the original locally. If project configuration changed, use `issue-completion-job.mjs status` and confirm the process is no longer alive before proceeding. Reconcile previous effects, project settings and evidence. The same key reuses the retained job, and resume keeps its old digest. Instead, run the manual completion command above with the original key, PR and evidence file. Preview under the current configuration and use `--apply` only after the preview reports `READY_TO_COMPLETE`. Never edit a pinned digest to resume a job.
 
 ### Automatic completion
 
@@ -45,7 +45,7 @@ Starting the job attests acceptance and authorizes closing that issue when the m
 node scripts/agents/paired-issue-followup.mjs --pr <public-PR-URL> [--key <stable-key> ...] [--evidence-file <JSON>] [--root <checkout>]
 ```
 
-This report is read-only. A PR association alone cannot establish acceptance.
+Follow-up makes no remote writes. Omit `--evidence-file` for read-only discovery. Supplying evidence can save a local completion record binding the key to this PR even while waiting for a merge. Confirm the association first. A changed issue body after closure requires reconciliation, reported as `RECOVER_PARTIAL`. A PR association alone cannot establish acceptance.
 
 ## Privacy and configuration
 

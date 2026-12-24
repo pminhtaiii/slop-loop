@@ -160,6 +160,8 @@ export async function runIssueFollowup(args, dependencies = {}) {
     const retained = await readCompletion(repo, targets, pair, key, publicUrl);
     const association = retained ? (retained.matchesPublicPr ? 'RETAINED' : 'MISMATCH') : explicitKeys ? 'EXPLICIT' : 'NOT_ASSERTED';
     let state = completionState(retained?.record, issues);
+    const staleAcceptance = state === 'COMPLETED' && retained.record.verified?.issueBodies?.primary !== pair.issues.primary.bodySha256;
+    if (staleAcceptance) state = 'RECOVER_PARTIAL';
     if (state === 'COMPLETED' && project && projectItem(repo, call, project, pair.issues[project.side].url)?.fieldValueByName?.optionId !== project.doneId) state = 'PROJECT_PENDING';
     const item = {
       key,
@@ -173,6 +175,12 @@ export async function runIssueFollowup(args, dependencies = {}) {
 
     if (association === 'MISMATCH') {
       item.status = 'ASSOCIATION_MISMATCH';
+      items.push(item);
+      continue;
+    }
+    if (staleAcceptance) {
+      item.status = 'RECOVER_PARTIAL';
+      item.nextStep = 'Reconcile the current issue body with the original acceptance evidence before retrying.';
       items.push(item);
       continue;
     }
