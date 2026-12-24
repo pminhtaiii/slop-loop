@@ -1,6 +1,6 @@
 # Paired PR and ticket publication
 
-The public `origin` repository is the review source of truth, including CodeRabbit. The private `submission` repository receives the same approved source for coursework. [publication-targets.json](../../publication-targets.json) enables this pairing with remote aliases; private repository identity stays in local Git configuration and ignored publication records.
+Historical reference only. Paired publication is disabled. During the migration, publish one public draft to origin and keep earlier receipts for reconciliation. Do not start or resume the legacy paired jobs below.
 
 ## Pull requests
 
