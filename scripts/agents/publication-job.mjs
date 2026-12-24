@@ -133,7 +133,7 @@ export async function runPublicationJob(root, id, dependencies = {}) {
       record.status = 'RUNNING';
       record.pid = process.pid;
       await write(path, record);
-      const args = ['publish', '--root', repo.root, '--base', 'development', '--body-file', record.bodyFile, '--summary', record.summary];
+      const args = ['publish', '--root', repo.root, '--base', 'main', '--body-file', record.bodyFile, '--summary', record.summary];
       if (record.skipReviewRequest) args.push('--skip-review-request');
       record.result = workflowSummary(await (dependencies.workflow ?? runWorkflow)(args, { expectedCandidate: { head: record.head, branch: record.branch } }));
       record.status = 'SUCCEEDED';

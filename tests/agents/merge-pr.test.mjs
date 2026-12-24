@@ -4,36 +4,29 @@ import { mkdtemp, mkdir, rm, writeFile, symlink, rename } from 'node:fs/promises
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { writeFileSync } from 'node:fs';
-import { runMergePair } from '../../scripts/agents/merge-pair.mjs';
+import { runMergePr } from '../../scripts/agents/merge-pr.mjs';
 
 test('missing or mismatched per-PR authorization refuses before commands', async () => {
   for (const args of [[], ['--pr', '42'], ['--pr', '42', '--authorized-pr', '43']]) {
     const calls = [];
-    await assert.rejects(runMergePair(args, { execute: (...call) => calls.push(call) }), /authorization/i);
+    await assert.rejects(runMergePr(args, { execute: (...call) => calls.push(call) }), /authorization/i);
     assert.deepEqual(calls, []);
   }
 });
 
 const head = 'a'.repeat(40);
-const mirrorHead = 'b'.repeat(40);
 const publicMerge = 'c'.repeat(40);
-const mirrorMerge = 'd'.repeat(40);
 const branch = 'feat/example-command';
 
 async function fixture(t, options = {}) {
-  const root = await mkdtemp(join(tmpdir(), 'merge-pair-'));
+  const root = await mkdtemp(join(tmpdir(), 'merge-pr-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   await mkdir(join(root, '.agent-work/pr-workflow'), { recursive: true });
-  await writeFile(join(root, 'publication-targets.json'), JSON.stringify({ schemaVersion: 1, submission: { remote: 'submission', base: 'development' } }));
-  await writeFile(
-    join(root, '.agent-work/pr-workflow/example-command.json'),
-    JSON.stringify({ schemaVersion: 1, repository: 'sample/public', branch, base: 'development', pr: options.recordPr ?? 42 }),
-  );
+  await writeFile(join(root, '.agent-work/pr-workflow/example-command.json'), JSON.stringify({ schemaVersion: 1, repository: 'sample/public', branch, base: 'main', pr: options.recordPr ?? 42 }));
   const calls = [];
   const merged = [];
   let currentHead = head;
   let ready = options.initiallyReady ?? false;
-  let mirrorReady = options.initiallyReady ?? false;
   let observations = 0;
   let publicViews = 0;
   let time = 0;
@@ -44,17 +37,16 @@ async function fixture(t, options = {}) {
       if (command === 'rev-parse --show-toplevel') return root;
       if (command === 'worktree list --porcelain -z') return `worktree ${root}\0HEAD ${head}\0branch refs/heads/${branch}\0\0`;
       if (command === 'symbolic-ref --quiet --short HEAD') return branch;
-      if (command === 'remote get-url origin') return 'https://github.com/sample/public.git';
-      if (command === 'remote get-url submission') {
+      if (command === 'remote get-url origin') {
         if (options.replaceRecord)
-          writeFileSync(join(root, '.agent-work/pr-workflow/example-command.json'), JSON.stringify({ schemaVersion: 1, repository: 'sample/public', branch, base: 'development', pr: 43 }));
-        return 'https://github.com/sample/mirror.git';
+          writeFileSync(join(root, '.agent-work/pr-workflow/example-command.json'), JSON.stringify({ schemaVersion: 1, repository: 'sample/public', branch, base: 'main', pr: 43 }));
+        return 'https://github.com/sample/public.git';
       }
       if (command === 'status --porcelain --untracked-files=all') return options.dirty ? ' M file' : '';
       if (command === 'rev-parse HEAD') return currentHead;
       if (args[0] === 'fetch') return '';
       if (args[0] === 'rev-list') return options.behind ? '1 2' : '0 2';
-      if (command === 'merge --no-edit origin/development') {
+      if (command === 'merge --no-edit origin/main') {
         currentHead = 'e'.repeat(40);
         return '';
       }
@@ -73,14 +65,11 @@ async function fixture(t, options = {}) {
           reason: options.reason,
           failedChecks: ready ? (options.readyFailedChecks ?? options.failedChecks) : options.failedChecks,
           reviewPolicy: { decision: (ready ? options.readyDecision : options.decision) ?? 'MERGE_WITHOUT_REVIEW', reason: 'Policy explanation' },
-          submission: { repository: 'sample/mirror', number: 7, head: mirrorHead, sourceHead: currentHead, isDraft: !mirrorReady },
         });
       }
     }
     if (binary === 'gh') {
-      const mirror = args.some(arg => arg.includes('sample/mirror'));
       if (args[0] === 'api') {
-        if (args.at(-1).includes('/annotations')) return JSON.stringify([[{ message: options.annotation }]]);
         const metadata = {
           id: ready && time >= (options.metadataDelay ?? 0) ? 2 : 1,
           name: 'pr-metadata',
@@ -91,46 +80,33 @@ async function fixture(t, options = {}) {
         };
         return JSON.stringify([
           {
-            check_runs: mirror
-              ? [
-                  {
-                    id: 88,
-                    name: 'build',
-                    status: 'completed',
-                    conclusion: 'failure',
-                    output: { summary: options.mirrorFailure ?? 'Account billing error: spending limit reached', annotations_count: options.annotation ? 1 : 0 },
-                  },
-                ]
-              : [metadata],
+            check_runs: [metadata],
           },
         ]);
       }
       if (args[1] === 'ready') {
-        if (!mirror) ready = true;
-        else mirrorReady = true;
+        ready = true;
         return '';
       }
       if (args[1] === 'merge') {
-        if (mirror && options.mirrorMergeError) throw new Error('Mirror merge rejected');
-        merged.push(mirror ? 'mirror' : 'public');
+        merged.push('public');
         return '';
       }
       if (args[1] === 'view') {
-        if (!mirror) publicViews++;
+        publicViews++;
         return JSON.stringify({
-          number: mirror ? 7 : 42,
+          number: 42,
           headRefName: branch,
-          baseRefName: 'development',
-          headRefOid: mirror ? mirrorHead : currentHead,
-          state: merged.includes(mirror ? 'mirror' : 'public') ? 'MERGED' : 'OPEN',
-          isDraft: mirror ? !mirrorReady : !ready,
+          baseRefName: 'main',
+          headRefOid: currentHead,
+          state: merged.includes('public') ? 'MERGED' : 'OPEN',
+          isDraft: !ready,
           mergeable: 'MERGEABLE',
           mergeStateStatus: 'CLEAN',
           title: `${branch}: implement example`,
           body: 'Existing PR description',
-          mergeCommit: { oid: mirror ? mirrorMerge : publicMerge },
-          ...(mirror && options.mirrorDrift ? { headRefOid: 'f'.repeat(40) } : {}),
-          ...(!mirror && options.publicDrift && publicViews > 1 ? { headRefOid: 'f'.repeat(40) } : {}),
+          mergeCommit: { oid: publicMerge },
+          ...(options.publicDrift && publicViews > 1 ? { headRefOid: 'f'.repeat(40) } : {}),
         });
       }
     }
@@ -142,7 +118,7 @@ async function fixture(t, options = {}) {
     merged,
     elapsed: () => time,
     run: (...args) =>
-      runMergePair(['--pr', '42', '--authorized-pr', '42', '--root', root, ...args], {
+      runMergePr(['--pr', '42', '--authorized-pr', '42', '--root', root, ...args], {
         execute,
         now: () => time,
         sleep: async ms => {
@@ -152,7 +128,7 @@ async function fixture(t, options = {}) {
   };
 }
 
-test('authorization replaced while resolving the pair refuses under the lock before effects', async t => {
+test('authorization replaced while resolving origin refuses under the lock before effects', async t => {
   const f = await fixture(t, { replaceRecord: true });
   await assert.rejects(f.run(), /authorization/);
   assert.deepEqual(f.merged, []);
@@ -186,35 +162,14 @@ test('linked or non-regular authorization records refuse before remote IO', asyn
   }
 });
 
-test('non-billing mirror failures block before either merge', async t => {
-  const f = await fixture(t, { mirrorFailure: 'Tests failed: assertion mismatch' });
-  await assert.rejects(f.run(), /Failed mirror checks: build/);
-  assert.deepEqual(f.merged, []);
-});
-
-test('a mirror account-locked annotation permits the merge and is reported', async t => {
-  const f = await fixture(t, { mirrorFailure: 'Workflow could not start', annotation: 'Account locked; contact support' });
-  const result = await f.run();
-  assert.equal(result.status, 'MERGED');
-  assert.match(result.mirror.ci[0].reason, /Account locked/);
-});
-
-test('merges public before mirror with full reviewed heads and reports billing failures and merge commits', async t => {
+test('merges only the pinned public head and confirms its commit', async t => {
   const f = await fixture(t);
-  const result = await f.run();
-  assert.equal(result.status, 'MERGED');
-  assert.deepEqual(f.merged, ['public', 'mirror']);
+  assert.deepEqual(await f.run(), { status: 'MERGED', public: { number: 42, head, mergeCommit: publicMerge } });
+  assert.deepEqual(f.merged, ['public']);
   assert.deepEqual(
-    f.calls.filter(call => call[0] === 'gh' && call[2] === 'merge'),
-    [
-      ['gh', 'pr', 'merge', '42', '--repo', 'sample/public', '--merge', '--match-head-commit', head],
-      ['gh', 'pr', 'merge', '7', '--repo', 'sample/mirror', '--merge', '--match-head-commit', mirrorHead],
-    ],
+    f.calls.filter(c => c[2] === 'merge'),
+    [['gh', 'pr', 'merge', '42', '--repo', 'sample/public', '--merge', '--match-head-commit', head]],
   );
-  assert.equal(result.public.mergeCommit, publicMerge);
-  assert.equal(result.mirror.mergeCommit, mirrorMerge);
-  assert.match(JSON.stringify(result.mirror.ci), /billing/);
-  assert.equal(f.calls.filter(call => call[0] === 'gh' && call[2] === 'ready').length, 2);
 });
 
 test('waits for pending final-head checks and a new pr-metadata run after ready', async t => {
@@ -233,7 +188,7 @@ test('refreshes a behind branch and republishes through push-only workflow befor
   const ready = f.calls.findIndex(call => call[0] === 'gh' && call[2] === 'ready');
   assert.ok(publish > 0 && publish < ready);
   assert.ok(f.calls[publish].includes('push-only'));
-  assert.ok(f.calls.some(call => call.join(' ') === 'git merge --no-edit origin/development'));
+  assert.ok(f.calls.some(call => call.join(' ') === 'git merge --no-edit origin/main'));
 });
 
 test('failed required checks and blocking review decisions stop with named reasons', async t => {
@@ -279,19 +234,12 @@ test('MERGE_AFTER_FIXES permits the merge', async t => {
   assert.equal((await f.run()).status, 'MERGED');
 });
 
-test('changed public or mirror heads refuse before either merge', async t => {
-  for (const options of [{ mirrorDrift: true }, { publicDrift: true }]) {
+test('changed public heads refuse before merge', async t => {
+  for (const options of [{ publicDrift: true }]) {
     const f = await fixture(t, options);
     await assert.rejects(f.run(), /changed|identity/);
     assert.deepEqual(f.merged, []);
   }
-});
-
-test('mirror merge failure reports the completed public merge without retrying', async t => {
-  const f = await fixture(t, { mirrorMergeError: true });
-  await assert.rejects(f.run(), new RegExp(`Public PR 42 merged as ${publicMerge}; mirror merge failed: Mirror merge rejected`));
-  assert.deepEqual(f.merged, ['public']);
-  assert.equal(f.calls.filter(call => call[0] === 'gh' && call[2] === 'merge').length, 2);
 });
 
 test('a pr-metadata failure observed after status stops immediately with its name', async t => {
@@ -301,7 +249,7 @@ test('a pr-metadata failure observed after status stops immediately with its nam
   assert.deepEqual(f.merged, []);
 });
 
-test('already-ready pairs do not require another ready transition', async t => {
+test('already-ready PRs do not require another ready transition', async t => {
   const f = await fixture(t, { initiallyReady: true });
   assert.equal((await f.run()).status, 'MERGED');
   assert.equal(

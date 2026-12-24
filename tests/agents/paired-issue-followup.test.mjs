@@ -6,13 +6,13 @@ import { runIssueFollowup } from '../../scripts/agents/paired-issue-followup.mjs
 import { runIssueCompletion } from '../../scripts/agents/complete-paired-issues.mjs';
 import { completionMarker } from '../../scripts/agents/paired-issue-state.mjs';
 import { ACTIVE_POLICY_ID, POLICIES } from '../../scripts/ci/required-checks.mjs';
-import { fixture, markerFor, mergePair, privateRepository, publicRepository, requiredChecks } from './support/complete-paired-issues-fixture.mjs';
+import { fixture, markerFor, mergePr, publicRepository, requiredChecks } from './support/complete-paired-issues-fixture.mjs';
 import { projectFixture } from './support/issue-project-fixture.mjs';
 
 test('closed issues with failed Project Done update remain pending in follow-up', async t => {
   const f = await fixture(t, { loseCloseResponse: false });
   const p = await projectFixture(f.root, f.execute);
-  mergePair(f);
+  mergePr(f);
   await savePairRecord(f);
   p.state.failEdit = true;
   await assert.rejects(runIssueCompletion([...f.args, '--apply'], { execute: p.execute }), /project edit failed/);
@@ -43,16 +43,15 @@ async function savePairRecord(f, key = 'localized-bug') {
       schemaVersion: 1,
       key,
       marker: markerFor(key),
-      targets: { primary: publicRepository, submission: privateRepository },
+      targets: { primary: publicRepository },
       receipts: {
         primary: { number: f.publicIssue.number, url: f.publicIssue.html_url },
-        submission: { number: f.privateIssue.number, url: f.privateIssue.html_url },
       },
     }),
   );
 }
 
-test('unassociated local keys report paired issue state and exact preview command without writes', async t => {
+test('unassociated local keys report public issue state and exact preview command without writes', async t => {
   const f = await fixture(t);
   await savePairRecord(f);
 
@@ -61,8 +60,8 @@ test('unassociated local keys report paired issue state and exact preview comman
   assert.equal(result.items.length, 1);
   assert.equal(result.items[0].status, 'MISSING_ASSOCIATION');
   assert.equal(result.items[0].association, 'NOT_ASSERTED');
-  assert.deepEqual(result.items[0].issues, { primary: 'open', submission: 'open' });
-  assert.deepEqual(result.items[0].issueNumbers, { primary: 11, submission: 23 });
+  assert.deepEqual(result.items[0].issues, { primary: 'open' });
+  assert.deepEqual(result.items[0].issueNumbers, { primary: 11 });
   assert.match(result.items[0].previewCommand, /--key localized-bug --pr 'https:\/\/github\.com\/example\/public\/pull\/7' --evidence-file <evidence\.json>/);
   assert.equal(result.items[0].applyCommand, undefined);
   assert.deepEqual(f.writes, []);
@@ -103,7 +102,7 @@ test('explicit key without evidence requests evidence and never previews or writ
 test('explicit evidence invokes only the existing preview and exact public CI gates control readiness', async t => {
   const f = await fixture(t);
   await savePairRecord(f);
-  mergePair(f);
+  mergePr(f);
   f.checks.pop();
 
   const result = await runIssueFollowup(['--pr', f.prs.primary.url, '--key', 'localized-bug', '--evidence-file', f.evidenceFile, '--root', f.root], { execute: f.execute });
@@ -114,7 +113,6 @@ test('explicit evidence invokes only the existing preview and exact public CI ga
   assert.equal(f.checks.length, requiredChecks.length - 1);
   assert.deepEqual(f.writes, []);
   assert.equal(f.publicIssue.state, 'open');
-  assert.equal(f.privateIssue.state, 'open');
 });
 
 test('open PRs wait and failed exact-head checks are not eligible for apply', async t => {
@@ -127,7 +125,7 @@ test('open PRs wait and failed exact-head checks are not eligible for apply', as
 
   const failed = await fixture(t);
   await savePairRecord(failed);
-  mergePair(failed);
+  mergePr(failed);
   failed.checks[0].conclusion = 'failure';
   const blocked = await runIssueFollowup(['--pr', failed.prs.primary.url, '--key', 'localized-bug', '--evidence-file', failed.evidenceFile, '--root', failed.root], { execute: failed.execute });
   assert.equal(blocked.items[0].status, 'NOT_MET');
@@ -136,10 +134,10 @@ test('open PRs wait and failed exact-head checks are not eligible for apply', as
   assert.deepEqual(failed.writes, []);
 });
 
-test('merged paired PRs with all current successful public exact-head checks are preview eligible only', async t => {
+test('merged PRed PRs with all current successful public exact-head checks are preview eligible only', async t => {
   const f = await fixture(t);
   await savePairRecord(f);
-  mergePair(f);
+  mergePr(f);
 
   const result = await runIssueFollowup(['--pr', f.prs.primary.url, '--key', 'localized-bug', '--evidence-file', f.evidenceFile, '--root', f.root], { execute: f.execute });
 
@@ -150,20 +148,18 @@ test('merged paired PRs with all current successful public exact-head checks are
   assert.match(result.items[0].nextStep, /review the acceptance evidence yourself/i);
   assert.deepEqual(f.writes, []);
   assert.equal(f.publicIssue.state, 'open');
-  assert.equal(f.privateIssue.state, 'open');
 });
 
-test('partial issue closure is surfaced for recovery and does not repeat remote effects', async t => {
+test('interrupted comment publication is surfaced for recovery and does not repeat remote effects', async t => {
   const f = await fixture(t);
   await savePairRecord(f);
-  mergePair(f);
+  mergePr(f);
   assert.equal((await runIssueCompletion(f.args, { execute: f.execute })).status, 'READY_TO_COMPLETE');
   const completionPath = join(f.root, '.agent-work', 'paired-issue-completion', 'localized-bug.json');
   const completion = JSON.parse(await readFile(completionPath, 'utf8'));
   completion.applyStarted = true;
-  completion.progress.primary.closed = true;
+  completion.progress.primary.commentIntent = true;
   await writeFile(completionPath, JSON.stringify(completion));
-  f.publicIssue.state = 'closed';
 
   const result = await runIssueFollowup(['--pr', f.prs.primary.url, '--key', 'localized-bug', '--evidence-file', f.evidenceFile, '--root', f.root], { execute: f.execute });
 
@@ -171,7 +167,7 @@ test('partial issue closure is surfaced for recovery and does not repeat remote 
   assert.equal(result.items[0].previewStatus, 'READY_TO_COMPLETE');
   assert.match(result.items[0].applyCommand, /--apply$/);
   assert.equal(result.items[0].completionState, 'RECOVER_PARTIAL');
-  assert.deepEqual(result.items[0].issues, { primary: 'closed', submission: 'open' });
+  assert.deepEqual(result.items[0].issues, { primary: 'open' });
   assert.deepEqual(f.writes, []);
 });
 
@@ -187,17 +183,15 @@ test('a retained different PR association is not retargeted or previewed', async
       key: 'localized-bug',
       issueMarker: markerFor('localized-bug'),
       completionMarker: completionMarker(publicRepository, 'localized-bug'),
-      targets: { primary: publicRepository, submission: privateRepository },
+      targets: { primary: publicRepository },
       issues: {
         primary: { number: 11, url: f.publicIssue.html_url },
-        submission: { number: 23, url: f.privateIssue.html_url },
       },
       resolvingPr: {
-        primary: { repository: publicRepository, number: 7, url: f.prs.primary.url, branch: 'feat/tooling-example', base: 'development' },
-        submission: { repository: privateRepository, number: 9, url: f.prs.submission.url, branch: 'feat/tooling-example', base: 'development' },
+        primary: { repository: publicRepository, number: 7, url: f.prs.primary.url, branch: 'feat/tooling-example', base: 'main' },
       },
       evidenceSha256: 'a'.repeat(64),
-      progress: { primary: {}, submission: {} },
+      progress: { primary: {} },
     }),
   );
 

@@ -15,7 +15,7 @@ const enforcement = new Set([
   'scripts/agents/verification-receipt.mjs',
   'scripts/agents/pr-workflow-status.mjs',
   'scripts/agents/pr-workflow.mjs',
-  'scripts/agents/merge-pair.mjs',
+  'scripts/agents/merge-pr.mjs',
 ]);
 const protectedPath = path => guarded.test(path) || enforcement.has(path);
 export function relevant(paths) {
@@ -42,14 +42,18 @@ export function protectedChanges(fields, base = 'HEAD', head = '') {
   }
   return changed;
 }
-export function approved(reviews, head, author) {
-  const latest = new Map();
-  for (const r of reviews) {
-    const login = r.user?.login?.toLowerCase();
-    if (!login || !author || r.user.type !== 'User' || login === author.toLowerCase() || !['MEMBER', 'OWNER', 'COLLABORATOR'].includes(r.author_association) || r.commit_id !== head) continue;
-    if (['APPROVED', 'DISMISSED', 'CHANGES_REQUESTED'].includes(r.state)) latest.set(login, r.state);
-  }
-  return [...latest.values()].includes('APPROVED');
+// GitHub disallows approving your own review. The PR author signs off in a
+// standalone PR conversation comment, explicitly naming the reviewed commit.
+export function approved(comments, head, author) {
+  if (!author || !/^[a-f0-9]{40}$/.test(head)) return false;
+  const decision = comments.findLast(
+    c =>
+      c.user?.type === 'User' &&
+      c.user.login?.toLowerCase() === author.toLowerCase() &&
+      ['OWNER', 'MEMBER', 'COLLABORATOR'].includes(c.author_association) &&
+      [`/approve-e2e ${head}`, `/revoke-e2e ${head}`].includes(c.body?.trim()),
+  );
+  return decision?.body.trim() === `/approve-e2e ${head}`;
 }
 const git = (...args) => execFileSync('git', args, { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
 function changes(...args) {
@@ -86,11 +90,12 @@ function ci() {
   const fields = changes(pr.base.sha + '...' + pr.head.sha);
   const files = protectedChanges(fields, git('merge-base', pr.base.sha, pr.head.sha).trim(), pr.head.sha);
   if (files.length) {
-    const pages = execFileSync('gh', ['api', '--paginate', '--slurp', 'repos/' + process.env.GITHUB_REPOSITORY + '/pulls/' + pr.number + '/reviews?per_page=100'], {
+    const pages = execFileSync('gh', ['api', '--paginate', '--slurp', 'repos/' + process.env.GITHUB_REPOSITORY + '/issues/' + pr.number + '/comments?per_page=100'], {
       encoding: 'utf8',
       maxBuffer: 16 * 1024 * 1024,
     });
-    if (!approved(JSON.parse(pages).flat(), pr.head.sha, pr.user.login)) throw Error('Protected E2E changes require independent approval of this commit. Re-run after review.');
+    if (!approved(JSON.parse(pages).flat(), pr.head.sha, pr.user.login))
+      throw Error(`The PR author must review protected E2E changes and comment /approve-e2e ${pr.head.sha} before rerunning this job.`);
   }
   appendFileSync(process.env.GITHUB_OUTPUT, 'relevant=' + relevant(fields.filter((_, i) => i % 2)) + '\n');
 }

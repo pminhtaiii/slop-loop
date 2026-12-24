@@ -17,7 +17,7 @@ function git(root, args) {
 }
 
 export function checkRepository(root, base) {
-  const revision = base ?? git(root, ['merge-base', 'HEAD', `origin/${process.env.GITHUB_BASE_REF || 'development'}`]).trim();
+  const revision = base ?? git(root, ['merge-base', 'HEAD', `origin/${process.env.GITHUB_BASE_REF || 'main'}`]).trim();
   const basePaths = git(root, ['ls-tree', '-rz', '--name-only', revision]).split('\0').filter(Boolean);
   const paths = git(root, ['ls-files', '-z', '--cached', '--others', '--exclude-standard'])
     .split('\0')

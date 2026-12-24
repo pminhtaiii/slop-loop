@@ -9,11 +9,9 @@ import { runPairedIssues } from '../../scripts/agents/paired-issues.mjs';
 import { projectFixture } from './support/issue-project-fixture.mjs';
 
 const publicRepository = 'example/public';
-const privateRepository = 'course/private';
 const publicUrl = 'https://github.com/' + publicRepository;
-const privateUrl = 'https://github.com/' + privateRepository;
 
-test('configured publication assigns the invoking human on both issues and preserves one project item', async t => {
+test('configured publication assigns the invoking human on the public issue and preserves one project item', async t => {
   const root = await workspace(t);
   const bodyFile = join(root, 'request.md');
   await writeFile(bodyFile, 'A complete ticket.');
@@ -22,20 +20,15 @@ test('configured publication assigns the invoking human on both issues and prese
   const configured = { ...client, execute: project.execute };
   const result = await publish(root, bodyFile, configured);
   assert.equal(result.status, 'PUBLISHED');
-  assert.deepEqual(
-    [...project.state.assignments.entries()],
-    [
-      [publicRepository, 'driver'],
-      [privateRepository, 'driver'],
-    ],
-  );
-  assert.deepEqual([...project.state.items.keys()], [result.submission.url]);
+  assert.equal(Object.hasOwn(result, 'submission'), false);
+  assert.deepEqual([...project.state.assignments.entries()], [[publicRepository, 'driver']]);
+  assert.deepEqual([...project.state.items.keys()], [result.primary.url]);
   await publish(root, bodyFile, configured);
   assert.deepEqual(project.state.writes, ['add']);
-  assert.equal(project.state.items.get(result.submission.url).fieldValueByName.optionId, 'progress');
+  assert.equal(project.state.items.get(result.primary.url).fieldValueByName.optionId, 'progress');
 });
 
-test('project access failure refuses publication before creating either issue', async t => {
+test('project access failure refuses publication before creating the issue', async t => {
   const root = await workspace(t);
   const bodyFile = join(root, 'request.md');
   await writeFile(bodyFile, 'A complete ticket.');
@@ -52,13 +45,6 @@ async function workspace(t) {
   t.after(() => rm(root, { recursive: true, force: true }));
   const initialized = spawnSync('git', ['init', '--initial-branch=main'], { cwd: root, encoding: 'utf8' });
   assert.equal(initialized.status, 0, initialized.stderr);
-  await writeFile(
-    join(root, 'publication-targets.json'),
-    JSON.stringify({
-      schemaVersion: 1,
-      submission: { remote: 'submission', base: 'development' },
-    }),
-  );
   return root;
 }
 
@@ -69,18 +55,13 @@ function github(options = {}) {
       issues: [],
       labels: options.publicLabels ?? [],
     },
-    [privateRepository]: {
-      metadata: { nameWithOwner: privateRepository, visibility: 'PRIVATE', viewerPermission: 'WRITE', hasIssuesEnabled: true },
-      issues: [],
-      labels: options.privateLabels ?? [],
-    },
   };
   const calls = [];
   const writes = [];
-  const nextNumber = { [publicRepository]: 1, [privateRepository]: 1 };
+  const nextNumber = { [publicRepository]: 1 };
   const execute = (binary, args, cwd, timeout) => {
     assert.equal(typeof timeout, 'number', 'injected command timeouts are numeric');
-    if (binary === 'git') return args[2] === 'origin' ? publicUrl + '.git' : privateUrl + '.git';
+    if (binary === 'git') return args[2] === 'origin' ? publicUrl + '.git' : assert.fail('Unexpected remote');
     assert.equal(binary, 'gh');
     calls.push([...args]);
     if (args[0] === 'repo' && args[1] === 'view') {
@@ -150,14 +131,14 @@ async function publish(root, bodyFile, githubClient, options = {}) {
   return runPairedIssues(args, { execute: githubClient.execute });
 }
 
-test('publishing a paired ticket recovers both issues after a lost private create response', async t => {
+test('publishing a ticket recovers after a lost public create response', async t => {
   const root = await workspace(t);
   const bodyFile = join(root, 'request.md');
   await writeFile(bodyFile, 'First line\nsecond line\n');
   let lostResponse = true;
   const client = github({
     afterCreate(repositoryName) {
-      if (repositoryName === privateRepository && lostResponse) {
+      if (repositoryName === publicRepository && lostResponse) {
         lostResponse = false;
         throw new Error('response lost after remote create');
       }
@@ -168,13 +149,10 @@ test('publishing a paired ticket recovers both issues after a lost private creat
   const result = await publish(root, bodyFile, client);
 
   assert.equal(client.repositories[publicRepository].issues.length, 1);
-  assert.equal(client.repositories[privateRepository].issues.length, 1);
   assert.equal(result.primary.number, 1);
-  assert.equal(result.submission.number, 1);
   assert.match(result.primary.url, /example\/public\/issues\/1$/);
-  assert.match(result.submission.url, /course\/private\/issues\/1$/);
   assert.ok(client.repositories[publicRepository].issues[0].body.startsWith('First line\nsecond line\n'));
-  assert.equal(client.writes.filter(write => write.kind === 'create').length, 2);
+  assert.equal(client.writes.filter(write => write.kind === 'create').length, 1);
 });
 
 test('remote marker recovery avoids duplicate creation when the local receipt is missing', async t => {
@@ -188,25 +166,23 @@ test('remote marker recovery avoids duplicate creation when the local receipt is
   const result = await publish(root, bodyFile, client);
 
   assert.equal(client.repositories[publicRepository].issues.length, 1);
-  assert.equal(client.repositories[privateRepository].issues.length, 1);
-  assert.equal(client.writes.filter(write => write.kind === 'create').length, 2);
-  assert.equal(client.writes.filter(write => write.kind === 'edit').length, 2);
+  assert.equal(client.writes.filter(write => write.kind === 'create').length, 1);
+  assert.equal(client.writes.filter(write => write.kind === 'edit').length, 1);
   assert.equal(result.primary.number, 1);
-  assert.equal(result.submission.number, 1);
 });
 
-test('the same key updates both issues and adds the requested canonical label without removing existing labels', async t => {
+test('the same key updates the public issue and adds the requested canonical label without removing existing labels', async t => {
   const root = await workspace(t);
   const bodyFile = join(root, 'request.md');
   const client = github();
   await writeFile(bodyFile, 'Original body.');
   await publish(root, bodyFile, client);
-  for (const repositoryName of [publicRepository, privateRepository]) client.repositories[repositoryName].issues[0].state = 'closed';
+  for (const repositoryName of [publicRepository]) client.repositories[repositoryName].issues[0].state = 'closed';
   await writeFile(bodyFile, 'Updated body.\n');
 
   const result = await publish(root, bodyFile, client, { title: 'Updated title', label: 'ready-for-agent' });
 
-  for (const repositoryName of [publicRepository, privateRepository]) {
+  for (const repositoryName of [publicRepository]) {
     const issue = client.repositories[repositoryName].issues[0];
     assert.equal(issue.title, 'Updated title');
     assert.match(issue.body, /^Updated body\./);
@@ -214,7 +190,6 @@ test('the same key updates both issues and adds the requested canonical label wi
     assert.deepEqual(issue.labels.map(label => label.name).sort(), ['needs-triage', 'ready-for-agent']);
   }
   assert.equal(result.primary.number, 1);
-  assert.equal(result.submission.number, 1);
 });
 
 test('the public issue body never contains the private repository identity or URL', async t => {
@@ -227,25 +202,24 @@ test('the public issue body never contains the private repository identity or UR
 
   const body = client.repositories[publicRepository].issues[0].body;
   assert.doesNotMatch(body, /course\/private|github\.com\/course\/private/i);
-  assert.match(client.repositories[privateRepository].issues[0].body, /https:\/\/github\.com\/example\/public\/issues\/1/);
 });
 
-test('the private repository preflight is checked before any label or issue writes', async t => {
+test('the public repository preflight is checked before any label or issue writes', async t => {
   const root = await workspace(t);
   const bodyFile = join(root, 'request.md');
   await writeFile(bodyFile, 'Request.');
-  const client = github({ metadata: { [privateRepository]: { visibility: 'PUBLIC' } } });
+  const client = github({ metadata: { [publicRepository]: { visibility: 'PRIVATE' } } });
 
-  await assert.rejects(publish(root, bodyFile, client), /must be private/);
+  await assert.rejects(publish(root, bodyFile, client), /must be public/);
 
-  assert.equal(client.calls.filter(args => args[0] === 'repo' && args[1] === 'view').length, 2);
+  assert.equal(client.calls.filter(args => args[0] === 'repo' && args[1] === 'view').length, 1);
   assert.equal(client.writes.length, 0);
 });
 
-test('write permission and enabled issues are required in both repositories', async t => {
+test('write permission and enabled issues are required in the public repository', async t => {
   for (const invalid of [
     { repository: publicRepository, metadata: { viewerPermission: 'READ' }, message: /Write permission/ },
-    { repository: privateRepository, metadata: { hasIssuesEnabled: false }, message: /Issues must be enabled/ },
+    { repository: publicRepository, metadata: { hasIssuesEnabled: false }, message: /Issues must be enabled/ },
   ]) {
     const root = await workspace(t);
     const bodyFile = join(root, 'request.md');
@@ -254,9 +228,21 @@ test('write permission and enabled issues are required in both repositories', as
 
     await assert.rejects(publish(root, bodyFile, client), invalid.message);
 
-    assert.equal(client.calls.filter(args => args[0] === 'repo' && args[1] === 'view').length, 2);
+    assert.equal(client.calls.filter(args => args[0] === 'repo' && args[1] === 'view').length, 1);
     assert.equal(client.writes.length, 0);
   }
+});
+
+test('a pull request carrying the issue marker cannot be adopted or duplicated', async t => {
+  const root = await workspace(t);
+  const bodyFile = join(root, 'request.md');
+  await writeFile(bodyFile, 'Request.');
+  const client = github();
+  await publish(root, bodyFile, client);
+  client.repositories[publicRepository].issues[0].pull_request = { url: publicUrl + '/pull/1' };
+  client.writes.length = 0;
+  await assert.rejects(publish(root, bodyFile, client), /pull request/i);
+  assert.deepEqual(client.writes, []);
 });
 
 test('duplicate remote markers fail before any writes', async t => {
@@ -298,18 +284,10 @@ test('changed local target identity and incomplete issue pagination fail before 
   const client = github();
   await publish(root, bodyFile, client);
   client.writes.length = 0;
-  const configPath = join(root, 'publication-targets.json');
-  await writeFile(
-    configPath,
-    JSON.stringify({
-      schemaVersion: 1,
-      submission: { remote: 'submission', base: 'development' },
-    }),
-  );
   const changedClient = {
     ...client,
     execute: (binary, args, cwd, timeout) => {
-      if (binary === 'git' && args[2] === 'submission') return 'https://github.com/course/changed.git';
+      if (binary === 'git' && args[2] === 'origin') return 'https://github.com/course/changed.git';
       return client.execute(binary, args, cwd, timeout);
     },
   };
@@ -321,15 +299,10 @@ test('changed local target identity and incomplete issue pagination fail before 
   assert.equal(incomplete.writes.length, 0);
 });
 
-test('invalid labels and public bodies containing private identity are rejected before remote calls', async t => {
+test('invalid labels are rejected before remote calls', async t => {
   const root = await workspace(t);
   const bodyFile = join(root, 'request.md');
-  await writeFile(bodyFile, 'See https://github.com/course/private/issues/4.');
   const client = github();
-
-  await assert.rejects(publish(root, bodyFile, client), /private repository identity/);
-  assert.equal(client.calls.length, 0);
-
   await writeFile(bodyFile, 'Safe body.');
   await assert.rejects(publish(root, bodyFile, client, { label: 'priority' }), /canonical triage label/);
   assert.equal(client.calls.length, 0);

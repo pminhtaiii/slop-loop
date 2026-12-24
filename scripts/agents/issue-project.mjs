@@ -31,7 +31,7 @@ export async function loadIssueProject(repo, call, expectedSha256) {
     !Number.isSafeInteger(config.number) ||
     config.number < 1 ||
     !/^PVT_[\w-]+$/.test(config.id ?? '') ||
-    !['primary', 'submission'].includes(config.side) ||
+    config.side !== 'primary' ||
     !config.statusField?.trim() ||
     !config.doneStatus?.trim()
   ) {

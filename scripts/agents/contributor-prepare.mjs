@@ -118,7 +118,7 @@ function livePullRequest(repo, branch, localHead, call) {
   if (!current.length) return { pullRequest: { state: 'NONE', number: null, url: null, repository: repositoryName }, blocker: null };
 
   const pr = current[0];
-  if (!Number.isInteger(pr.number) || !['OPEN', 'CLOSED', 'MERGED'].includes(pr.state) || pr.baseRefName !== 'development')
+  if (!Number.isInteger(pr.number) || !['OPEN', 'CLOSED', 'MERGED'].includes(pr.state) || pr.baseRefName !== 'main')
     throw new Error('Live PR identity or base is incomplete; inspect it before editing.');
   const pullRequest = { state: pr.mergedAt ? 'MERGED' : pr.state, number: pr.number, url: pr.url ?? null, repository: repositoryName, head: pr.headRefOid ?? null, base: pr.baseRefName };
   if (pullRequest.state !== 'OPEN') return { pullRequest, blocker: null };
@@ -302,7 +302,7 @@ export async function contributorPrepare(args, dependencies = {}) {
     navigation: 'context/active_task.md',
     workflow: 'context/workflow.md',
     task: values.task ? `active-task:${values.owner}/${values.task}` : null,
-    freshness: preflight.behind > 0 ? 'behind-development' : 'current-with-development',
+    freshness: preflight.behind > 0 ? 'behind-main' : 'current-with-main',
   };
   const blockers = [...preflight.blockers];
   let pullRequest = { state: 'UNKNOWN', number: null, url: null, repository: null };

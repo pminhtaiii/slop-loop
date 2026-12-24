@@ -1,3 +1,4 @@
+// The historical CLI and marker names preserve stable-key recovery for public issues.
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile, unlink } from 'node:fs/promises';
@@ -15,7 +16,6 @@ export const labels = {
   wontfix: { color: 'ffffff', description: 'Will not be actioned.' },
 };
 const usage = 'Usage: node scripts/agents/paired-issues.mjs publish --key <stable-slug> --title <title> --body-file <file> [--label <canonical-label>|none] [--root <checkout>]';
-const sides = ['primary', 'submission'];
 const defaultRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 
 function execute(binary, args, cwd, timeout = 30_000) {
@@ -100,26 +100,20 @@ function issueUrl(repositoryName, issue) {
 }
 
 function validateRecord(record, key, marker, targets) {
-  if (!record || typeof record !== 'object' || Array.isArray(record) || record.schemaVersion !== 1 || record.key !== key || record.marker !== marker)
-    throw new Error('Paired issue record has a mismatched stable-key identity.');
-  if (!record.targets || sides.some(side => typeof record.targets[side] !== 'string')) throw new Error('Paired issue record has invalid target identities.');
-  if (sides.some(side => record.targets[side].toLowerCase() !== targets[side].repository.toLowerCase()))
-    throw new Error('Paired publication targets changed; restore their configuration or reconcile the retained record.');
-  if (!record.receipts || sides.some(side => !Object.hasOwn(record.receipts, side))) throw new Error('Paired issue record has invalid receipts.');
+  if (!record || typeof record !== 'object' || Array.isArray(record) || record.schemaVersion !== 1 || record.key !== key) throw new Error('Public issue record has a mismatched stable-key identity.');
+  if (!record.targets || typeof record.targets.primary !== 'string') throw new Error('Public issue record has invalid target identities.');
+  if (record.targets.primary.toLowerCase() !== targets.primary.repository.toLowerCase()) throw new Error('Public issue targets changed. Reconcile the retained record.');
+  if (record.marker !== marker) throw new Error('Public issue record has a mismatched stable-key marker.');
+  if (!record.receipts || !Object.hasOwn(record.receipts, 'primary')) throw new Error('Public issue record has invalid receipts.');
 }
 
 function validatePreflight(side, target, data) {
-  const expectedVisibility = side === 'primary' ? 'PUBLIC' : 'PRIVATE';
+  const expectedVisibility = 'PUBLIC';
   if (!data || typeof data !== 'object' || data.nameWithOwner?.toLowerCase() !== target.repository.toLowerCase())
     throw new Error('GitHub repository identity does not match the configured ' + side + ' target.');
   if (data.visibility !== expectedVisibility) throw new Error('The ' + side + ' repository must be ' + expectedVisibility.toLowerCase() + '.');
   if (data.hasIssuesEnabled !== true) throw new Error('Issues must be enabled for the ' + side + ' repository.');
   if (!['WRITE', 'MAINTAIN', 'ADMIN'].includes(data.viewerPermission)) throw new Error('Write permission is required for the ' + side + ' repository.');
-}
-
-function containsPrivateIdentity(text, repositoryName) {
-  const normalized = text.toLowerCase();
-  return normalized.includes(repositoryName.toLowerCase()) || normalized.includes(encodeURIComponent(repositoryName).toLowerCase());
 }
 
 function ensureReceipt(recorded, discovered, side) {
@@ -130,10 +124,10 @@ function ensureReceipt(recorded, discovered, side) {
   return discovered;
 }
 
-function joinedBody(body, sections, marker) {
+function joinedBody(body, marker) {
   const newline = body.match(/\r\n|\n|\r/)?.[0] ?? '\n';
   const separator = body.endsWith('\n') || body.endsWith('\r') ? newline : newline + newline;
-  return body + separator + [...sections, marker].join(newline);
+  return body + separator + marker;
 }
 
 async function withBodyFile(directory, body, operation) {
@@ -177,12 +171,8 @@ export async function runPairedIssues(args, dependencies = {}) {
   const call = (binary, argv, timeout = 30_000) => (dependencies.execute ?? execute)(binary, argv, repo.root, timeout);
   const targetExecute = (binary, argv, cwd, timeout) => (dependencies.execute ?? execute)(binary, argv, cwd, timeout);
   const targets = await publicationTargets(repo, targetExecute);
-  if (!targets) throw new Error('Paired issue publication requires publication-targets.json.');
   const project = await loadIssueProject(repo, targetExecute);
   const assignee = project ? authenticatedAssignee(repo, targetExecute) : null;
-  if (containsPrivateIdentity(body, targets.submission.repository) || containsPrivateIdentity(values.title, targets.submission.repository)) {
-    throw new Error('Public issue content must not include the private repository identity.');
-  }
   const marker = markerFor(targets.primary.repository, values.key);
   const store = await dataDirectory(repo, 'paired-issues');
   const recordPath = resolve(store, values.key + '.json');
@@ -199,90 +189,65 @@ export async function runPairedIssues(args, dependencies = {}) {
         schemaVersion: 1,
         key: values.key,
         marker,
-        targets: { primary: targets.primary.repository, submission: targets.submission.repository },
-        receipts: { primary: null, submission: null },
+        targets: { primary: targets.primary.repository },
+        receipts: { primary: null },
       };
     }
 
-    const metadata = Object.fromEntries(
-      await Promise.all(
-        sides.map(async side => [
-          side,
-          json(call('gh', ['repo', 'view', targets[side].repository, '--json', 'nameWithOwner,visibility,viewerPermission,hasIssuesEnabled']), targets[side].repository + ' repository'),
-        ]),
-      ),
-    );
-    for (const side of sides) validatePreflight(side, targets[side], metadata[side]);
-
-    const found = Object.fromEntries(
-      sides.map(side => {
-        const matches = issueList(call, targets[side]).filter(issue => !issue.pull_request && markerMatches(issue, marker));
-        if (matches.length > 1) throw new Error('Multiple issues contain the stable marker in the ' + side + ' repository.');
-        return [side, matches[0] ? issueUrl(targets[side].repository, matches[0]) : null];
-      }),
-    );
-    for (const side of sides) record.receipts[side] = ensureReceipt(record.receipts[side], found[side], side);
-
-    const availableLabels = values.label === 'none' ? {} : Object.fromEntries(sides.map(side => [side, labelList(call, targets[side])]));
+    const target = targets.primary;
+    const metadata = json(call('gh', ['repo', 'view', target.repository, '--json', 'nameWithOwner,visibility,viewerPermission,hasIssuesEnabled']), target.repository + ' repository');
+    validatePreflight('primary', target, metadata);
+    const matches = issueList(call, target).filter(issue => markerMatches(issue, marker));
+    if (matches.some(issue => issue.pull_request)) throw new Error('The stable marker belongs to a pull request.');
+    if (matches.length > 1) throw new Error('Multiple issues contain the stable marker in the public repository.');
+    const found = matches[0] ? issueUrl(target.repository, matches[0]) : null;
+    record.receipts.primary = ensureReceipt(record.receipts.primary, found, 'primary');
     const labelInfo = labels[values.label];
     record.intent = { title: values.title, label: values.label, bodySha256: createHash('sha256').update(body).digest('hex') };
     record.updatedAt = new Date().toISOString();
     await atomicWrite(recordPath, JSON.stringify(record, null, 2) + '\n');
 
-    for (const side of sides) {
-      if (values.label !== 'none' && !availableLabels[side].some(label => label?.name === values.label)) {
-        call('gh', ['label', 'create', values.label, '--repo', targets[side].repository, '--color', labelInfo.color, '--description', labelInfo.description]);
-      }
+    if (values.label !== 'none' && !labelList(call, target).some(label => label?.name === values.label)) {
+      call('gh', ['label', 'create', values.label, '--repo', target.repository, '--color', labelInfo.color, '--description', labelInfo.description]);
     }
 
-    const publishOne = async (side, issueBody) => {
-      const target = targets[side];
-      let receipt = record.receipts[side];
-      await withBodyFile(store, issueBody, async bodyPath => {
-        if (receipt) {
-          call('gh', [
-            'issue',
-            'edit',
-            String(receipt.number),
-            '--repo',
-            target.repository,
-            '--title',
-            values.title,
-            '--body-file',
-            bodyPath,
-            ...(values.label === 'none' ? [] : ['--add-label', values.label]),
-          ]);
-        } else {
-          receipt = createReceipt(
-            call('gh', ['issue', 'create', '--repo', target.repository, '--title', values.title, '--body-file', bodyPath, ...(values.label === 'none' ? [] : ['--label', values.label])]),
-            target.repository,
-          );
-        }
-      });
-      record.receipts[side] = receipt;
-      record.updatedAt = new Date().toISOString();
-      await atomicWrite(recordPath, JSON.stringify(record, null, 2) + '\n');
-      return receipt;
-    };
-
-    const primary = await publishOne('primary', joinedBody(body, [], marker));
-    const submission = await publishOne('submission', joinedBody(body, ['Public counterpart: ' + primary.url], marker));
-    if (project) {
-      for (const side of sides) {
-        const receipt = record.receipts[side];
-        call('gh', ['issue', 'edit', String(receipt.number), '--repo', targets[side].repository, '--add-assignee', assignee]);
-        const assigned = json(call('gh', ['issue', 'view', String(receipt.number), '--repo', targets[side].repository, '--json', 'assignees']), 'issue assignees');
-        if (!assigned.assignees?.some(user => user.login?.toLowerCase() === assignee.toLowerCase())) throw new Error('Ticket assignee was not confirmed; retry publication.');
+    let receipt = record.receipts.primary;
+    await withBodyFile(store, joinedBody(body, marker), async bodyPath => {
+      if (receipt) {
+        call('gh', [
+          'issue',
+          'edit',
+          String(receipt.number),
+          '--repo',
+          target.repository,
+          '--title',
+          values.title,
+          '--body-file',
+          bodyPath,
+          ...(values.label === 'none' ? [] : ['--add-label', values.label]),
+        ]);
+      } else {
+        receipt = createReceipt(
+          call('gh', ['issue', 'create', '--repo', target.repository, '--title', values.title, '--body-file', bodyPath, ...(values.label === 'none' ? [] : ['--label', values.label])]),
+          target.repository,
+        );
       }
-      const item = syncProjectItem(repo, targetExecute, project, record.receipts[project.side].url);
+    });
+    record.receipts.primary = receipt;
+    record.updatedAt = new Date().toISOString();
+    await atomicWrite(recordPath, JSON.stringify(record, null, 2) + '\n');
+    if (project) {
+      call('gh', ['issue', 'edit', String(receipt.number), '--repo', target.repository, '--add-assignee', assignee]);
+      const assigned = json(call('gh', ['issue', 'view', String(receipt.number), '--repo', target.repository, '--json', 'assignees']), 'issue assignees');
+      if (!assigned.assignees?.some(user => user.login?.toLowerCase() === assignee.toLowerCase())) throw new Error('Ticket assignee was not confirmed; retry publication.');
+      const item = syncProjectItem(repo, targetExecute, project, receipt.url);
       record.project = { ...project, assignee, itemId: item.id };
       await atomicWrite(recordPath, JSON.stringify(record, null, 2) + '\n');
     }
     return {
       status: 'PUBLISHED',
       key: values.key,
-      primary: { repository: targets.primary.repository, ...primary },
-      submission: { repository: targets.submission.repository, ...submission },
+      primary: { repository: targets.primary.repository, ...receipt },
     };
   });
 }

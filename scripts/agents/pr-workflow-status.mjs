@@ -16,7 +16,7 @@ export function assess({ head, pr, checks, convention, publicationMode, studio =
   }
   if (pr.reviews.pageInfo.hasPreviousPage || pr.reviewThreads.pageInfo.hasNextPage) return { ...result, status: 'BLOCKED', reason: 'Review data exceeds the bounded page; inspect manually.' };
   result.unresolved = pr.reviewThreads.nodes.filter(thread => !thread.isResolved);
-  if (pr.mergeable === 'CONFLICTING' || pr.mergeStateStatus === 'BEHIND') return { ...result, status: 'BLOCKED', reason: 'Update the feature branch against development and rerun verification.' };
+  if (pr.mergeable === 'CONFLICTING' || pr.mergeStateStatus === 'BEHIND') return { ...result, status: 'BLOCKED', reason: 'Update the feature branch against main and rerun verification.' };
   const active = createPolicyState(ACTIVE_POLICY_ID).policy;
   // Skipped local suites need remote regression evidence, in addition to the branch-policy checks.
   const policy = publicationMode === 'push-only' ? { ...active, required: [...active.required, 'build', 'contributor-tooling-tests', 'runtime-tests'] } : active;
@@ -62,7 +62,6 @@ export function workflowSummary(record) {
     publishedHead: record.publishedHead,
     pr: record.pr,
     url: record.url,
-    submission: record.submission,
     size: record.size,
     reviewPolicy: record.reviewPolicy ?? null,
     reason: record.reason ?? record.observation?.reason,

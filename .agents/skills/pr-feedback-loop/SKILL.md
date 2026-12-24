@@ -7,21 +7,21 @@ description: Use when preparing, publishing, monitoring, or updating an authoriz
 
 Use the [contributor PR workflow](../../../docs/agents/pr-workflow.md) for authority, branch, size, context-refresh, and human-merge rules. This flow belongs to the coordinator; workers do not write remotely. Register any repair work through the [active-task handoff](../../../context/workflow.md#active-task-handoff) before editing.
 
-When `publication-targets.json` exists, follow [paired publication](../../../docs/agents/paired-publication.md). Publish creates or updates both PRs; link both returned URLs in the app and import a receipt containing both. Retain partial-publication accounting and retry the same command instead of creating a replacement pair. Only the public review PR receives the CodeRabbit request.
+Publish one public PR on origin. Link its URL and retain the app receipt. Retry the same publication after interruption.
 
 ## Publish and monitor
 
-1. Check the task handoff, working tree, immediate base and diff. Follow the [branch and PR conventions](../../../docs/agents/pr-conventions.md) for unnumbered scoped names, matching PR titles, action summaries, descriptions and historical compatibility. Both configured PR bases are development.
+1. Check the task handoff, working tree, immediate base and diff. Follow the [branch and PR conventions](../../../docs/agents/pr-conventions.md) for unnumbered scoped names, matching PR titles, action summaries, descriptions and historical compatibility. The only PR base is main.
 2. Refresh affected context before publishing. Prepare the body from the final diff and verified evidence using the [PR body skill](../pr/SKILL.md).
 3. Commit the scoped work to a clean feature branch, then publish early as a draft. The standard agent path is PR-first: explicit push-only opens both configured PRs, and GitHub Actions runs regression and full suites. Workers, reviewers and the merger retain focused checks. If a local check times out without a concrete result, follow [local timeout escalation](../../../docs/agents/verification-evidence.md#local-timeout-escalation): retain its inconclusive evidence, stop local retries and proceed to this authorized push-only path. Concrete failures remain failures. This repository preference supplies caller selection for push-only; no repeated confirmation is needed.
 
    ```powershell
-   node scripts/agents/pr-workflow.mjs publish --base development --body-file <file> --summary "<short summary>" --mode push-only --reason "Repository PR-first workflow; regression suites run in CI" [--root <checkout>]
+   node scripts/agents/pr-workflow.mjs publish --base main --body-file <file> --summary "<short summary>" --mode push-only --reason "Repository PR-first workflow; regression suites run in CI" [--root <checkout>]
    ```
 
    The local full gate remains available with `publish --mode full` when deliberately requested. The optional background runner retains automatic changed-path selection and may run full local suites; it is not the standard PR-first command. For intentionally started background jobs, follow [yield and resume](../../../docs/agents/pr-workflow.md#yield-and-resume), retaining the job ID and assignment.
 
-   Push-only retains freshness, tracked-artifact, paired identity and recovery checks. Report `localGateStatus: "skipped"` accurately; `publishedHead` does not imply `localVerifiedHead`. Helper defaults, GitHub CI and human merge authority are unchanged.
+   Push-only retains freshness, tracked-artifact, PR identity and recovery checks. Report `localGateStatus: "skipped"` accurately; `publishedHead` does not imply `localVerifiedHead`. Helper defaults, GitHub CI and human merge authority are unchanged.
 
 4. Observe the current local HEAD and matching PR with `status` or bounded `watch`:
 
@@ -30,9 +30,9 @@ When `publication-targets.json` exists, follow [paired publication](../../../doc
    node scripts/agents/pr-workflow.mjs watch [--root <checkout>]
    ```
 
-   Read JSON `status`; exit 0 only means the observation succeeded. Public readiness requires the exact-head checks defined by `scripts/ci/required-checks.mjs` under the applicable policy and no GitHub merge blocker. For pending CI, retain the next action and yield to the public PR watcher or a later user turn. Submission PR identity and source-tree synchronization are verified separately; submission CI is informational and does not trigger readiness, repair, or watch. Unresolved comments remain visible and advisory for the human decision. CodeRabbit approval is advisory and optional, including after fixes. Missing evidence stays waiting or blocked. `inspect-ci.mjs` is a thin `status` alias with no unrelated fallback.
+   Read JSON `status`; exit 0 only means the observation succeeded. Public readiness requires the exact-head checks defined by `scripts/ci/required-checks.mjs` under the applicable policy and no GitHub merge blocker. For pending CI, retain the next action and yield to the public PR watcher or a later user turn. Unresolved comments remain visible and advisory for the human decision. CodeRabbit approval is advisory and optional, including after fixes. Missing evidence stays waiting or blocked. `inspect-ci.mjs` is a thin `status` alias with no unrelated fallback.
 
-   For paired tickets, put the stable key, public resolving-PR URL, and acceptance-evidence path in the completion handoff. Verify every criterion during review, then start `issue-completion-job.mjs start --key <stable-key> --pr <public-PR-URL> --evidence-file <JSON>` from `scripts/agents/` (invoke with `node scripts/agents/issue-completion-job.mjs`). Record its job path and yield; the retained local process waits for both merges and public exact-head CI, then closes that exact pair and marks its project item Done. Inspect job status on resume; report blocked or stopped jobs instead of claiming cleanup. The read-only follow-up remains available for diagnosis. Follow [automatic completion](../../../docs/agents/paired-publication.md#automatic-completion); PR association and closing keywords do not establish acceptance.
+   For public tickets, put the stable key, public resolving-PR URL, and acceptance-evidence path in the completion handoff. Verify every criterion during review, then start `issue-completion-job.mjs start --key <stable-key> --pr <public-PR-URL> --evidence-file <JSON>` from `scripts/agents/` (invoke with `node scripts/agents/issue-completion-job.mjs`). Record its job path and yield; the retained local process waits for the public merge and public exact-head CI, then closes that exact issue and marks any configured project item Done. Inspect job status on resume; report blocked or stopped jobs instead of claiming cleanup. The read-only follow-up remains available for diagnosis. Follow [automatic completion](../../../docs/agents/paired-publication.md#automatic-completion); PR association and closing keywords do not establish acceptance.
 
 ## Repair
 

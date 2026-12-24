@@ -8,12 +8,12 @@ import { select } from '../../scripts/e2e/journeys.mjs';
 
 test('a successful run on another PR with the same SHA cannot authorize completion', async () => {
   const { currentRun } = await import('../../scripts/agents/e2e-completion.mjs');
-  const pr = { number: 8, head: { ref: 'feature', sha: 'abc' }, base: { ref: 'development' } };
+  const pr = { number: 8, head: { ref: 'feature', sha: 'abc' }, base: { ref: 'main' } };
   const run = { path: '.github/workflows/end-to-end.yml', pull_requests: [pr] };
   assert.equal(currentRun([run], pr), run);
   for (const other of [
     { ...pr, number: 7 },
-    { ...pr, base: { ref: 'main' } },
+    { ...pr, base: { ref: 'development' } },
     { ...pr, head: { ref: 'other', sha: 'abc' } },
   ]) {
     assert.equal(currentRun([{ ...run, pull_requests: [other] }], pr), undefined);

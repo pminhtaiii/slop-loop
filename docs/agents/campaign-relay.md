@@ -98,7 +98,7 @@ owner acceptance. Malformed answer JSON is moved to `answer.json.invalid-<timest
 status records `lastAnswerError: unreadable-answer` and keeps waiting for a corrected
 answer. Do not delete or reuse the relay directory.
 
-For `merge-pair`, `--authorized-pr` repeating `--pr` guards against typos. Merge
+For `merge-pr`, `--authorized-pr` repeating `--pr` guards against typos. Merge
 authority comes from the coordinator's explicit per-PR merge instruction plus
 the retained pr-workflow record; the flag itself does not grant authority.
 

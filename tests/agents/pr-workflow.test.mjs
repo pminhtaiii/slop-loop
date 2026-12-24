@@ -14,7 +14,7 @@ const git = (root, ...args) => {
 };
 
 async function setCandidate(f, files) {
-  git(f.root, 'reset', '--hard', 'origin/development');
+  git(f.root, 'reset', '--hard', 'origin/main');
   for (const [path, content] of Object.entries(files)) {
     const file = join(f.root, path);
     await mkdir(dirname(file), { recursive: true });
@@ -40,7 +40,7 @@ async function recordReview(f, head) {
   await writeFile(
     file,
     JSON.stringify({
-      base: git(f.root, 'rev-parse', 'origin/development'),
+      base: git(f.root, 'rev-parse', 'origin/main'),
       head,
       axes: [
         { name: 'standards', findings: [] },
@@ -193,10 +193,7 @@ test('record-review refuses a non-object receipt', async t => {
 test('record-review refuses a receipt that does not name exactly two axes', async t => {
   const f = await checkout(t);
 
-  await assert.rejects(
-    recordRawReview(f, { base: git(f.root, 'rev-parse', 'origin/development'), head: git(f.root, 'rev-parse', 'HEAD'), axes: [{ name: 'standards', findings: [] }] }),
-    /exactly two axes/,
-  );
+  await assert.rejects(recordRawReview(f, { base: git(f.root, 'rev-parse', 'origin/main'), head: git(f.root, 'rev-parse', 'HEAD'), axes: [{ name: 'standards', findings: [] }] }), /exactly two axes/);
 });
 
 test('record-review refuses findings given as a count instead of the findings themselves', async t => {
@@ -204,7 +201,7 @@ test('record-review refuses findings given as a count instead of the findings th
 
   await assert.rejects(
     recordRawReview(f, {
-      base: git(f.root, 'rev-parse', 'origin/development'),
+      base: git(f.root, 'rev-parse', 'origin/main'),
       head: git(f.root, 'rev-parse', 'HEAD'),
       axes: [
         { name: 'standards', findings: 2 },
@@ -238,7 +235,7 @@ test('record-review refuses a receipt whose axis reports are absent', async t =>
 
   await assert.rejects(
     recordRawReview(f, {
-      base: git(f.root, 'rev-parse', 'origin/development'),
+      base: git(f.root, 'rev-parse', 'origin/main'),
       head: git(f.root, 'rev-parse', 'HEAD'),
       axes: [
         { name: 'standards', findings: [] },
@@ -255,7 +252,7 @@ test('record-review refuses an axis name that is not a string', async t => {
 
   await assert.rejects(
     recordRawReview(f, {
-      base: git(f.root, 'rev-parse', 'origin/development'),
+      base: git(f.root, 'rev-parse', 'origin/main'),
       head: git(f.root, 'rev-parse', 'HEAD'),
       axes: [
         { name: 2, findings: [] },
@@ -336,7 +333,7 @@ test('record-review refuses an empty report file', async t => {
 
   await assert.rejects(
     recordRawReview(f, {
-      base: git(f.root, 'rev-parse', 'origin/development'),
+      base: git(f.root, 'rev-parse', 'origin/main'),
       head: git(f.root, 'rev-parse', 'HEAD'),
       axes: [
         { name: 'standards', findings: [] },
@@ -355,7 +352,7 @@ test('record-review refuses the same report file named for both axes', async t =
 
   await assert.rejects(
     recordRawReview(f, {
-      base: git(f.root, 'rev-parse', 'origin/development'),
+      base: git(f.root, 'rev-parse', 'origin/main'),
       head: git(f.root, 'rev-parse', 'HEAD'),
       axes: [
         { name: 'standards', findings: [] },
@@ -489,10 +486,7 @@ test('routine summaries expose comments and log paths without historical command
   assert.equal(summary.logs.tests.log, 'tests.log');
   assert.equal(summary.unresolved[0].id, 'thread');
   assert.doesNotMatch(JSON.stringify(summary), /lengthy/);
-  assert.equal(
-    workflowSummary({ schemaVersion: 1, repairRounds: [], observation: { reason: 'Update the feature branch against development.' } }).reason,
-    'Update the feature branch against development.',
-  );
+  assert.equal(workflowSummary({ schemaVersion: 1, repairRounds: [], observation: { reason: 'Update the feature branch against main.' } }).reason, 'Update the feature branch against main.');
 });
 
 test('record-review accepts a recorded opt-out with its reason', async t => {

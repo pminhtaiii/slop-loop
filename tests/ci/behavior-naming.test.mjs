@@ -22,7 +22,7 @@ function fixture(paths, exceptions = [], combinedBaseline = false) {
   if (!combinedBaseline) write('scripts/ci/legacy-test-paths.json', JSON.stringify(exceptions.filter(path => path.startsWith('tests/'))));
   git('add', '.');
   git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-m', 'baseline');
-  git('update-ref', 'refs/remotes/origin/development', 'HEAD');
+  git('update-ref', 'refs/remotes/origin/main', 'HEAD');
   git('update-ref', 'refs/remotes/origin/main', 'HEAD');
   return { root, write, run: () => spawnSync(process.execPath, [script, '--root', root, '--base', 'HEAD'], { encoding: 'utf8', windowsHide: true }) };
 }

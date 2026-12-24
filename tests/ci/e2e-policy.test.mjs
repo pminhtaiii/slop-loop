@@ -47,13 +47,24 @@ test('workflow scope handles documentation, additions and shared fixtures', () =
     assert.deepEqual(protectedChanges(['M', path]), [path]);
   assert.deepEqual(protectedChanges(['A', 'tests/e2e/fresh.mjs']), []);
 });
-test('workflow approval must be independent, current and retained', () => {
-  const review = { user: { login: 'reviewer', type: 'User' }, author_association: 'MEMBER', state: 'APPROVED', commit_id: 'a' };
-  const allowed = (...rows) => approved(rows, 'a', 'author');
-  assert.ok(allowed(review));
-  for (const change of [{ user: { login: 'author', type: 'User' } }, { user: { login: 'bot', type: 'Bot' } }, { author_association: 'NONE' }, { commit_id: 'b' }, { state: 'DISMISSED' }])
-    assert.equal(allowed({ ...review, ...change }), false);
-  assert.equal(allowed(review, { ...review, state: 'CHANGES_REQUESTED' }), false);
+test('only the trusted PR author can sign off on the current E2E diff', () => {
+  const head = 'a'.repeat(40);
+  const comment = { user: { login: 'Author', type: 'User' }, author_association: 'MEMBER', body: `/approve-e2e ${head}` };
+  const allowed = (...rows) => approved(rows, head, 'author');
+  assert.ok(allowed(comment));
+  for (const change of [
+    { user: { login: 'reviewer', type: 'User' } },
+    { user: { login: 'Author', type: 'Bot' } },
+    { author_association: 'NONE' },
+    { body: '/approve-e2e' },
+    { body: '> ' + comment.body },
+    { body: '/approve-e2e ' + 'b'.repeat(40) },
+  ])
+    assert.equal(allowed({ ...comment, ...change }), false);
+  const revoke = { ...comment, body: `/revoke-e2e ${head}` };
+  assert.equal(allowed(comment, revoke), false);
+  assert.ok(allowed(comment, revoke, comment));
+  assert.equal(allowed(), false);
 });
 test('workflow completion refuses absent, skipped, stale, failed and partial results', () => {
   const run = { head_sha: 'abc', event: 'pull_request', status: 'completed', conclusion: 'success', path: '.github/workflows/end-to-end.yml' };

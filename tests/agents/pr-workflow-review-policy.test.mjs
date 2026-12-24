@@ -91,11 +91,11 @@ test('later findings do not escalate a first review that did not require another
 test('status observation reuses reviewable size excluding lockfiles and binaries', () => {
   const policy = observeReviewPolicy({
     git: (...args) => {
-      assert.deepEqual(args, ['diff', '--numstat', '--no-renames', 'origin/development...head']);
+      assert.deepEqual(args, ['diff', '--numstat', '--no-renames', 'origin/main...head']);
       return '600\t400\tscripts/helper.mjs\n5000\t3000\tpnpm-lock.yaml\n-\t-\timage.png';
     },
     head: 'head',
-    pr: { baseRefName: 'development', reviews: { nodes: [], pageInfo: {} }, reviewThreads: { nodes: [], pageInfo: {} } },
+    pr: { baseRefName: 'main', reviews: { nodes: [], pageInfo: {} }, reviewThreads: { nodes: [], pageInfo: {} } },
   });
   assert.equal(policy.reviewableLines, 1000);
   assert.equal(policy.decision, 'MERGE_WITHOUT_REVIEW');
@@ -111,7 +111,7 @@ test('bounded history warns the coordinator instead of claiming a complete first
     const policy = observeReviewPolicy({
       git: () => '1\t0\tfile.mjs',
       head: 'head',
-      pr: { baseRefName: 'development', reviews: { nodes: [], pageInfo: { hasPreviousPage } }, reviewThreads: { nodes: [], pageInfo: { hasNextPage } } },
+      pr: { baseRefName: 'main', reviews: { nodes: [], pageInfo: { hasPreviousPage } }, reviewThreads: { nodes: [], pageInfo: { hasNextPage } } },
     });
     assert.equal(policy.decision, 'SECOND_REVIEW');
     assert.equal(policy.firstReview, null);

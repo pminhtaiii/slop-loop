@@ -59,7 +59,7 @@ test('every workflow keeps its triggers, finite limits, read-only permissions an
       assert.doesNotMatch(file.header, /^ {2}(?:push|workflow_dispatch):$/m, `${file.path} runs no code lane`);
     } else {
       assert.match(file.header, /^ {2}push:$/m, `${file.path} keeps push`);
-      assert.match(file.header, /^ {4}branches: \[main, development\]$/m, `${file.path} keeps both promoted branches`);
+      assert.match(file.header, /^ {4}branches: \[main\]$/m, `${file.path} checks pushes to main`);
       assert.match(file.header, /^ {2}pull_request:$/m, `${file.path} keeps pull_request`);
       assert.match(file.header, /^ {2}workflow_dispatch:$/m, `${file.path} keeps manual dispatch`);
     }

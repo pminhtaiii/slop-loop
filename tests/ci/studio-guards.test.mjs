@@ -9,7 +9,7 @@ import { execute } from '../../scripts/e2e/run.mjs';
 import { baseScope, scopedChecks } from '../../scripts/agents/e2e-completion.mjs';
 
 test('enforcement entry points require permission and trigger hosted coverage', () => {
-  for (const file of ['.githooks/pre-commit', 'scripts/agents/verification-receipt.mjs', 'scripts/agents/pr-workflow-status.mjs', 'scripts/agents/pr-workflow.mjs', 'scripts/agents/merge-pair.mjs']) {
+  for (const file of ['.githooks/pre-commit', 'scripts/agents/verification-receipt.mjs', 'scripts/agents/pr-workflow-status.mjs', 'scripts/agents/pr-workflow.mjs', 'scripts/agents/merge-pr.mjs']) {
     assert.deepEqual(protectedChanges(['M', file]), [file]);
     assert.ok(relevant([file]));
   }
@@ -43,7 +43,7 @@ test('timed-out test worker has stopped when the runner returns', t => {
 });
 
 test('PR checks ignore manual and foreign runs and fail closed on missing tiers', () => {
-  const pr = { number: 617, head: { ref: 'feature', sha: 'abc' }, base: { ref: 'development' } };
+  const pr = { number: 617, head: { ref: 'feature', sha: 'abc' }, base: { ref: 'main' } };
   const run = { id: 9, head_sha: 'abc', path: '.github/workflows/end-to-end.yml', event: 'pull_request', status: 'completed', conclusion: 'success', pull_requests: [pr] };
   const jobs = ['e2e-core', 'e2e-integration', 'e2e-policy'].map(name => ({ name, head_sha: 'abc', run_id: 9, status: 'completed', conclusion: 'success' }));
   const unrelated = [

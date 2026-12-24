@@ -1,4 +1,5 @@
-export const sides = ['primary', 'submission'];
+// Preserve the public receipt shape used by existing issue and completion records.
+export const sides = Object.freeze(['primary']);
 
 export function command(call, args, repo, timeout = 30_000) {
   const result = call('gh', args, repo.root, timeout);

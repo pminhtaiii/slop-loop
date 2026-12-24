@@ -24,7 +24,7 @@ async function fixture(t) {
   const repo = join(directory, 'repo');
   await mkdir(join(repo, 'context'), { recursive: true });
   t.after(() => rm(directory, { recursive: true, force: true }));
-  git(repo, ['init', '--quiet', '-b', 'development']);
+  git(repo, ['init', '--quiet', '-b', 'main']);
   await writeFile(join(repo, 'context/active_task.md'), '# Active task\n<!-- active-task:start -->\n```json\n[]\n```\n<!-- active-task:end -->\n');
   await writeFile(join(repo, '.gitignore'), '.agent-work/\n');
   await writeFile(join(repo, 'owned.txt'), 'owned\n');
@@ -42,7 +42,7 @@ async function reservedFixture(t) {
   await mkdir(join(repo, 'context'), { recursive: true });
   t.after(() => rm(directory, { recursive: true, force: true }));
   git(directory, ['init', '--quiet', '--bare', origin]);
-  git(repo, ['init', '--quiet', '-b', 'development']);
+  git(repo, ['init', '--quiet', '-b', 'main']);
   await writeFile(join(repo, 'context/active_task.md'), '# Active task\n<!-- active-task:start -->\n```json\n[]\n```\n<!-- active-task:end -->\n');
   await writeFile(join(repo, '.gitignore'), '.agent-work/\n');
   await writeFile(join(repo, 'owned.txt'), 'owned\n');
@@ -50,9 +50,9 @@ async function reservedFixture(t) {
   git(repo, ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', 'base']);
   const baseSha = git(repo, ['rev-parse', 'HEAD']);
   git(repo, ['remote', 'add', 'origin', origin]);
-  git(repo, ['push', '--quiet', 'origin', 'HEAD:refs/heads/development']);
-  git(origin, ['symbolic-ref', 'HEAD', 'refs/heads/development']);
-  git(repo, ['fetch', '--quiet', '--no-tags', 'origin', '+refs/heads/development:refs/remotes/origin/development']);
+  git(repo, ['push', '--quiet', 'origin', 'HEAD:refs/heads/main']);
+  git(origin, ['symbolic-ref', 'HEAD', 'refs/heads/main']);
+  git(repo, ['fetch', '--quiet', '--no-tags', 'origin', '+refs/heads/main:refs/remotes/origin/main']);
   return { directory, repo, worker, baseSha };
 }
 
@@ -182,7 +182,7 @@ test('explicit coordinator paths still conflict with worker extensions', async t
   assert.equal(await readFile(registry, 'utf8'), before);
 });
 
-test('the same owned file conflicts across distinct worktrees of a shared repository', async t => {
+test('the same owned file is available across distinct worktrees but exclusive in each checkout', async t => {
   const { directory, repo } = await fixture(t);
   let result = startWorker(repo, 'worker', 'ownership');
   assert.equal(result.status, 0, result.stderr);
@@ -191,12 +191,14 @@ test('the same owned file conflicts across distinct worktrees of a shared reposi
   result = startWorker(otherCheckout, 'other-worker', 'unrelated', 'other.txt');
   assert.equal(result.status, 0, result.stderr);
 
-  const registry = join(repo, '.agent-work/state/active-tasks.json');
-  const before = await readFile(registry, 'utf8');
   result = invoke(repo, 'update', '--owner', 'worker', '--task', 'ownership', '--add-owned-path', 'other.txt', '--reason', 'Shared integration path');
+  assert.equal(result.status, 0, result.stderr);
+  const entries = await state(repo);
+  assert.equal(entries.filter(entry => entry.ownedPaths.includes('other.txt')).length, 2);
+  result = startWorker(repo, 'local-worker', 'collision', 'other.txt');
   assert.equal(result.status, 1);
   assert.match(result.stderr, /conflicts with active assignment/i);
-  assert.equal(await readFile(registry, 'utf8'), before);
+  assert.deepEqual(await state(repo), entries);
 });
 
 test('unknown active and blocked worker scopes and reservations block extensions', async t => {
@@ -235,7 +237,7 @@ test('unknown active and blocked worker scopes and reservations block extensions
       schemaVersion: 2,
       identity: { owner: 'reserved-worker', task: 'unknown-reservation', session },
       repository: join(repo, '.git'),
-      base: { ref: 'refs/remotes/origin/development', sha: 'a'.repeat(40) },
+      base: { ref: 'refs/remotes/origin/main', sha: 'a'.repeat(40) },
       coordinatorCheckout: repo,
       primaryCheckout: repo,
     },

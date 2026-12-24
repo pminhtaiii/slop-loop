@@ -9,7 +9,6 @@ import { isAbsolute, resolve } from 'node:path';
 import { readJson } from './agent-store.mjs';
 import { statIfPresent } from './agent-context-resume.mjs';
 import { commitId } from './publication-policy.mjs';
-import { verifySubmission } from './submission-pr.mjs';
 
 /** A distinct, non-empty axis name; the two names are what the review had to cover separately. */
 function validAxes(axes) {
@@ -99,19 +98,12 @@ export async function verifyReviewReceipt({ root, review, head }) {
   }
 }
 
-/** Validates the app link receipt against the live PRs, then stores it on the record. */
-export async function recordAppStateReceipt({ receiptPath, record, remote, targets, repo, branch, git, execute }) {
+/** Validates the app link receipt against the recorded public PR, then stores it on the record. */
+export async function recordAppStateReceipt({ receiptPath, record, remote }) {
   const receipt = await readJson(receiptPath);
   const pullRequests = (receipt.structuredContent ?? receipt).pullRequests;
   const linked = pullRequests?.find(pr => pr.url === record.url && pr.repository === remote && pr.number === record.pr);
   if (!linked) throw new Error('The app receipt must include this linked PR.');
-  if (targets) {
-    const submission = await verifySubmission({ repo, targets, branch, sourceHead: git('rev-parse', 'HEAD'), execute });
-    const pairedLink = pullRequests?.find(pr => pr.url === submission.url && pr.repository === submission.repository && pr.number === submission.number);
-    if (!pairedLink) throw new Error('The app receipt must include both linked PRs, including submission.');
-    record.submission = submission;
-    record.submissionAppLink = { url: pairedLink.url, repository: pairedLink.repository, number: pairedLink.number, recordedAt: new Date().toISOString() };
-  }
   record.appLink = { url: linked.url, repository: remote, number: linked.number, recordedAt: new Date().toISOString() };
   return record;
 }

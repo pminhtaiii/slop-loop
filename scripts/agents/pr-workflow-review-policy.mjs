@@ -8,7 +8,7 @@ export const query = `query($owner:String!,$name:String!,$number:Int!){repositor
 }}}`;
 
 export function observeReviewPolicy({ git, head, pr }) {
-  const { reviewable } = changedLines(git('diff', '--numstat', '--no-renames', `origin/development...${head}`));
+  const { reviewable } = changedLines(git('diff', '--numstat', '--no-renames', `origin/main...${head}`));
   const policy = reviewPolicy({ reviewableLines: reviewable, reviews: pr.reviews.nodes, threads: pr.reviewThreads.nodes });
   // Incomplete history cannot establish the first review or a finding count.
   if (pr.reviews.pageInfo.hasPreviousPage || pr.reviewThreads.pageInfo.hasNextPage)

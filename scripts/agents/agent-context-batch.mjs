@@ -127,6 +127,7 @@ async function scopedWorkers(root, closureIds, tasks, parsedPaths, session) {
       session: entry.session ?? null,
       summary: entry.summary,
       ownedPaths,
+      inScope: taskMatches || (await canonicalSamePath(root, entry.checkout)),
       checked: task?.checked ?? false,
     });
   }
@@ -201,7 +202,7 @@ export async function batchContext(root, tasksInput, scopes, authorizedIds = [],
           if (pathsOverlap(leftPath, rightPath)) {
             const path = leftPath.length <= rightPath.length ? leftPath : rightPath;
             if (!conflicts.some(conflict => conflict.path === path && conflict.tasks.includes(ready[left].id) && conflict.tasks.includes(ready[right].id))) {
-              conflicts.push({ path, tasks: [ready[left].id, ready[right].id], kind: 'ready-frontier-path-overlap', blocking: true });
+              conflicts.push({ path, tasks: [ready[left].id, ready[right].id], kind: 'ready-frontier-path-overlap', blocking: false, resolution: 'use-separate-worktrees' });
             }
           }
         }
@@ -225,7 +226,8 @@ export async function batchContext(root, tasksInput, scopes, authorizedIds = [],
               tasks: [task.id, worker.task],
               worker: worker.owner,
               kind,
-              blocking: true,
+              blocking: false,
+              resolution: 'use-separate-worktrees',
             });
           }
         }
@@ -243,8 +245,8 @@ export async function batchContext(root, tasksInput, scopes, authorizedIds = [],
         .dependencies.filter(dependency => dependency.state === 'external-unresolved')
         .map(dependency => ({ task: task.id, dependency: dependency.id })),
     ),
-    liveWorkers: workers.filter(worker => ['active', 'blocked'].includes(worker.status)),
-    unintegratedHandoffs: workers.filter(worker => worker.status === 'handed-off' && !worker.checked),
+    liveWorkers: workers.filter(worker => worker.inScope && ['active', 'blocked'].includes(worker.status)),
+    unintegratedHandoffs: workers.filter(worker => worker.inScope && worker.status === 'handed-off' && !worker.checked),
     conflicts: conflicts.filter(conflict => conflict.blocking),
   };
   const blocked = Object.values(blockers).some(items => items.length > 0);

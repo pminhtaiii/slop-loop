@@ -136,7 +136,7 @@ export function assertPrMetadata(metadata, { convention, allowPromotion = false 
   }
   if (body !== undefined && body !== null && typeof body !== 'string') throw field('body', 'must be a string.');
   const promotion = allowPromotion && branch === 'development' && base === 'main';
-  if (base !== 'development' && !promotion) throw field('base', 'must be development.');
+  if (base !== 'main') throw field('base', 'must be main.');
   if (promotion) {
     if (convention !== 2) throw new Error('Promotion metadata requires convention 2.');
   } else if (convention === undefined) {

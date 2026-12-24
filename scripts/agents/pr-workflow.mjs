@@ -5,7 +5,6 @@ import { spawnSync } from 'node:child_process';
 import { publishCommand } from './pr-workflow-publish.mjs';
 import { recordVerificationReceipt, verificationSummary, verifyVerificationReceipt } from './verification-receipt.mjs';
 import { publicationTargets } from './publication-targets.mjs';
-import { verifySubmission } from './submission-pr.mjs';
 import { recordAppStateReceipt, recordReviewReceipt, verifyReviewReceipt } from './pr-workflow-receipts.mjs';
 import { assertAvailableBranch, assertNewBranch } from './pr-conventions.mjs';
 import { assess, featureName, validSummary, workflowSummary as statusSummary } from './pr-workflow-status.mjs';
@@ -29,16 +28,15 @@ export function workflowSummary(record) {
 
 const maxRepairs = 3;
 const usage = `Usage: node scripts/agents/pr-workflow.mjs <preflight|publish|status|ready|repair|watch|record-app-state|record-review|record-verification|complete|prepare-next> [--root <checkout>]
-preflight fetches origin/development and reports freshness, naming, dirty paths, and diff size; it never publishes.
+preflight fetches origin/main and reports freshness, naming, dirty paths, and diff size; it never publishes.
 publish requires --body-file <file> and --summary <short summary>; defaults to automatic path selection. Documentation and contributor-helper-only changes skip local gates; --mode full forces them. --mode push-only --reason <rationale> explicitly skips local gates; its reason is provenance, not an authorization receipt.
 repair requires --reason <diagnosed finding>. At most three repair rounds per PR.
 record-app-state requires --receipt <app list_thread_pull_requests JSON>.
 record-review requires --receipt <two-axis review JSON naming base, head, two axes and their report files>.
 record-verification requires --manifest <factory JSON> --manifest-sha256 <trusted hash> --receipt <merger JSON>.
-prepare-next --branch feat/scope-description creates a fresh unique branch from fetched development after this branch's recorded PR merges; source branches and worktrees are retained.
+prepare-next --branch feat/scope-description creates a fresh unique branch from fetched main after this branch's recorded PR merges; source branches and worktrees are retained.
 complete verifies clean published current-head work, linked PR evidence and passing CI; it never merges.
 watch polls for at most ten minutes, stopping for fixes, human approval, or timeout.
-Configured paired publication also opens a submission PR with the same source tree and separate submission ancestry.
 The helper never merges, force-pushes, or resolves review threads.`;
 
 export function execute(binary, args, cwd, timeout = 30_000) {
@@ -90,7 +88,7 @@ export async function runWorkflow(args, dependencies = {}) {
     const parsed = publicationMode(values);
     values.publication = { requestedMode: values.mode ?? 'auto', reason: parsed.reason };
   }
-  if (values.base && values.base !== 'development') throw new Error('The pilot only publishes to development.');
+  if (values.base && values.base !== 'main') throw new Error('The pilot only publishes to main.');
   if (command === 'prepare-next') assertNewBranch(values.branch);
   const now = dependencies.now ?? (() => Math.floor(performance.now()));
   const deadline = command === 'watch' ? now() + 600_000 : undefined;
@@ -104,12 +102,11 @@ export async function runWorkflow(args, dependencies = {}) {
   };
   const git = (...argv) => call('git', argv);
   const branch = command === 'preflight' ? git('branch', '--show-current') : git('symbolic-ref', '--quiet', '--short', 'HEAD');
-  const origin = git('remote', 'get-url', 'origin');
-  const match = origin.match(/^(?:https:\/\/github\.com\/|git@github\.com:)([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?$/);
-  if (!match) throw new Error('origin must identify a GitHub repository over HTTPS or SSH.');
+  const inventoryExecute = (binary, argv, cwd, timeout) => call(binary, argv, timeout);
+  const targets = await publicationTargets(repo, inventoryExecute);
   if (command === 'preflight') return preflight({ git, branch });
   if (!featureName.test(branch)) throw new Error('Use feat/scope-description; historical three-digit names remain readable; main and development cannot be published.');
-  const remote = match[1],
+  const remote = targets.primary.repository,
     [owner, name] = remote.split('/');
   const gh = (...argv) => call('gh', argv);
   const json = (...argv) => JSON.parse(gh(...argv));
@@ -121,42 +118,37 @@ export async function runWorkflow(args, dependencies = {}) {
       record = await readJson(path);
     } catch (error) {
       if (error.code !== 'ENOENT') throw error;
-      record = { schemaVersion: 1, repository: remote, branch, base: 'development', repairRounds: [] };
+      record = { schemaVersion: 1, repository: remote, branch, base: 'main', repairRounds: [] };
     }
-    if (record.schemaVersion !== 1 || record.repository !== remote || record.branch !== branch || record.base !== 'development' || !Array.isArray(record.repairRounds))
+    if (record.schemaVersion !== 1 || record.repository !== remote || record.branch !== branch || record.base !== 'main' || !Array.isArray(record.repairRounds))
       throw new Error('Invalid or mismatched PR workflow record.');
     // A retained policy name is evidence of what was required when this record was published; an
     // unrecognised one means the record or the policy registry changed under it.
     if (record.checkPolicy !== undefined && !Object.hasOwn(POLICIES, record.checkPolicy)) throw new Error(`Retained PR workflow record names an unknown check policy: ${String(record.checkPolicy)}`);
-    const pairedExecute = (binary, argv, cwd, timeout) => call(binary, argv, timeout);
-    const targets = command === 'prepare-next' ? null : await publicationTargets(repo, pairedExecute);
-    if (command !== 'prepare-next' && record.pairedTargets && JSON.stringify(record.pairedTargets) !== JSON.stringify(targets))
-      throw new Error('Paired publication targets changed; restore their configuration and retained accounting.');
     const save = async () => {
       record.updatedAt = new Date().toISOString();
       await atomicWrite(path, JSON.stringify(record, null, 2) + '\n');
     };
     const find = () => {
       const prs = json('pr', 'list', '--repo', remote, '--head', branch, '--state', 'open', '--json', 'number,url,baseRefName,headRefOid');
-      if (prs.length > 1 || prs.some(pr => pr.baseRefName !== 'development')) throw new Error('Conflicting open PR/base; inspect before publishing.');
+      if (prs.length > 1 || prs.some(pr => pr.baseRefName !== 'main')) throw new Error('Conflicting open PR/base; inspect before publishing.');
       return prs[0];
     };
     if (command === 'prepare-next') {
       if (git('status', '--porcelain', '--untracked-files=all')) throw new Error('prepare-next requires a clean checkout; commit or preserve local work first.');
       if (!record.pr) throw new Error('A recorded merged PR is required; preserve its workflow accounting.');
       const merged = json('pr', 'view', String(record.pr), '--repo', remote, '--json', 'state,headRefName,baseRefName');
-      if (merged.state !== 'MERGED' || merged.headRefName !== branch || merged.baseRefName !== 'development')
-        throw new Error('The recorded PR must be merged into development before preparing another branch.');
+      if (merged.state !== 'MERGED' || merged.headRefName !== branch || merged.baseRefName !== 'main') throw new Error('The recorded PR must be merged into main before preparing another branch.');
       if (values.branch === branch || git('branch', '--list', values.branch)) throw new Error('Choose a different branch; target already exists.');
       assertAvailableBranch({
         branch: values.branch,
-        targets: (await publicationTargets(repo, pairedExecute)) ?? { primary: { remote: 'origin', repository: remote } },
-        execute: pairedExecute,
+        targets,
+        execute: inventoryExecute,
         root: repo.root,
         fresh: true,
       });
-      git('fetch', '--no-tags', 'origin', 'refs/heads/development:refs/remotes/origin/development');
-      const base = git('rev-parse', 'origin/development');
+      git('fetch', '--no-tags', 'origin', 'refs/heads/main:refs/remotes/origin/main');
+      const base = git('rev-parse', 'origin/main');
       if (git('status', '--porcelain', '--untracked-files=all') || git('branch', '--show-current') !== branch) throw new Error('Checkout changed during preparation.');
       git('switch', '--no-track', '-c', values.branch, base);
       return { status: 'READY_TO_WORK', branch: values.branch, head: base, base, preservedBranch: branch, mergedPr: record.pr };
@@ -170,7 +162,7 @@ export async function runWorkflow(args, dependencies = {}) {
         remote,
         git,
         find,
-        pairedExecute,
+        inventoryExecute,
         targets,
         dependencies,
         call,
@@ -195,7 +187,7 @@ export async function runWorkflow(args, dependencies = {}) {
     }
     if (!record.pr && !record.publicationStarted) throw new Error('Missing PR accounting; restore its original record rather than reset the repair budget.');
     if (command === 'record-app-state') {
-      await save(await recordAppStateReceipt({ receiptPath: resolve(values.receipt), record, remote, targets, repo, branch, git, execute: pairedExecute }));
+      await save(await recordAppStateReceipt({ receiptPath: resolve(values.receipt), record, remote }));
       return record;
     }
     const prRef = find();
@@ -218,15 +210,6 @@ export async function runWorkflow(args, dependencies = {}) {
     Object.assign(record, { pr: pr.number, url: pr.url, head, status: result.status, observation: result });
     record.reviewPolicy = observeReviewPolicy({ git, head, pr });
     delete record.reason;
-    if (targets) {
-      try {
-        record.submission = await verifySubmission({ repo, targets, branch, sourceHead: head, execute: pairedExecute });
-        delete record.submissionError;
-      } catch (error) {
-        record.status = 'PARTIAL_PUBLICATION';
-        record.reason = record.submissionError = error.message;
-      }
-    }
     if (result.status === 'NEEDS_FIX' && record.repairRounds.length >= maxRepairs && record.repairRounds.at(-1)?.head !== head)
       Object.assign(record, { status: 'BLOCKED', reason: 'Three repair rounds exhausted; human guidance required.' });
     if (command === 'repair') {
@@ -245,7 +228,6 @@ export async function runWorkflow(args, dependencies = {}) {
       if (record.publicationMode !== 'push-only' && !hasLocalVerification(record, head)) throw new Error('Completion requires the current head to be locally verified.');
       if (record.appLink?.url !== pr.url || record.appLink?.number !== pr.number || record.appLink?.repository !== remote)
         throw new Error('Completion requires an app receipt for the linked PR; run record-app-state.');
-      if (targets && record.submissionAppLink?.url !== record.submission?.url) throw new Error('Completion requires an app receipt for both linked PRs.');
       if (record.codeReview?.head !== head) throw new Error('Completion requires a code-review receipt for the current head; run record-review.');
       await verifyReviewReceipt({ root: repo.root, review: record.codeReview, head });
       await verifyVerificationReceipt({ root: repo.root, git, verification: record.verification });
@@ -265,18 +247,12 @@ export async function runWorkflow(args, dependencies = {}) {
         appLink: record.appLink,
         codeReview: record.codeReview,
         verification: record.verification,
-        submission: record.submission,
-        submissionAppLink: record.submissionAppLink,
         verifiedAt: new Date().toISOString(),
       };
     }
     if (command === 'ready') {
       if (!['READY_FOR_HUMAN', 'AWAITING_HUMAN_MERGE'].includes(record.status)) throw new Error(`Not ready: ${record.status}.`);
       if (git('status', '--porcelain', '--untracked-files=all')) throw new Error('Uncommitted work cannot be marked ready.');
-      if (targets && record.submission.isDraft) {
-        gh('pr', 'ready', String(record.submission.number), '--repo', record.submission.repository);
-        record.submission.isDraft = false;
-      }
       if (pr.isDraft) gh('pr', 'ready', String(pr.number), '--repo', remote);
       record.status = 'AWAITING_HUMAN_MERGE';
     }

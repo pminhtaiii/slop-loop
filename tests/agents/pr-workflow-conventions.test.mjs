@@ -55,31 +55,17 @@ test('invalid new branch forms and incomplete history are refused before gates o
   );
 });
 
-test('new paired work requires development bases while public base overrides fail before commands', async t => {
+test('non-main base overrides fail before commands', async () => {
   let executed = false;
   await assert.rejects(
-    runWorkflow(['publish', '--body-file', 'body.md', '--summary', 'add tooling', '--base', 'main'], {
+    runWorkflow(['publish', '--body-file', 'body.md', '--summary', 'add tooling', '--base', 'development'], {
       execute() {
         executed = true;
       },
     }),
-    /only publishes to development/,
+    /only publishes to main/,
   );
   assert.equal(executed, false);
-  const f = await checkout(t);
-  const git = (...args) => {
-    const result = spawnSync('git', args, { cwd: f.root, windowsHide: true });
-    assert.equal(result.status, 0);
-  };
-  git('remote', 'add', 'submission', 'https://github.com/course/private.git');
-  await writeFile(join(f.root, 'publication-targets.json'), JSON.stringify({ schemaVersion: 1, submission: { remote: 'submission', base: 'main' } }));
-  git('add', 'publication-targets.json');
-  git('commit', '--quiet', '-m', 'historical configuration');
-  await assert.rejects(f.run('publish', '--body-file', f.body), /New paired work requires submission\/development/);
-  assert.equal(
-    f.calls.some(c => c[1] === 'push' || c[0] === process.execPath),
-    false,
-  );
 });
 
 test('new publish rejects reused numbers across local branches, live heads and paginated closed PR history', async t => {
@@ -195,7 +181,7 @@ test('an unrecorded retry allows its own pushed branch on remote but rejects oth
       schemaVersion: 1,
       repository: 'example/project',
       branch: 'feat/010-tooling-example',
-      base: 'development',
+      base: 'main',
       repairRounds: [],
       publicationStarted: true,
       conventionVersion: 1,
@@ -273,7 +259,7 @@ test('legacy branch identity and retained publication intent remain readable', a
   await mkdir(join(f.root, '.agent-work/pr-workflow'), { recursive: true });
   await writeFile(
     join(f.root, '.agent-work/pr-workflow/001-example.json'),
-    JSON.stringify({ schemaVersion: 1, repository: 'example/project', branch: legacy, base: 'development', repairRounds: [], publicationStarted: true }),
+    JSON.stringify({ schemaVersion: 1, repository: 'example/project', branch: legacy, base: 'main', repairRounds: [], publicationStarted: true }),
   );
   await writeFile(f.body, 'Historical unstructured description');
   assert.equal((await f.run('publish', '--body-file', f.body)).status, 'PUBLISHED');

@@ -1,5 +1,5 @@
 // Single pure definition of the directly required CI check names. Workflow-contract tests, PR
-// readiness, paired-issue state and paired eligibility all read this module, so a required name
+// readiness and issue state all read this module, so a required name
 // cannot drift between a workflow and its consumers. Nothing here reads the environment or PR
 // input to choose a policy.
 

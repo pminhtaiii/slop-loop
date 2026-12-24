@@ -108,11 +108,21 @@ test('fails closed for stale candidate, criteria, authorization and identities',
   assert.match((await f.check('dispatch', restored)).json.reasons[0], /Authorization source changed/);
 });
 
+test('dispatch and handoff allow the same file in another registered worktree', async t => {
+  const f = await fixture(t);
+  const checkout = join(f.root, '.agent-work', 'peer');
+  git(f.root, 'worktree', 'add', '-b', 'peer', checkout, 'HEAD');
+  f.registry.push({ role: 'worker', status: 'active', owner: 'peer', task: 'other', checkout, ownedPaths: ['code.txt'] });
+  await writeFile(f.state, JSON.stringify(f.registry));
+  assert.equal((await f.check('dispatch')).json.status, 'pass');
+  assert.equal((await f.check()).json.status, 'pass');
+});
+
 test('rejects conflicting ownership and missing, wrong-tier, or wrong-candidate evidence', async t => {
   const f = await fixture(t);
   f.registry.push({ ...f.registry[0], owner: 'other', task: 'other', ownedPaths: ['code.txt'] });
   await writeFile(f.state, JSON.stringify(f.registry));
-  assert.match((await f.check('dispatch')).json.reasons[0], /Conflicting ownership/);
+  assert.match((await f.check('dispatch')).json.reasons[0], /conflicts with active assignment/);
   f.registry.pop();
   await writeFile(f.state, JSON.stringify(f.registry));
   f.evidence.criteria = [];

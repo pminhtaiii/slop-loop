@@ -16,7 +16,7 @@ const BODY =
 const CR_START = '<!-- This is an auto-generated comment: release notes by coderabbit.ai -->';
 const CR_END = '<!-- end of auto-generated comment: release notes by coderabbit.ai -->';
 const CR_BLOCK = `${CR_START}\n\n<!-- coderabbit-ai-generated:v1 -->\n\n## Summary by CodeRabbit\n\nThe change standardizes the metadata check.\n\n${CR_END}`;
-const metadata = (overrides = {}) => ({ branch, base: 'development', title: `${branch}: add the metadata check`, body: BODY, ...overrides });
+const metadata = (overrides = {}) => ({ branch, base: 'main', title: `${branch}: add the metadata check`, body: BODY, ...overrides });
 const refusal = run => {
   try {
     run();
@@ -39,7 +39,7 @@ const event = (overrides = {}) => ({
     title: `${branch}: add the metadata check`,
     body: BODY,
     ...overrides,
-    base: { ref: 'development', ...overrides.base },
+    base: { ref: 'main', ...overrides.base },
     head: { ref: branch, sha: head, repo: { id: repositoryId }, ...overrides.head },
   },
 });
@@ -64,7 +64,7 @@ test('same-repository development promotion keeps title and body validation', ()
     { base: { ref: 'release' } },
   ])
     assert.throws(() => checkPrMetadata({ ...promotion, pull_request: { ...promotion.pull_request, ...change } }));
-  assert.throws(() => assertPrMetadata(metadata({ branch: 'development', base: 'main' }), { convention: 2 }), /base/);
+  assert.throws(() => assertPrMetadata(metadata({ branch: 'development', base: 'main' }), { convention: 2 }), /branch/);
 });
 
 test('wrong or missing field types are refused by field and rule without echoing the value', () => {
@@ -95,10 +95,10 @@ test('wrong or missing field types are refused by field and rule without echoing
   );
 });
 
-test('a non-development base is refused before any other metadata rule', () => {
+test('a non-main base is refused before any other metadata rule', () => {
   assert.match(
-    refusal(() => assertPrMetadata(metadata({ base: 'main' }), { convention: 2 })),
-    /base must be development/,
+    refusal(() => assertPrMetadata(metadata({ base: 'development' }), { convention: 2 })),
+    /base must be main/,
   );
 });
 
@@ -126,7 +126,7 @@ test('canonical branch, title and body failures are refused', () => {
       value.title,
     );
   // Version 1 keeps numbered branches and the same title/body rules.
-  const numbered = { branch: 'feat/042-tooling-metadata', base: 'development', title: 'feat/042-tooling-metadata: add the metadata check', body: 'plain text' };
+  const numbered = { branch: 'feat/042-tooling-metadata', base: 'main', title: 'feat/042-tooling-metadata: add the metadata check', body: 'plain text' };
   assert.match(
     refusal(() => assertPrMetadata(numbered, { convention: 1 })),
     /body/,

@@ -1,6 +1,6 @@
 import { lstat } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { commonGitDirectory, verifyAssignmentBinding } from './active-task-binding.mjs';
+import { verifyAssignmentBinding } from './active-task-binding.mjs';
 import { samePath } from './agent-store.mjs';
 import { validateOwnedPaths, validateSessionRef } from './owned-handoff.mjs';
 
@@ -87,22 +87,31 @@ async function verifyNewPaths(repo, paths) {
   }
 }
 
-async function sharesRepository(entry, repository) {
-  const recorded = entry.binding?.repository ?? entry.reservation?.repository;
-  const checkouts = [entry.checkout, entry.reservation?.coordinatorCheckout, entry.reservation?.primaryCheckout].filter(Boolean);
-  let actual;
-  for (const checkout of checkouts) {
-    try {
-      const common = await commonGitDirectory(checkout);
-      if (actual && !(await samePath(actual, common))) return true;
-      actual = common;
-    } catch {
-      continue;
+// A relative path is exclusive within a checkout. Separate Git worktrees
+// can edit it concurrently and let the merger reconcile their patches.
+export async function checkCheckoutOwnership(entries, entry, repo, paths) {
+  for (const other of entries) {
+    if (other === entry || !['active', 'blocked'].includes(other?.status)) continue;
+    if ((other.role ?? 'coordinator') === 'coordinator' && !other.reservation && !other.ownedPaths?.length) continue;
+    if (other.checkout && !(await samePath(other.checkout, entry.checkout))) {
+      const registered = repo.worktrees.some(item => item.worktree && !Object.hasOwn(item, 'prunable') && pathKey(resolve(item.worktree)) === pathKey(resolve(other.checkout)));
+      if (registered) continue;
     }
+    if (!Array.isArray(other.ownedPaths) || !other.ownedPaths.length) {
+      throw new Error(`Assignment ${other.owner}/${other.task} has unknown owned paths in this repository.`);
+    }
+    // Unbound workers cannot edit yet. Check them when they bind under the registry lock.
+    if (other.reservation && !other.checkout) continue;
+    const otherOwned = validateOwnedPaths(other.ownedPaths);
+    const overlap = paths.some(path =>
+      otherOwned.some(otherPath => {
+        const left = pathKey(path);
+        const right = pathKey(otherPath);
+        return left === right || left.startsWith(`${right}/`) || right.startsWith(`${left}/`);
+      }),
+    );
+    if (overlap) throw new Error(`Owned path conflicts with active assignment ${other.owner}/${other.task}; no ownership was changed.`);
   }
-  if (actual) return recorded && !(await samePath(actual, recorded)) ? true : await samePath(actual, repository);
-  if (checkouts.length) return true;
-  return recorded ? samePath(recorded, repository) : true;
 }
 
 export async function addOwnedPaths(entries, entry, repo, requested, reasonInput) {
@@ -128,26 +137,7 @@ export async function addOwnedPaths(entries, entry, repo, requested, reasonInput
   if (paths.some(path => owned.has(pathKey(path)))) throw new Error('One or more paths are already owned; no ownership was changed.');
   if (history.length >= maxExtensions) throw new Error(`Ownership extension history is full (${maxExtensions}); no ownership was changed.`);
 
-  const repository = await commonGitDirectory(repo.root);
-  for (const other of entries) {
-    if (other === entry || !['active', 'blocked'].includes(other.status)) continue;
-    if (!(await sharesRepository(other, repository))) continue;
-    const otherPaths = other.ownedPaths;
-    const statusOnlyCoordinator = (other.role ?? 'coordinator') === 'coordinator' && !other.reservation;
-    if (!Array.isArray(otherPaths) || !otherPaths.length) {
-      if (statusOnlyCoordinator) continue;
-      throw new Error(`Cannot extend ownership while ${other.owner}/${other.task} has unknown owned paths in this repository.`);
-    }
-    const otherOwned = validateOwnedPaths(otherPaths);
-    const overlap = paths.some(path =>
-      otherOwned.some(otherPath => {
-        const left = pathKey(path);
-        const right = pathKey(otherPath);
-        return left === right || left.startsWith(`${right}/`) || right.startsWith(`${left}/`);
-      }),
-    );
-    if (overlap) throw new Error(`Owned path conflicts with active assignment ${other.owner}/${other.task}; no ownership was changed.`);
-  }
+  await checkCheckoutOwnership(entries, entry, repo, paths);
 
   const at = new Date().toISOString();
   entry.ownedPaths = validateOwnedPaths([...ownedPaths, ...paths]);

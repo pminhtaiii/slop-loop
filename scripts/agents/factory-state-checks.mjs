@@ -3,6 +3,7 @@ import { lstat, readFile } from 'node:fs/promises';
 import { isAbsolute, join, resolve } from 'node:path';
 import { git, repository, samePath } from './agent-store.mjs';
 import { validateOwnedPaths, validateSessionRef } from './owned-handoff.mjs';
+import { checkCheckoutOwnership } from './active-task-ownership.mjs';
 import { verifyAssignmentBinding } from './active-task-binding.mjs';
 
 const digest = value => createHash('sha256').update(value).digest('hex');
@@ -85,12 +86,6 @@ function validateManifest(manifest) {
   }
 }
 
-const key = path => (process.platform === 'win32' ? path.toLowerCase() : path);
-const overlaps = (a, b) => {
-  a = key(a);
-  b = key(b);
-  return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
-};
 const equalIdentity = (a, b) => ['owner', 'task', 'session', 'checkout'].every(field => a?.[field] === b?.[field]);
 
 async function checkState({ root, mode, manifestPath, manifestSha256, evidencePath, evidenceSha256 }, registrySnapshot) {
@@ -125,12 +120,7 @@ async function checkState({ root, mode, manifestPath, manifestSha256, evidencePa
   await verifyAssignmentBinding(entry, repo, repo.root);
   const owned = validateOwnedPaths(entry.ownedPaths);
   requireValue(JSON.stringify(owned) === JSON.stringify(validateOwnedPaths(manifest.ownedPaths)), 'Ownership mismatch.');
-  for (const other of entries) {
-    if (other === entry || !['active', 'blocked'].includes(other?.status)) continue;
-    if ((other.role ?? 'coordinator') === 'coordinator' && !other.reservation && !other.ownedPaths?.length) continue;
-    requireValue(Array.isArray(other.ownedPaths) && other.ownedPaths.length > 0, 'Another active assignment has unknown ownership.');
-    requireValue(!validateOwnedPaths(other.ownedPaths).some(path => owned.some(own => overlaps(path, own))), `Conflicting ownership: ${other.owner}/${other.task}`);
-  }
+  await checkCheckoutOwnership(entries, entry, repo, owned);
   for (const source of manifest.authorization.sources) requireValue(digest(await fileBytes(repo.root, source.path)) === source.sha256, `Authorization source changed: ${source.path}`);
   const candidate = await capture(repo.root);
   requireValue(candidate.candidateSha256 === manifest.candidateSha256, 'Candidate changed.');
