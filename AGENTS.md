@@ -12,8 +12,12 @@ For factory-managed assignments, prepare and pin the manifest defined in [factor
 
 Run `pnpm test:e2e` for the complete seeded Studio suite. Use `pnpm test:e2e:smoke` or `pnpm test:e2e --focus E09` for a quick local reproduction. Leave broad execution to the **End-to-end run** workflow on GitHub. See [setup and coverage](docs/studio-e2e.md).
 
-- Before editing, deleting, moving, skipping or weakening an existing E2E test, its assertions, shared fixtures or runner, stop and ask the user for explicit permission. Describe the affected files and intended behavior change. Permission to fix an application bug does not grant permission to change its tests. Add new tests independently and preserve existing expectations. Leave staged approval to a human using `node scripts/ci/e2e-policy.mjs approve` after inspecting the diff. Never invoke the approval command on the user's behalf.
+- Before editing, deleting, moving, skipping or weakening an existing E2E test, its assertions, shared fixtures or runner, stop and ask the user for explicit permission. Describe the affected files and intended behavior change. Permission to fix an application bug does not grant permission to change its tests. Add new tests independently and preserve existing expectations. Leave protected-change sign-off to the human PR author on GitHub. Never post approval or revocation on their behalf.
 - For relevant changes, check the core and integration results for the exact published commit. Report failed journeys, pending or missing checks and coverage limitations. Never claim completion from a local smoke pass, an older run or a skipped check. Follow the [shared safeguards](docs/agents/e2e.md) for approval and verification.
+
+## Temporary public migration
+
+During the transition publish only to origin. The metadata validator accepts feature branches into development and main. Keep the existing development publication route for the compatibility release and obtain explicit approval for each merge. Pause legacy paired ticket jobs and use the public issue tracker directly until the public-only helpers land. These instructions override older paired-publication directions below.
 
 ## Agent skills
 

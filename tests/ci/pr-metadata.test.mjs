@@ -64,7 +64,7 @@ test('same-repository development promotion keeps title and body validation', ()
     { base: { ref: 'release' } },
   ])
     assert.throws(() => checkPrMetadata({ ...promotion, pull_request: { ...promotion.pull_request, ...change } }));
-  assert.throws(() => assertPrMetadata(metadata({ branch: 'development', base: 'main' }), { convention: 2 }), /base/);
+  assert.throws(() => assertPrMetadata(metadata({ branch: 'development', base: 'main' }), { convention: 2 }), /branch/);
 });
 
 test('wrong or missing field types are refused by field and rule without echoing the value', () => {
@@ -95,10 +95,14 @@ test('wrong or missing field types are refused by field and rule without echoing
   );
 });
 
-test('a non-development base is refused before any other metadata rule', () => {
+test('the transition accepts valid feature PRs to both branches and rejects unrelated bases', () => {
+  for (const ref of ['development', 'main']) {
+    assert.deepEqual(checkPrMetadata(event({ base: { ref } })), { status: 'PASSED' });
+    assert.throws(() => checkPrMetadata(event({ base: { ref }, body: 'missing sections' })));
+  }
   assert.match(
-    refusal(() => assertPrMetadata(metadata({ base: 'main' }), { convention: 2 })),
-    /base must be development/,
+    refusal(() => assertPrMetadata(metadata({ base: 'release' }), { convention: 2 })),
+    /base must be development or main/,
   );
 });
 
