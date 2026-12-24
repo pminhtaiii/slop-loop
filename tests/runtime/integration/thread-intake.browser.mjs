@@ -42,7 +42,13 @@ try {
       assert.equal((await send({ idempotencyKey: 'newKey', text: positive, mode: 'auto' })).status, 409);
       assert.deepEqual(counts(), expected);
       assert.deepEqual(actions, []);
-      assert.ok(await page.isDisabled('#prompt'));
+      assert.equal(await page.getAttribute('#prompt', 'placeholder'), 'Ask about the plan…');
+      await page.fill('#prompt', 'approve');
+      await page.press('#prompt', 'Enter');
+      await page.getByText(/Work is still paused/).waitFor();
+      assert.deepEqual(actions, []);
+      assert.deepEqual(counts(), expected);
+      assert.equal(await page.getByRole('button', { name: 'Approve plan' }).count(), 1);
       console.log(width, 'isolated plan, no edits');
     } finally {
       await page.close();
@@ -66,7 +72,7 @@ try {
             (document.querySelector('#thread p.msg') && !document.querySelector('#prompt').disabled) ||
             document.querySelector('#thread').innerText.includes('unknown') ||
             document.querySelector('#thread').innerText.includes('Assessment unavailable') ||
-            document.querySelector('#thread').innerText.includes('Waiting for plan approval'),
+            document.querySelector('#thread').innerText.includes('Awaiting approval'),
         );
       };
       await send('Why does subtraction fail? Five minus three gives eight instead of two.');

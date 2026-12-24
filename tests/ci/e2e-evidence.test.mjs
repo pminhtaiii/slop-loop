@@ -1,19 +1,20 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { select } from '../../scripts/e2e/journeys.mjs';
 
 test('a successful run on another PR with the same SHA cannot authorize completion', async () => {
   const { currentRun } = await import('../../scripts/agents/e2e-completion.mjs');
-  const pr = { number: 8, head: { ref: 'feature', sha: 'abc' }, base: { ref: 'development' } };
+  const pr = { number: 8, head: { ref: 'feature', sha: 'abc' }, base: { ref: 'main' } };
   const run = { path: '.github/workflows/end-to-end.yml', pull_requests: [pr] };
   assert.equal(currentRun([run], pr), run);
   for (const other of [
     { ...pr, number: 7 },
-    { ...pr, base: { ref: 'main' } },
+    { ...pr, base: { ref: 'development' } },
     { ...pr, head: { ref: 'other', sha: 'abc' } },
   ]) {
     assert.equal(currentRun([{ ...run, pull_requests: [other] }], pr), undefined);
@@ -41,16 +42,25 @@ test('staged package edits protect existing E2E commands but allow unrelated cha
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const git = (...args) => execFileSync('git', args, { cwd });
   git('init', '-q');
+  const policy = pathToFileURL(resolve('scripts/ci/e2e-policy.mjs')).href;
+  const inspect = () =>
+    JSON.parse(
+      execFileSync(process.execPath, ['--input-type=module', '-e', `import {protectedChanges} from ${JSON.stringify(policy)}; console.log(JSON.stringify(protectedChanges(['M','package.json'])))`], {
+        cwd,
+        encoding: 'utf8',
+      }),
+    );
   const stage = command => {
     writeFileSync(join(cwd, 'package.json'), JSON.stringify({ scripts: { 'test:e2e:core': command }, version: '2' }));
     git('add', 'package.json');
-    return spawnSync(process.execPath, [resolve('scripts/ci/e2e-policy.mjs'), 'staged'], { cwd, encoding: 'utf8' });
   };
-  assert.equal(stage('core').status, 0);
+  stage('core');
   git('-c', 'user.email=test@example.org', '-c', 'user.name=test', 'commit', '-qm', 'seed');
-  assert.match(stage('smoke').stderr, /permission/);
-  assert.match(stage(undefined).stderr, /permission/);
+  stage('smoke');
+  assert.deepEqual(inspect(), ['package.json']);
+  stage(undefined);
+  assert.deepEqual(inspect(), ['package.json']);
   writeFileSync(join(cwd, 'package.json'), JSON.stringify({ scripts: { 'test:e2e:core': 'core' }, version: '3' }));
   git('add', 'package.json');
-  assert.equal(spawnSync(process.execPath, [resolve('scripts/ci/e2e-policy.mjs'), 'staged'], { cwd }).status, 0);
+  assert.deepEqual(inspect(), []);
 });

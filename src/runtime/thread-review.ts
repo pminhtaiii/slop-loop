@@ -1,13 +1,21 @@
 export const threadReview = String.raw`
 function outcomeReview({ steps, patch, verification, review, files, diff, checks }) {
-  const details = el('details');
-  details.append(el('summary', tr('Review', 'Xem xét')));
+  const details = el('details', '', 'review');
+  const summary = el('summary', tr('Review changes', 'Xem thay đổi'));
+  details.append(summary);
   details.ontoggle = () => {
     if (details.open && details.isConnected) details.scrollIntoView({ block: 'start' });
   };
   const heading = patch ? tr('Applied patch', 'Bản sửa đã áp dụng') : tr('Proposed patch', 'Bản sửa đề xuất');
   details.append(el('strong', heading + ' · ' + (files.join(', ') || tr('File list unavailable', 'Chưa có danh sách tệp'))));
-  details.append(el('pre', planText(diff?.patch) ? diff.patch : tr('Diff unavailable', 'Chưa có nội dung thay đổi')));
+  const code = el('pre');
+  if (planText(diff?.patch)) {
+    for (const line of diff.patch.split('\n')) {
+      const css = /^\+(?!\+\+)/.test(line) ? 'add' : /^-(?!--)/.test(line) ? 'remove' : '';
+      code.append(el('span', line + '\n', css));
+    }
+  } else code.textContent = tr('Diff unavailable', 'Chưa có nội dung thay đổi');
+  details.append(code);
   const baseline = steps.findLast(m => m?.kind === 'investigation_completed')?.summary;
   details.append(
     el(

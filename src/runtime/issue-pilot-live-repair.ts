@@ -1,4 +1,5 @@
 /** Route an explicitly consented repair through the registered UC-03 console and its UC-05 owner. */
+import { observeLocalRepair } from './repair-progress.ts';
 import { randomUUID } from 'node:crypto';
 import { openLiveExperiment, type ExperimentOptions } from './issue-pilot-live-experiment.ts';
 import { createRepairLane, type RepairConfig } from './issue-pilot-repair.ts';
@@ -34,7 +35,7 @@ async function presentation(owner: Owner, experiment: ExperimentView) {
     throw Error('Incomplete approval');
   const text = pages.join('\n');
   if (Buffer.byteLength(text) > 8192) throw Error('Approval requires manual inspection');
-  return { text, presentationDigest: proposal['presentationDigest'], expectedVersion: proposal['requestVersion'] };
+  return { text, owner: current.value, presentationDigest: proposal['presentationDigest'], expectedVersion: proposal['requestVersion'] };
 }
 
 export function createLiveRepair(input: LiveRepairOptions): ReturnType<typeof createRepairLane> {
@@ -44,8 +45,22 @@ export function createLiveRepair(input: LiveRepairOptions): ReturnType<typeof cr
   const target = { repositoryId, checkSetId, commit, revision };
   let owner: Owner | undefined;
   const admitted = new Map<string, string>();
+  let approved: { id: string; ref: string; task: number; control: number } | undefined;
   const lane = createRepairLane({
+    async confirmResume(id, direction) {
+      const receipt = approved;
+      if (!owner || !receipt || receipt.id !== id || receipt.ref !== direction['decisionRef']) return false;
+      const versions = await owner.control.versions?.(id);
+      return (
+        approved === receipt &&
+        versions?.taskVersion === receipt.task &&
+        versions.controlVersion === receipt.control &&
+        direction['expectedTaskVersion'] === receipt.task &&
+        direction['expectedControlVersion'] === receipt.control
+      );
+    },
     ...target,
+    ...(options.verifyDirection ? { permitsRevision: options.permitsText, revisionAvailable: async (id: string) => (await owner?.revisionAvailable(id)) === true } : {}),
     source,
     provenance: 'real',
     timeoutMs: options.timeoutMs ?? 180000,
@@ -66,48 +81,66 @@ export function createLiveRepair(input: LiveRepairOptions): ReturnType<typeof cr
       if (!experimentId || !owner) return;
       const record = owner.service.getExperiment(experimentId);
       if (!record.ok || record.value.submission?.repositoryId !== repositoryId || record.value.submission.checkSetId !== checkSetId) return;
-      const { taskId, runId } = record.value;
+      const { taskId, runId } = record.value.taskId ? record.value : (owner.binding(experimentId) ?? {});
       if (!taskId || !runId) return;
       return { taskId, runId, reportDigest, experimentId, idempotencyKey: key };
     },
-    async execute(command, signal) {
+    async execute(command, signal, observe) {
       if (!owner || command.report.digest !== reportDigest) throw Error('Unregistered repair');
       const active = owner;
       const { service, approval, control } = active;
       const { taskId, experimentId: id, request } = command;
-      return active.run(signal, async () => {
-        let view: ExperimentView;
-        if (command.kind === 'start') {
-          if (request['idempotencyKey'] !== taskId || admitted.has(taskId)) throw Error('Invalid start');
-          options.onStage?.('start');
-          const reply = await service.startExperiment(request, key => {
-            admitted.set(taskId, key);
-            options.onStage?.('admitted');
-          });
-          if (!reply.ok) options.onStage?.('start-refused', reply.status);
-          if (!reply.ok || reply.value.receipt.experimentId !== admitted.get(taskId) || reply.value.receipt.idempotencyKey !== taskId) throw Error('Start not confirmed');
-          view = reply.value.experiment;
-        } else {
-          if (!id || admitted.get(taskId) !== id) throw Error('Unknown experiment');
-          if (command.kind === 'decision') {
-            options.onStage?.('decision');
-            const result = await approval.decide({ ...request, experimentId: id });
-            const snapshot = service.getExperiment(id);
-            if (!result.ok || !isObj(result.value) || !snapshot.ok) throw Error('Decision unavailable');
-            const versions = await control.versions?.(id);
-            return { experiment: { ...snapshot.value }, decision: { ...result.value, expectedTaskVersion: versions?.taskVersion, expectedControlVersion: versions?.controlVersion } };
+      const execute = () =>
+        active.run(signal, async () => {
+          let view: ExperimentView;
+          if (command.kind === 'start') {
+            if (request['idempotencyKey'] !== taskId || admitted.has(taskId)) throw Error('Invalid start');
+            options.onStage?.('start');
+            const reply = await service.startExperiment(request, key => {
+              admitted.set(taskId, key);
+              options.onStage?.('admitted');
+            });
+            if (!reply.ok) options.onStage?.('start-refused', reply.status);
+            if (!reply.ok || reply.value.receipt.experimentId !== admitted.get(taskId) || reply.value.receipt.idempotencyKey !== taskId) throw Error('Start not confirmed');
+            view = reply.value.experiment;
+          } else {
+            if (!id || admitted.get(taskId) !== id) throw Error('Unknown experiment');
+            if (command.kind === 'decision') {
+              options.onStage?.('decision');
+              const result = await approval.decide({ ...request, experimentId: id });
+              const snapshot = service.getExperiment(id);
+              if (!result.ok || !isObj(result.value) || !snapshot.ok) throw Error('Decision unavailable');
+              const versions = await control.versions?.(id);
+              const ref = result.value['eventRef'];
+              approved =
+                request['decision'] === 'approve' && result.value['outcome'] === 'ok' && typeof ref === 'string' && versions
+                  ? { id, ref, task: versions.taskVersion, control: versions.controlVersion }
+                  : undefined;
+              return { experiment: { ...snapshot.value }, decision: { ...result.value, expectedTaskVersion: versions?.taskVersion, expectedControlVersion: versions?.controlVersion } };
+            }
+            approved = undefined;
+            options.onStage?.(command.kind);
+            const direction = await service.issueDirection({ ...request, id });
+            if (!direction.ok || !('receiptRef' in direction.value.receipt)) throw Error('Resume refused');
+            signal.throwIfAborted();
+            const resumed = await service.continueExperiment({
+              id,
+              directionRef: direction.value.receipt.receiptRef,
+              expectedVersion: direction.value.experiment.version,
+              idempotencyKey: randomUUID(),
+            });
+            if (!resumed.ok) throw Error('Continuation unavailable');
+            view = resumed.value.experiment;
           }
-          options.onStage?.('resume');
-          const direction = await service.issueDirection({ ...request, id });
-          if (!direction.ok || !('receiptRef' in direction.value.receipt)) throw Error('Resume refused');
-          signal.throwIfAborted();
-          const resumed = await service.continueExperiment({ id, directionRef: direction.value.receipt.receiptRef, expectedVersion: direction.value.experiment.version, idempotencyKey: randomUUID() });
-          if (!resumed.ok) throw Error('Continuation unavailable');
-          view = resumed.value.experiment;
-        }
-        options.onStage?.('experiment', view.status);
-        return { experiment: { ...view }, ...(view.status === 'waiting-approval' ? { approval: await presentation(active, view) } : {}) };
-      });
+          options.onStage?.('experiment', view.status);
+          return { experiment: { ...view }, ...(view.status === 'waiting-approval' ? { approval: await presentation(active, view) } : {}) };
+        });
+      if (!observe) return execute();
+      return observeLocalRepair(event => {
+        const experimentId = admitted.get(taskId);
+        const binding = experimentId && active.binding(experimentId);
+        if (experimentId && binding) observe({ id: experimentId, ...binding, ...event });
+      }, execute);
     },
   });
   return async (report, action, signal, registerCancel, observer) => {
