@@ -42,7 +42,7 @@ try {
           assert.ok(Number(cursors.at(-1)) > 0);
           assert.doesNotMatch(await thread.innerText(), /Draft|I will inspect/);
         } else if (scenario === 'cancel') {
-          await thread.getByRole('button', { name: 'Stop repair' }).click();
+          await thread.page().getByRole('button', { name: 'Stop repair' }).click();
           await see(/Waiting for confirmation/);
           assert.doesNotMatch(await thread.innerText(), /Draft/);
           f.confirmation.resolve('stopped');

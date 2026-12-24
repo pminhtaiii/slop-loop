@@ -63,9 +63,9 @@ export function createPilot(options: Options): { issues: IssuePilotConfig; budge
     });
     const issues: IssuePilotConfig = {
       ...bound,
-      continueIssue: (report, action, parent, registerCancel) =>
+      continueIssue: (report, action, parent, registerCancel, observer) =>
         budget
-          .bounded(AbortSignal.any([closed.signal, parent]), signal => journey(report, action, signal, registerCancel))
+          .bounded(AbortSignal.any([closed.signal, parent]), signal => journey(report, action, signal, registerCancel, observer))
           .catch(() => ({ message: 'Pilot interrupted. Check budget and owner state.' })),
     };
     return issues;

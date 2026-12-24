@@ -1,3 +1,4 @@
+import { windowsCustody } from './windows-custody.ts';
 import { originalVerificationsClosed } from './docker-lifecycle-records.ts';
 /** Private original-issuance journal, OS custody and sole TLS material. Never accepts runtime profile authority. */
 import { createHash, X509Certificate, createPrivateKey, createPublicKey } from 'node:crypto';
@@ -43,46 +44,6 @@ export async function directoryIdentity(path: string): Promise<DirectoryIdentity
   const stat = await lstat(path, { bigint: true });
   if (!stat.isDirectory() || stat.ino === 0n) throw new Error('private-directory-invalid');
   return Object.freeze({ path: await realpath(path), dev: String(stat.dev), ino: String(stat.ino) });
-}
-
-const ACL = `$ErrorActionPreference='Stop';
-$d=[Console]::In.ReadToEnd()|ConvertFrom-Json;
-$sid=[System.Security.Principal.WindowsIdentity]::GetCurrent().User;
-$allowed=@($sid.Value,'S-1-5-18','S-1-5-32-544');
-if($d.protect){
- $acl=New-Object System.Security.AccessControl.DirectorySecurity;
- $acl.SetOwner($sid); $acl.SetAccessRuleProtection($true,$false);
- foreach($s in $allowed){
-  $id=New-Object System.Security.Principal.SecurityIdentifier($s);
-  $rule=New-Object System.Security.AccessControl.FileSystemAccessRule($id,'FullControl','ContainerInherit,ObjectInherit','None','Allow');
-  $acl.AddAccessRule($rule);
- }
- Set-Acl -LiteralPath $d.root -AclObject $acl;
-}
-$items=@((Get-Item -LiteralPath $d.root -Force));
-if($d.children){$items+=@(Get-ChildItem -LiteralPath $d.root -Force -Recurse)}
-foreach($item in $items){
- if(($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){throw 'linked'}
- $a=Get-Acl -LiteralPath $item.FullName;
- if($allowed -notcontains $a.GetOwner([System.Security.Principal.SecurityIdentifier]).Value){throw 'owner'}
- if($d.rootProtected -and $item.FullName -eq $d.root -and -not $a.AreAccessRulesProtected){throw 'inheritance'}
- $full=$false;
- foreach($r in $a.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier])){
-  if($r.AccessControlType -ne 'Allow' -or $allowed -notcontains $r.IdentityReference.Value){throw 'access'}
-  if($r.IdentityReference.Value -eq $sid.Value -and ($r.FileSystemRights -band [System.Security.AccessControl.FileSystemRights]::FullControl) -eq [System.Security.AccessControl.FileSystemRights]::FullControl){$full=$true}
- }
- if(-not $full){throw 'rights'}
-}
-[Console]::Out.Write('CUSTODY_OK');`;
-
-async function windowsCustody(root: string, protect: boolean, children: boolean, rootProtected: boolean): Promise<void> {
-  const windows = process.env['SystemRoot'];
-  if (!windows || !isAbsolute(windows)) throw new Error('custody-platform-unsupported');
-  const result = await pinnedDockerSpawn(join(windows, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'), ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', ACL], {
-    ...OP,
-    stdin: JSON.stringify({ root, protect, children, rootProtected }),
-  });
-  if (!spawnSucceeded(result) || result.stdout !== 'CUSTODY_OK') throw new Error('private-custody-unverified');
 }
 
 async function parentCustody(root: string): Promise<void> {

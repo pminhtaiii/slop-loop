@@ -43,7 +43,7 @@ function openThread(t) {
   $('thread').replaceChildren(...(t ? [t.view] : []));
   if (small.matches) sidebar(false);
   render();
-  $('feed').scrollTop = $('feed').scrollHeight;
+  latest();
   if (project) $('prompt').focus();
 }
 function clearThreads() {
