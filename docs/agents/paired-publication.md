@@ -28,6 +28,8 @@ node scripts/agents/complete-paired-issues.mjs --key <stable-key> --pr <public-P
 
 Preview first. Apply only after the resolving PR is merged into main and its exact-head checks pass. Preserve the local receipts across retries. The audit comment contains the PR link, criterion count and evidence digest. Keep private evidence out of public text.
 
+For a historical development merge, completion requires an exact audited historical CI binding. Follow-up reads the public fields in older two-repository records. The next successful save preserves the original locally. If project configuration changed, inspect the retained job and reconcile any previous effects before starting a replacement. Never edit a pinned digest to resume a job.
+
 ### Automatic completion
 
 ```powershell

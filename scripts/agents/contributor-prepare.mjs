@@ -118,7 +118,8 @@ function livePullRequest(repo, branch, localHead, call) {
   if (!current.length) return { pullRequest: { state: 'NONE', number: null, url: null, repository: repositoryName }, blocker: null };
 
   const pr = current[0];
-  if (!Number.isInteger(pr.number) || !['OPEN', 'CLOSED', 'MERGED'].includes(pr.state) || pr.baseRefName !== 'main')
+  const historicalMerge = pr.baseRefName === 'development' && pr.state === 'MERGED';
+  if (!Number.isInteger(pr.number) || !['OPEN', 'CLOSED', 'MERGED'].includes(pr.state) || (pr.baseRefName !== 'main' && !historicalMerge))
     throw new Error('Live PR identity or base is incomplete; inspect it before editing.');
   const pullRequest = { state: pr.mergedAt ? 'MERGED' : pr.state, number: pr.number, url: pr.url ?? null, repository: repositoryName, head: pr.headRefOid ?? null, base: pr.baseRefName };
   if (pullRequest.state !== 'OPEN') return { pullRequest, blocker: null };

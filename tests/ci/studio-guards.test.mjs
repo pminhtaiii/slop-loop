@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { protectedChanges, relevant } from '../../scripts/ci/e2e-policy.mjs';
 import { execute } from '../../scripts/e2e/run.mjs';
-import { baseScope, scopedChecks } from '../../scripts/agents/e2e-completion.mjs';
+import { baseScope, policyChecks, scopedChecks } from '../../scripts/agents/e2e-completion.mjs';
 
 test('enforcement entry points require permission and trigger hosted coverage', () => {
   for (const file of ['.githooks/pre-commit', 'scripts/agents/verification-receipt.mjs', 'scripts/agents/pr-workflow-status.mjs', 'scripts/agents/pr-workflow.mjs', 'scripts/agents/merge-pr.mjs']) {
@@ -86,4 +86,16 @@ test('readiness independently enforces the policy from the PR base', () => {
   assert.equal(check(emit + "'relevant=false')"), false);
   assert.throws(() => check(emit + "'other=true')"), /scope/);
   assert.throws(() => check('process.exit(1)'), /Command failed/);
+});
+
+test('a rejected trusted policy yields a failing check without crashing the repair workflow', () => {
+  const pr = { html_url: 'https://github.com/example/project/pull/42', base: { sha: 'abc' } };
+  const checks = policyChecks(
+    process.cwd(),
+    () => 'process.exit(1)',
+    'example/project',
+    pr,
+    () => assert.fail('must not use candidate checks'),
+  );
+  assert.deepEqual(checks, [{ name: 'E2E base policy', status: 'completed', conclusion: 'failure', details_url: pr.html_url + '/checks' }]);
 });

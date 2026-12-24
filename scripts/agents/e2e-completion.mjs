@@ -29,7 +29,7 @@ export function baseScope(root, git, remote, pr) {
       output = join(dir, 'result');
     writeFileSync(policy, git('show', pr.base.sha + ':scripts/ci/e2e-policy.mjs'));
     writeFileSync(event, JSON.stringify({ pull_request: pr }));
-    execFileSync(process.execPath, [policy, 'ci'], { cwd: root, timeout: 30000, env: { ...process.env, GITHUB_REPOSITORY: remote, GITHUB_EVENT_PATH: event, GITHUB_OUTPUT: output } });
+    execFileSync(process.execPath, [policy, 'ci'], { stdio: 'pipe', cwd: root, timeout: 30000, env: { ...process.env, GITHUB_REPOSITORY: remote, GITHUB_EVENT_PATH: event, GITHUB_OUTPUT: output } });
     const scope = readFileSync(output, 'utf8').trim();
     if (!['relevant=true', 'relevant=false'].includes(scope)) throw Error('Missing trusted E2E scope');
     return scope === 'relevant=true';
@@ -74,7 +74,17 @@ export function studioChecks(root, git, head, number) {
   const pr = prs[0];
   if (prs.length !== 1 || !Number.isSafeInteger(pr.number) || pr.head.ref !== branch || pr.head.sha !== head || pr.base.ref !== 'main') throw Error('End-to-end run requires the current open main PR');
   if ((number !== undefined && number !== pr.number) || pr.base.sha !== base) throw Error('Studio PR identity or main base changed. Refresh main.');
-  if (adopted && !baseScope(root, git, remote, pr)) return [];
+  if (adopted) return policyChecks(root, git, remote, pr, api);
+  return scopedChecks(api, pr);
+}
+
+// A rejected base policy blocks readiness, but must leave status and repair usable.
+export function policyChecks(root, git, remote, pr, api) {
+  try {
+    if (!baseScope(root, git, remote, pr)) return [];
+  } catch {
+    return [{ name: 'E2E base policy', status: 'completed', conclusion: 'failure', details_url: pr.html_url + '/checks' }];
+  }
   return scopedChecks(api, pr);
 }
 

@@ -108,7 +108,9 @@ export async function inspectCurrent(values, evidenceInput, repo, call, targets)
   const publicPr = json(call, ['pr', 'view', String(publicUrl.number), '--repo', targets.primary.repository, '--json', fields], repo, 'public PR');
   if (publicPr.number !== publicUrl.number || !validPrUrl(publicPr.url, targets.primary.repository, publicUrl.number) || publicPr.isCrossRepository !== false)
     throw new Error('The public PR identity is invalid, cross-repository, or changed.');
-  if (!featureBranch.test(publicPr.headRefName ?? '') || publicPr.baseRefName !== 'main' || !validHash(publicPr.headRefOid))
+  // Only mergedSnapshot can admit this candidate, after verifying the exact audited historical identity.
+  const historicalCandidate = publicPr.baseRefName === 'development' && publicPr.state === 'MERGED';
+  if (!featureBranch.test(publicPr.headRefName ?? '') || (publicPr.baseRefName !== 'main' && !historicalCandidate) || !validHash(publicPr.headRefOid))
     throw new Error('The public PR must use a feat/scope-description branch (or historical numbered name) and main base.');
   if (!['OPEN', 'CLOSED', 'MERGED'].includes(publicPr.state)) throw new Error('GitHub returned an invalid public PR state.');
   if (publicPr.state === 'MERGED' && (typeof publicPr.mergedAt !== 'string' || !publicPr.mergedAt.trim())) throw new Error('The merged public PR has no mergedAt timestamp.');

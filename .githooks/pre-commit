@@ -6,7 +6,4 @@ size_status=$?
 if [ "$whitespace_status" -ne 0 ]; then
   exit "$whitespace_status"
 fi
-if [ "$size_status" -ne 0 ]; then
-  exit "$size_status"
-fi
-node scripts/ci/e2e-policy.mjs staged
+exit "$size_status"

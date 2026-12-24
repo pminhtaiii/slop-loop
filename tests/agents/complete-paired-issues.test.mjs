@@ -27,6 +27,50 @@ test('an audited historical merged PR uses its bound policy and preserves previe
   assert.equal(f.publicIssue.state, 'closed');
 });
 
+test('retained paired receipts resume an audited development merge without resending a public comment', async t => {
+  const f = await fixture(t, { historicalBindings: [historicalBinding], loseCloseResponse: false, loseCommentResponse: publicRepository });
+  mergePr(f);
+  f.prs.primary.baseRefName = 'development';
+  useHistoricalChecks(f);
+  await assert.rejects(runIssueCompletion([...f.args, '--apply'], { execute: f.execute }), /lost comment response/);
+  const path = join(f.root, '.agent-work', 'paired-issue-completion', 'localized-bug.json');
+  const legacy = JSON.parse(await readFile(path, 'utf8'));
+  legacy.targets.submission = 'retired/other';
+  legacy.issues.submission = { number: 12, url: 'https://github.com/retired/other/issues/12' };
+  legacy.resolvingPr.submission = { ...legacy.resolvingPr.primary, repository: 'retired/other', url: 'https://github.com/retired/other/pull/7' };
+  legacy.progress.submission = { closed: true };
+  legacy.verified.submissionHead = 'b'.repeat(40);
+  legacy.verified.submissionTree = legacy.verified.publicTree;
+  legacy.verified.submissionMergedAt = legacy.verified.publicMergedAt;
+  legacy.verified.issueBodies.submission = 'd'.repeat(64);
+  await writeFile(path, JSON.stringify(legacy));
+  f.publicIssue.body += '\nChanged acceptance.';
+  await assert.rejects(runIssueCompletion([...f.args, '--apply'], { execute: f.execute }), /changed after preview/);
+  assert.deepEqual(JSON.parse(await readFile(path, 'utf8')), legacy);
+  f.publicIssue.body = f.publicIssue.body.split('\nChanged acceptance.')[0];
+  const result = await runIssueCompletion([...f.args, '--apply'], { execute: f.execute });
+  assert.equal(result.status, 'COMPLETED');
+  assert.deepEqual(
+    f.writes.map(write => write.kind),
+    ['comment', 'close'],
+  );
+  assert.ok(f.writes.every(write => write.repository === publicRepository));
+  const current = JSON.parse(await readFile(path, 'utf8'));
+  assert.deepEqual(current.legacyPairedRecord, legacy);
+  assert.equal(current.progress.primary.closed, true);
+  assert.ok(!JSON.stringify(result).includes('retired/other'));
+});
+
+test('development requires a merged PR and an exact audit binding even with passing active checks', async t => {
+  const f = await fixture(t, { historicalBindings: [historicalBinding] });
+  f.prs.primary.baseRefName = 'development';
+  await assert.rejects(runIssueCompletion([...f.args, '--apply'], { execute: f.execute }), /main base/);
+  mergePr(f);
+  await writeFile(join(f.root, 'config', 'legacy-ci-heads.json'), JSON.stringify({ schemaVersion: 1, entries: [{ ...historicalBinding, tree: 'b'.repeat(40) }] }));
+  await assert.rejects(runIssueCompletion([...f.args, '--apply'], { execute: f.execute }), /audited historical binding/);
+  assert.deepEqual(f.writes, []);
+});
+
 test('historical completion refuses every substituted binding field before remote writes', async t => {
   for (const [field, value] of Object.entries({ repositoryId: 102, headRepositoryId: 102, number: 8, head: 'd'.repeat(40), tree: 'd'.repeat(40) })) {
     await t.test(field, async t => {

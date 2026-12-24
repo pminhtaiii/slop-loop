@@ -1,38 +1,32 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
-import { approved, relevant, protectedChanges } from '../../scripts/ci/e2e-policy.mjs';
+import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { approved, reviewComments, relevant, protectedChanges } from '../../scripts/ci/e2e-policy.mjs';
 import { assertEndToEnd } from '../../scripts/agents/e2e-completion.mjs';
 
-test('staged additions pass, edits, deletion and rename require permission for this tree only', t => {
-  const cwd = mkdtempSync(join(tmpdir(), 'studio-policy-'));
-  t.after(() => rmSync(cwd, { force: true, recursive: true }));
-  const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
-  const check = () => spawnSync(process.execPath, [resolve('scripts/ci/e2e-policy.mjs'), 'staged'], { cwd, encoding: 'utf8' });
-  git('init', '-q');
-  git('config', 'user.email', 'ci@example.invalid');
-  git('config', 'user.name', 'CI');
-  mkdirSync(join(cwd, 'tests/e2e'), { recursive: true });
-  const file = 'tests/e2e/seed.browser.mjs';
-  writeFileSync(join(cwd, file), 'seed');
-  git('add', '.');
-  assert.equal(check().status, 0);
-  git('commit', '-qm', 'seed');
-  writeFileSync(join(cwd, file), 'changed');
-  git('add', '.');
-  assert.match(check().stderr, /permission/);
-  writeFileSync(join(cwd, '.git/e2e-approval'), git('rev-parse', 'HEAD') + ' ' + git('write-tree'));
-  assert.equal(check().status, 0);
-  writeFileSync(join(cwd, file), 'changed again');
-  git('add', '.');
-  assert.match(check().stderr, /permission/);
-  git('mv', file, 'outside');
-  assert.match(check().stderr, /permission/);
-  git('rm', '-f', 'outside');
-  assert.match(check().stderr, /permission/);
+test('the commit hook retains size and whitespace checks without requesting local E2E approval', () => {
+  const hook = readFileSync('.githooks/pre-commit', 'utf8');
+  assert.match(hook, /git diff --cached --check/);
+  assert.match(hook, /check-staged-file-size/);
+  assert.doesNotMatch(hook, /e2e-policy|approve/);
+  for (const mode of ['staged', 'approve']) {
+    const result = spawnSync(process.execPath, ['scripts/ci/e2e-policy.mjs', mode], { encoding: 'utf8' });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /Review protected changes on GitHub/);
+  }
+});
+test('PR comment decisions require complete history from the target repository', () => {
+  const page = (hasNextPage, body) => ({ data: { repository: { pullRequest: { comments: { nodes: [{ body }], pageInfo: { hasNextPage } } } } } });
+  const run = pages =>
+    reviewComments('example/repo', 42, (cmd, args) => {
+      assert.equal(cmd, 'gh');
+      for (const arg of ['graphql', '--paginate', '--slurp', 'owner=example', 'name=repo', 'number=42']) assert.ok(args.includes(arg));
+      return JSON.stringify(pages);
+    });
+  assert.deepEqual(run([page(true, 'first'), page(false, 'last')]), [{ body: 'first' }, { body: 'last' }]);
+  assert.throws(() => run([page(true, 'first')]), /Incomplete/);
+  assert.throws(() => run([{ errors: [{}] }]), /Incomplete/);
 });
 test('workflow scope handles documentation, additions and shared fixtures', () => {
   assert.equal(relevant(['docs/page.md', 'AGENTS.md']), false);
@@ -49,13 +43,15 @@ test('workflow scope handles documentation, additions and shared fixtures', () =
 });
 test('only the trusted PR author can sign off on the current E2E diff', () => {
   const head = 'a'.repeat(40);
-  const comment = { user: { login: 'Author', type: 'User' }, author_association: 'MEMBER', body: `/approve-e2e ${head}` };
+  const comment = { author: { login: 'Author', __typename: 'User' }, authorAssociation: 'MEMBER', lastEditedAt: null, body: `/approve-e2e ${head}` };
   const allowed = (...rows) => approved(rows, head, 'author');
   assert.ok(allowed(comment));
   for (const change of [
-    { user: { login: 'reviewer', type: 'User' } },
-    { user: { login: 'Author', type: 'Bot' } },
-    { author_association: 'NONE' },
+    { author: { login: 'reviewer', __typename: 'User' } },
+    { author: { login: 'Author', __typename: 'Bot' } },
+    { authorAssociation: 'NONE' },
+    { lastEditedAt: '2026-12-24T01:00:00Z' },
+    { lastEditedAt: undefined },
     { body: '/approve-e2e' },
     { body: '> ' + comment.body },
     { body: '/approve-e2e ' + 'b'.repeat(40) },
@@ -63,6 +59,7 @@ test('only the trusted PR author can sign off on the current E2E diff', () => {
     assert.equal(allowed({ ...comment, ...change }), false);
   const revoke = { ...comment, body: `/revoke-e2e ${head}` };
   assert.equal(allowed(comment, revoke), false);
+  assert.equal(allowed(comment, revoke, { ...comment, lastEditedAt: '2026-12-24T01:00:00Z' }), false);
   assert.ok(allowed(comment, revoke, comment));
   assert.equal(allowed(), false);
 });

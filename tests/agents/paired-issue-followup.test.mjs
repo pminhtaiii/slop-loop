@@ -171,6 +171,25 @@ test('interrupted comment publication is surfaced for recovery and does not repe
   assert.deepEqual(f.writes, []);
 });
 
+test('unrelated historical development receipts do not interrupt public follow-up discovery', async t => {
+  const f = await fixture(t);
+  await savePairRecord(f);
+  await runIssueCompletion(f.args, { execute: f.execute });
+  const path = join(f.root, '.agent-work', 'paired-issue-completion', 'localized-bug.json');
+  const legacy = JSON.parse(await readFile(path, 'utf8'));
+  legacy.resolvingPr.primary.base = 'development';
+  legacy.targets.submission = 'retired/other';
+  legacy.issues.submission = { number: 12, url: 'https://github.com/retired/other/issues/12' };
+  legacy.resolvingPr.submission = { ...legacy.resolvingPr.primary, repository: 'retired/other', url: 'https://github.com/retired/other/pull/7' };
+  legacy.progress.submission = { closed: true };
+  await writeFile(path, JSON.stringify(legacy));
+  const result = await runIssueFollowup(['--pr', 'https://github.com/example/public/pull/8', '--root', f.root], { execute: f.execute });
+  assert.equal(result.items[0].status, 'ASSOCIATION_MISMATCH');
+  assert.deepEqual(JSON.parse(await readFile(path, 'utf8')), legacy);
+  assert.ok(!JSON.stringify(result).includes('retired/other'));
+  assert.deepEqual(f.writes, []);
+});
+
 test('a retained different PR association is not retargeted or previewed', async t => {
   const f = await fixture(t);
   await savePairRecord(f);

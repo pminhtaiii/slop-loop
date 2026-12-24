@@ -63,7 +63,7 @@ export async function runCompletionJob(root, key, dependencies = {}) {
       record.status = 'RUNNING';
       while (true) {
         if ((await issueProjectDigest(repo.root)) !== record.projectSha256 || (await readEvidence(record.evidenceFile)).sha256 !== record.evidenceSha256)
-          throw new Error('Queued project configuration or evidence changed; inspect and reconcile the retained job.');
+          throw new Error('Queued project configuration or evidence changed. Retain the old job, reconcile the evidence and project, then start a fresh preview before restarting.');
         const args = completionArgs(record);
         const options = { execute: dependencies.execute, expectedIssueBodies: record.issueBodies, expectedEvidenceSha256: record.evidenceSha256, expectedProjectSha256: record.projectSha256 };
         record.result = await complete(args, options);

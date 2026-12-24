@@ -4,6 +4,16 @@ This workflow covers the repository's approved contributor PR pilot. It governs 
 
 Publish one [public PR](paired-publication.md) against `origin/main`.
 
+## Transition to main
+
+Both metadata and E2E checks run the policy already on the PR base. During rollout, keep the migration draft open for review. A feature PR cannot install a rule that it needs to pass its own base check.
+
+1. Check the current main validator and E2E policy. Where only development promotions are accepted, obtain explicit authorization for a separate compatibility release through the existing protected route. Review the entire promotion diff with the owner first.
+2. That release must allow feature PRs to main while retaining the previous route for the transition. Include the GitHub sign-off policy and satisfy the independent review required by the old base. Only a human can authorize each merge.
+3. After adoption, refresh the feature branch from main, republish and check the exact head. Retire the previous publication route only after the new checks pass. Never modify a retained PR identity to change its base.
+
+A previously merged development PR can be inspected with `status`. Use `prepare-next` on its clean checkout to create a fresh branch from main. Its original record and repair count stay intact.
+
 ## Authority and merge
 
 The coordinator has standing limited authorization to commit scoped contributor changes, push feature branches, and create or update their PRs through the pilot workflow. Workers can return local changes to the coordinator; they do not write to GitHub or push. The helper uses Git and the signed-in human's `gh` account; this pilot does not provision a separate GitHub bot identity.

@@ -5,7 +5,7 @@ import { inside, repository, samePath } from './agent-store.mjs';
 import { publicationTargets } from './publication-targets.mjs';
 import { execute, runIssueCompletion } from './complete-paired-issues.mjs';
 import { findIssue, issueMarker, validateIssueRecord } from './paired-issue-resolution.mjs';
-import { completionMarker, parsePullUrl, validHash, validPrUrl, validateCompletionRecord } from './paired-issue-state.mjs';
+import { completionMarker, parsePullUrl, publicCompletionRecord, validHash, validPrUrl, validateCompletionRecord } from './paired-issue-state.mjs';
 import { sides } from './paired-issue-api.mjs';
 import { featureBranch } from './pr-conventions.mjs';
 import { loadIssueProject, projectItem } from './issue-project.mjs';
@@ -80,7 +80,7 @@ async function readPair(call, repo, targets, key) {
 async function readCompletion(repo, targets, pair, key, publicUrl) {
   const directory = resolve(repo.primary, '.agent-work', 'paired-issue-completion');
   const entries = await localDirectory(repo.primary, directory);
-  const record = await localJson(repo.primary, directory, `${key}.json`, entries);
+  const record = publicCompletionRecord(await localJson(repo.primary, directory, `${key}.json`, entries));
   if (!record) return null;
   const issues = Object.fromEntries(sides.map(side => [side, { number: pair.issues[side].number, url: pair.issues[side].url }]));
   const expected = {
@@ -100,7 +100,7 @@ async function readCompletion(repo, targets, pair, key, publicUrl) {
     !validPrUrl(primary?.url, targets.primary.repository, primary.number) ||
     primary.repository?.toLowerCase() !== targets.primary.repository.toLowerCase() ||
     !featureBranch.test(primary.branch ?? '') ||
-    primary.base !== 'main' ||
+    !['main', 'development'].includes(primary.base) ||
     !validHash(record.evidenceSha256)
   )
     throw new Error('Retained completion record has an invalid public PR identity or evidence digest.');

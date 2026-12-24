@@ -76,6 +76,17 @@ function executor({
   };
 }
 
+test('historical development PRs only allow a next branch after merge', async t => {
+  const f = await fixture(t);
+  const pr = { number: 17, headRefName: 'feat/tooling-demo', baseRefName: 'development', headRefOid: f.head };
+  for (const state of ['OPEN', 'CLOSED', 'MERGED']) {
+    const execute = executor({ head: f.head, calls: [], pullRequests: [{ ...pr, state }] });
+    const report = await contributorPrepare(['--root', f.root], { execute });
+    assert.equal(report.status, state === 'MERGED' ? 'NEEDS_NEXT_BRANCH' : 'BLOCKED');
+    if (state === 'MERGED') assert.equal(report.nextCommand.args[1], 'prepare-next');
+  }
+});
+
 test('merged PR preparation requires a new branch before worker registration', async t => {
   const f = await fixture(t);
   const calls = [];

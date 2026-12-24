@@ -120,7 +120,9 @@ export async function runWorkflow(args, dependencies = {}) {
       if (error.code !== 'ENOENT') throw error;
       record = { schemaVersion: 1, repository: remote, branch, base: 'main', repairRounds: [] };
     }
-    if (record.schemaVersion !== 1 || record.repository !== remote || record.branch !== branch || record.base !== 'main' || !Array.isArray(record.repairRounds))
+    // Legacy publication records are immutable. Only observe the merge or start a fresh main-based branch.
+    const historical = record.base === 'development' && ['status', 'watch', 'prepare-next'].includes(command);
+    if (record.schemaVersion !== 1 || record.repository !== remote || record.branch !== branch || (record.base !== 'main' && !historical) || !Array.isArray(record.repairRounds))
       throw new Error('Invalid or mismatched PR workflow record.');
     // A retained policy name is evidence of what was required when this record was published; an
     // unrecognised one means the record or the policy registry changed under it.
@@ -134,11 +136,14 @@ export async function runWorkflow(args, dependencies = {}) {
       if (prs.length > 1 || prs.some(pr => pr.baseRefName !== 'main')) throw new Error('Conflicting open PR/base; inspect before publishing.');
       return prs[0];
     };
-    if (command === 'prepare-next') {
-      if (git('status', '--porcelain', '--untracked-files=all')) throw new Error('prepare-next requires a clean checkout; commit or preserve local work first.');
-      if (!record.pr) throw new Error('A recorded merged PR is required; preserve its workflow accounting.');
-      const merged = json('pr', 'view', String(record.pr), '--repo', remote, '--json', 'state,headRefName,baseRefName');
-      if (merged.state !== 'MERGED' || merged.headRefName !== branch || merged.baseRefName !== 'main') throw new Error('The recorded PR must be merged into main before preparing another branch.');
+    if (historical || command === 'prepare-next') {
+      if (command === 'prepare-next' && git('status', '--porcelain', '--untracked-files=all')) throw new Error('prepare-next requires a clean checkout; commit or preserve local work first.');
+      if (!Number.isSafeInteger(record.pr) || record.pr < 1) throw new Error('A recorded merged PR is required; preserve its workflow accounting.');
+      const merged = json('pr', 'view', String(record.pr), '--repo', remote, '--json', 'number,state,headRefName,baseRefName,url,headRefOid');
+      if (merged.number !== record.pr || merged.state !== 'MERGED' || merged.headRefName !== branch || merged.baseRefName !== record.base)
+        throw new Error(`The recorded PR must be merged into ${record.base} before preparing another branch.`);
+      if (command !== 'prepare-next')
+        return { status: 'MERGED', branch, base: record.base, repository: remote, pr: record.pr, url: merged.url, head: merged.headRefOid, repairRounds: record.repairRounds.length };
       if (values.branch === branch || git('branch', '--list', values.branch)) throw new Error('Choose a different branch; target already exists.');
       assertAvailableBranch({
         branch: values.branch,

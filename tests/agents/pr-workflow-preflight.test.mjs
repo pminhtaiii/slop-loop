@@ -207,6 +207,35 @@ test('push-only rechecks closed and changed PR identity before publication write
   }
 });
 
+test('historical development accounting permits only merged observations and a fresh main-based branch', async t => {
+  const f = await checkout(t);
+  const path = join(f.root, '.agent-work/pr-workflow/010-tooling-example.json');
+  const original = JSON.parse(await readFile(path, 'utf8'));
+  const retained = JSON.stringify({ ...original, base: 'development', pr: 1, repairRounds: [{ head: f.e.head }], submission: { number: 9 } });
+  await writeFile(path, retained);
+  f.e.pr.baseRefName = 'development';
+  const next = () => f.run('prepare-next', '--branch', 'feat/tooling-next-work');
+  await assert.rejects(next(), /merged/);
+  f.e.pr.state = 'MERGED';
+  f.e.pr.number = 2;
+  await assert.rejects(next(), /merged/);
+  f.e.pr.number = 1;
+  const status = await f.run('status');
+  assert.equal(status.status, 'MERGED');
+  assert.equal(status.pr, 1);
+  assert.equal(status.repairRounds, 1);
+  assert.equal('submission' in status, false);
+  await assert.rejects(f.run('publish', '--body-file', f.body), /mismatched/);
+  await assert.rejects(f.run('ready'), /mismatched/);
+  const result = await next();
+  assert.equal(result.head, f.execute('git', ['rev-parse', 'origin/main']));
+  assert.equal(await readFile(path, 'utf8'), retained);
+  assert.equal(
+    f.calls.some(call => call.includes('submission') || call[1] === 'push'),
+    false,
+  );
+});
+
 test('prepare-next preserves the merged feature and refuses dirty, unmerged or existing targets', async t => {
   const f = await checkout(t);
   await f.run('publish', '--body-file', f.body);

@@ -52,6 +52,23 @@ export function completionMarker(publicRepository, key) {
   return `<!-- paired-issue-completion:sha256:${digest} -->`;
 }
 
+// Keep the original paired receipt locally. Only its public bindings participate in future checks.
+export function publicCompletionRecord(record) {
+  if (!record?.targets || !Object.hasOwn(record.targets, 'submission')) return record;
+  const current = { ...record, legacyPairedRecord: record };
+  for (const field of ['targets', 'issues', 'resolvingPr', 'progress']) {
+    current[field] = { primary: structuredClone(record[field]?.primary) };
+  }
+  if (record.verified) {
+    const verified = { ...record.verified, issueBodies: { primary: record.verified.issueBodies?.primary } };
+    delete verified.submissionHead;
+    delete verified.submissionTree;
+    delete verified.submissionMergedAt;
+    current.verified = verified;
+  }
+  return current;
+}
+
 export function validateCompletionRecord(record, expected) {
   if (
     !record ||
@@ -78,7 +95,7 @@ export function validateCompletionRecord(record, expected) {
 
 export async function loadCompletionRecord(path, expected) {
   try {
-    const record = await readJson(path);
+    const record = publicCompletionRecord(await readJson(path));
     validateCompletionRecord(record, expected);
     return record;
   } catch (error) {
@@ -137,7 +154,7 @@ export function mergedSnapshot(call, repo, targets, publicPr) {
   const bindings = parseHistoricalBindings(readFileSync(resolve(repo.root, 'config/legacy-ci-heads.json'), 'utf8'));
   const state = createPolicyState(ACTIVE_POLICY_ID, bindings);
   const publicTree = readCommitTree(call, repo, repositoryName, publicPr.headRefOid);
-  let policy = state.policy;
+  let selected = resolvePolicy(state, { policyId: ACTIVE_POLICY_ID });
   if (bindings.some(entry => entry.number === publicPr.number && entry.head.toLowerCase() === publicPr.headRefOid.toLowerCase())) {
     const observed = json(call, ['api', `repos/${repositoryName}/pulls/${publicPr.number}`], repo, 'public PR binding identity');
     if (
@@ -164,9 +181,10 @@ export function mergedSnapshot(call, repo, targets, publicPr) {
         entry.head.toLowerCase() === identity.head.toLowerCase() &&
         entry.tree.toLowerCase() === identity.tree,
     );
-    policy = resolvePolicy(state, { policyId: binding?.policy ?? ACTIVE_POLICY_ID, pr: identity }).policy;
+    selected = resolvePolicy(state, { policyId: binding?.policy ?? ACTIVE_POLICY_ID, pr: identity });
   }
-  const checks = assessChecks(call, repo, repositoryName, publicPr.headRefOid, policy);
+  if (publicPr.baseRefName === 'development' && !selected.historical) throw new Error('The public PR requires a main base unless an audited historical binding matches the merged development PR.');
+  const checks = assessChecks(call, repo, repositoryName, publicPr.headRefOid, selected.policy);
   if (checks.status !== 'READY') return { ...checks };
   return {
     status: 'READY',

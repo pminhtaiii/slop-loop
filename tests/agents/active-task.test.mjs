@@ -24,7 +24,7 @@ function run(checkout, ...args) {
   if (args[0] === 'start') {
     if (!args.includes('--session')) args.push('--session', '2026-10-15/test');
     const roleIndex = args.indexOf('--role');
-    if (roleIndex !== -1 && args[roleIndex + 1] === 'worker' && !args.includes('--owned-path')) args.push('--owned-path', 'src/example.ts');
+    if (roleIndex !== -1 && args[roleIndex + 1] === 'worker' && !args.includes('--owned-path')) args.push('--owned-path', `src/${args[args.indexOf('--owner') + 1]}.ts`);
   }
   return spawnSync(process.execPath, [cli, ...args, '--root', checkout], {
     encoding: 'utf8',
@@ -256,7 +256,7 @@ test('overlapping writers either serialize or report busy without losing an assi
     '--session',
     `2026-10-15/${owner}`,
     '--owned-path',
-    'src/example.ts',
+    `src/${owner}.ts`,
     '--summary',
     owner,
     '--next',
