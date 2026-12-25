@@ -2,6 +2,7 @@
 import { join } from 'node:path';
 import { canonicalDigest, type Json } from '../../src/uc01/contracts.ts';
 import { createQuestionStore } from '../../src/persistence/adapters/question-store.ts';
+import { QUESTION_DEFAULT_PROFILE_ID, QUESTION_PRODUCT_PROFILES } from '../../src/questions/config.ts';
 import { createQuestionService } from '../../src/runtime/question-service.ts';
 import type { QuestionRuntimeHost } from '../../src/runtime/question-service-types.ts';
 import { createQuestionHttpServer } from '../../src/runtime/question-http.ts';
@@ -64,17 +65,12 @@ export async function executeQuestionIntegration(id: QuestionIntegrationCaseId, 
     return turn;
   };
   const turnGate = Promise.withResolvers<undefined>();
-  const aborted = new Promise<void>(resolve => {
-    if (signal?.aborted) resolve();
-    else signal?.addEventListener('abort', () => resolve(), { once: true });
-  });
   const fixture = await options.createFixture({
     signal,
     ...(id !== 'http-security'
       ? {
-          decision: async envelope => {
+          decision: envelope => {
             decisions++;
-            if (decisions === 1) await Promise.race([turnGate.promise, aborted]);
             const spans = record(envelope['evidence'])['spans'];
             const list = Array.isArray(spans) ? spans.map(record) : [];
             for (const span of list) if (same(envelope['identity'], span['identity'])) issued.add(integrationCitationDigest(span['identity'], span));
@@ -109,6 +105,8 @@ export async function executeQuestionIntegration(id: QuestionIntegrationCaseId, 
   let askResponseSettled = false;
   let persistedBeforeResponse = false;
   const makeService = async () => {
+    const profile = QUESTION_PRODUCT_PROFILES[QUESTION_DEFAULT_PROFILE_ID];
+    if (!profile) throw new Error('QUESTION_PROFILE_MISSING');
     const rawStore = await createQuestionStore(storeOptions);
     const wrappedStore: typeof rawStore = {
       load: storeId => rawStore.load(storeId),
@@ -124,7 +122,18 @@ export async function executeQuestionIntegration(id: QuestionIntegrationCaseId, 
         return res;
       },
     };
-    return createQuestionService({ store: wrappedStore, host: fixture.host, maxOperationsPerSession: 40, maxTasksPerSession: 10, maxOperationMs: 30000 });
+    return createQuestionService({
+      store: wrappedStore,
+      host: fixture.host,
+      maxOperationsPerSession: 40,
+      maxTasksPerSession: 10,
+      // Match Studio's lifecycle lease. The shared evaluator still owns the whole-case timeout and cancellation.
+      maxOperationMs: id === 'session-lifecycle' ? profile.runtime.maxElapsedMsTask : 30_000,
+      // Pause after receipt persistence, before the running write can contend with the independent store read and HTTP poll.
+      checkpoint: async stage => {
+        if (stage === 'accepted') await turnGate.promise;
+      },
+    });
   };
   const initial = await makeService().catch(async error => {
     turnGate.resolve(undefined);
@@ -202,6 +211,7 @@ export async function executeQuestionIntegration(id: QuestionIntegrationCaseId, 
       Array.isArray(operations) &&
       operations.some(op => record(op)['operationId'] === operationId && same(record(op)['receipt'], receipt) && record(op)['status'] !== 'completed' && record(op)['result'] === null);
     const blockedPoll = record((await request('/operations/' + operationId)).value);
+    observed['initialPollStatus'] = blockedPoll['status'];
     observed['acceptedBeforeCompletion'] = (blockedPoll['status'] === 'accepted' || blockedPoll['status'] === 'running') && blockedPoll['result'] === null;
     turnGate.resolve(undefined);
     await service.drain();
@@ -210,8 +220,11 @@ export async function executeQuestionIntegration(id: QuestionIntegrationCaseId, 
     observed['first'] = first;
     observed['issued'] = takeIssued();
     observed['countsBefore'] = fixture.counts();
-    if (id === 'session-lifecycle')
+    if (id === 'session-lifecycle') {
+      if (first['status'] !== 'completed') throw new Error('Initial lifecycle task did not complete: ' + String(first['reasonCode'] ?? first['status']));
+      if (result(first)['reasonCode'] === 'elapsed-deadline') throw new Error('Initial lifecycle task exceeded its deadline before compaction');
       observed['lifecycle'] = await executeQuestionLifecycle({ request, drain: () => service.drain(), takeIssued, signal }, { sessionId, taskId: String(receipt['taskId']), turnId: first['turnId'] });
+    }
     if (id === 'idempotency-polling') {
       observed['retry'] = await request(path, input, 'ask');
       observed['keyConflict'] = (await request(path, { ...input, question: 'A different question' }, 'ask')).status;

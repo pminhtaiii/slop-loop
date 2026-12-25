@@ -23,7 +23,6 @@ function fixture(paths, exceptions = [], combinedBaseline = false) {
   git('add', '.');
   git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-m', 'baseline');
   git('update-ref', 'refs/remotes/origin/main', 'HEAD');
-  git('update-ref', 'refs/remotes/origin/main', 'HEAD');
   return { root, write, run: () => spawnSync(process.execPath, [script, '--root', root, '--base', 'HEAD'], { encoding: 'utf8', windowsHide: true }) };
 }
 
@@ -40,7 +39,14 @@ test('version suffix exemption is limited to versioned contract folders on eithe
     assert.equal(forbiddenPath(path), true, path);
     assert.equal(forbiddenPath(path.replaceAll('/', '\\')), true, path);
   }
-  for (const path of ['docs/behavior.md', 'src/contracts/v02/report-v01.ts', 'src/contracts/approvals/v02/report-v01.ts', 'src/contracts/v99/nested/report-v09.json', 'docs/report-v012.md']) {
+  for (const path of [
+    'docs/behavior.md',
+    'contracts/v02/report-v01.ts',
+    'src/contracts/v02/report-v01.ts',
+    'src/contracts/approvals/v02/report-v01.ts',
+    'src/contracts/v99/nested/report-v09.json',
+    'docs/report-v012.md',
+  ]) {
     assert.equal(forbiddenPath(path), false, path);
     assert.equal(forbiddenPath(path.replaceAll('/', '\\')), false, path);
   }
@@ -103,11 +109,19 @@ test('pnpm run lint checks isolated good and bad paths and baseline changes', ()
   repo.write('scripts/ci/behavior-naming.mjs', readFileSync(script, 'utf8'));
   repo.write('eslint.config.mjs', readFileSync('eslint.config.mjs', 'utf8'));
   const lint = label => {
-    const result = spawnSync(process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm', ['run', 'lint'], { cwd: repo.root, encoding: 'utf8', windowsHide: true, shell: process.platform === 'win32' });
+    const result = spawnSync(process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm', ['run', 'lint'], {
+      cwd: repo.root,
+      // The outer PR may target a stacked branch absent from this isolated repository.
+      env: { ...process.env, GITHUB_BASE_REF: 'main' },
+      encoding: 'utf8',
+      windowsHide: true,
+      shell: process.platform === 'win32',
+    });
     writeFileSync(resolve(evidence, `lint-${label}.log`), `exit=${result.status}\n${result.stdout}\n${result.stderr}`);
     return result;
   };
-  assert.equal(lint('good').status, 0);
+  const good = lint('good');
+  assert.equal(good.status, 0, good.stderr);
   repo.write('behavior/nestedUc02file.txt');
   const bad = lint('bad');
   assert.equal(bad.status, 1);

@@ -197,6 +197,7 @@ test('integration grading rejects observed citation forgery provider replay and 
 
 test('session lifecycle evaluation drives compact rebind switch cancel and close through actual host HTTP', async () => {
   const observed = (await executeQuestionIntegration('session-lifecycle', { createFixture: createControlledQuestionHostFixture })) as Record<string, unknown>;
+  assert.equal(observed['initialPollStatus'], 'accepted', 'observe the durable receipt before the running write');
   const grade = gradeQuestionIntegration('UC-02:session-lifecycle', observed);
   assert.equal(grade.status, 'pass', JSON.stringify(grade.components));
   assert.equal(grade.details.qualityAcceptance, 'not-run');
