@@ -24,7 +24,7 @@ function changes(before: Files, after: Files, skip?: Files) {
   }
   return Object.freeze(delta);
 }
-async function capture(project: Project, policy: CapturePolicy | undefined, current: () => boolean): Promise<RepairInput | undefined> {
+export async function capture(project: Project, policy: CapturePolicy | undefined, current: () => boolean): Promise<RepairInput | undefined> {
   const check = async () => {
     if (!current() || (await projectIdentity(project.root))?.revision !== project.revision) throw Error('stale');
   };

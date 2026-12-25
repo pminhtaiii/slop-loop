@@ -52,21 +52,50 @@ export const CONVERSATION_TARGETS = String.raw`
     preparation=h("span");
     preparation.setAttribute("role","status");
     byId("target-controls").append(prepareButton,preparation);
-    prepareButton.onclick=async function(){
+    function showReceipt(receipt){
+      if(receipt.status==="runnable"){
+        preparation.textContent=receipt.recipe+(receipt.outcome==="passed"?" baseline passed for this input.":" ran with failing assertions for this input.");
+        return;
+      }
+      if(receipt.reason==="conflict"){
+        preparation.textContent="Choose one check for this request: ";
+        ["pytest","unittest"].forEach(function(recipe){
+          var choose=h("button",null,"Use "+recipe);
+          choose.type="button";
+          choose.onclick=function(){void prepare(recipe);};
+          preparation.appendChild(choose);
+        });
+        return;
+      }
+      var reasons={
+       "no-check":"No supported check found. Review the project test configuration.",
+       missing:"Required input unavailable. Provide a safe substitute.",
+       docker:"Docker is unavailable. Restore the isolated runner to continue.",
+       denied:"Check not authorized. Review host permissions.",
+       held:"Execution is on hold. Check the existing operation.",
+       empty:"No tests collected. Check the test configuration.",
+       startup:"Check failed to start. Inspect the isolated environment.",
+       unknown:"Check outcome unknown. Inspect the existing operation before retrying.",
+       changed:"Checks changed. Review current candidates before trying again.",
+       capacity:"Preparation limit reached. Contact the host operator."
+      };
+      preparation.textContent=receipt.status==="prepared"?"Repair input prepared. No checks have run.":
+       reasons[receipt.reason]||"Repair paused. Check for conflicts or changing files and try again.";
+    }
+    prepareButton.onclick=function(){void prepare();};
+    async function prepare(choice){
       var target=state.target;
       if(preparing||!target?.projectId)return;
       preparing=true;
-      preparation.textContent="Preparing repair input…";
+      preparation.textContent=target.readiness?"Checking isolated baseline…":"Preparing repair input…";
       renderTargets();
       try{
-        var receipt=await apiCall("addLocal",{},{action:"prepare",selection:target.selection,key:crypto.randomUUID()});
-        if(target===state.target)preparation.textContent=receipt.status==="prepared"?"Repair input prepared. No checks have run.":
-          receipt.reason==="missing"?"Required input unavailable. Provide a safe substitute.":
-          "Repair paused. Check for conflicts or changing files and try again.";
+        var receipt=await apiCall("addLocal",{},{action:target.readiness?"validate":"prepare",selection:target.selection,key:crypto.randomUUID(),choice:choice});
+        if(target===state.target)showReceipt(receipt);
       }catch(_){
         if(target===state.target)preparation.textContent="Repair unavailable. Select the project again.";
       }finally{preparing=false;renderTargets();}
-    };
+    }
   }
   async function loadTargets(projectId){
     clearTimeout(expiryTimer);
@@ -121,6 +150,7 @@ export const CONVERSATION_TARGETS = String.raw`
     byId("target-controls").classList.toggle("hidden",hidden);
     picker.required=!hidden;
     if(prepareButton){
+      prepareButton.textContent=target?.readiness?"Check readiness":"Prepare repair";
       if(preparedTarget!==target){preparedTarget=target;preparation.textContent="";}
       prepareButton.hidden=preparation.hidden=!target?.projectId;
       prepareButton.disabled=hidden||preparing||picking||!memToken||state.pendingSubmit;

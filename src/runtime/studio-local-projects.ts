@@ -6,10 +6,12 @@ import { projectIdentity, type CheckoutIdentity } from './studio-local-files.ts'
 import type { RefreshQuestions } from './studio-local-questions.ts';
 import { inspectChecks, type CheckRecipe } from './studio-local-checks.ts';
 import { prepareRepairs, type CapturePolicy } from './studio-local-capture.ts';
+import { readiness, type BaselineOwner } from './studio-local-readiness.ts';
 import { readActivityBody, sendActivityJson } from './workspace-ui-activity.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
 export interface LocalProjects {
+  readonly baseline?: BaselineOwner;
   readonly checkCatalog?: readonly CheckRecipe[];
   readonly capture?: CapturePolicy;
   readonly refresh: RefreshQuestions;
@@ -25,6 +27,7 @@ interface Registry {
 }
 export function localProjects(host: LocalProjects, operator: string, matches: (req: IncomingMessage, project: Project, selection: string) => boolean): Registry {
   const prepare = prepareRepairs(host.capture);
+  const validate = readiness(host);
   const sign = (value: string) =>
     createHmac('sha256', operator)
       .update('studio-local:' + value)
@@ -67,12 +70,14 @@ export function localProjects(host: LocalProjects, operator: string, matches: (r
       if ((await inspect(project.root))?.id !== project.id || !matches(req, project, selection)) return send(409, null);
       return send(200, result);
     }
-    if (body.v['action'] === 'prepare') {
-      const { selection, key } = body.v;
-      if (typeof selection !== 'string' || typeof key !== 'string' || !/^[a-zA-Z0-9_-]{1,96}$/u.test(key) || Object.keys(body.v).length !== 3) return send(400, null);
+    if (body.v['action'] === 'prepare' || body.v['action'] === 'validate') {
+      const { selection, key, choice } = body.v;
+      if (choice !== undefined && (body.v['action'] !== 'validate' || (choice !== 'pytest' && choice !== 'unittest'))) return send(400, null);
+      if (typeof selection !== 'string' || typeof key !== 'string' || !/^[a-zA-Z0-9_-]{1,96}$/u.test(key) || Object.keys(body.v).length !== (choice === undefined ? 3 : 4)) return send(400, null);
       const project = (await list()).find(item => matches(req, item, selection));
       if (!project) return send(409, null);
-      const result = await prepare(JSON.stringify([req.headers['x-studio-caller'], project.id, key]), project, () => matches(req, project, selection));
+      const run = body.v['action'] === 'validate' ? validate : prepare;
+      const result = await run(JSON.stringify([req.headers['x-studio-caller'], project.id, key]), project, () => matches(req, project, selection), choice);
       return send(200, result);
     }
     if (Object.keys(body.v).length) return send(400, null);

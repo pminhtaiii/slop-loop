@@ -187,7 +187,15 @@ export function createTargetRegistry(config: StudioTargets, token: string, quest
     async list(req: IncomingMessage) {
       const rows = [];
       for (const project of (await local?.list()) ?? [])
-        rows.push({ name: project.name, group: 'Local', questions: true, repair: false, projectId: project.id, selection: sign(req, project, now() + 900000, project.id) });
+        rows.push({
+          name: project.name,
+          group: 'Local',
+          questions: true,
+          repair: false,
+          readiness: !!config.localProjects?.baseline,
+          projectId: project.id,
+          selection: sign(req, project, now() + 900000, project.id),
+        });
       for (const target of structuredClone(config.current())) {
         const checked = await ready(target).catch(() => null);
         if (checked)
