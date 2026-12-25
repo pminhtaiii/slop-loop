@@ -3,6 +3,32 @@ export const CONVERSATION_TARGETS = String.raw`
   routes.targets={method:"GET",path:"/api/conversations/targets"};
   var addLocal=byId("add-local-project"), picking=false;
   routes.addLocal={method:"POST",path:"/api/conversations/targets"};
+  var discoverButton=h("button",null,"Discover checks"),checkSummary=h("div"),checkTarget,checking;
+  discoverButton.type="button";
+  checkSummary.id="project-checks";
+  checkSummary.setAttribute("role","status");
+  if(addLocal)addLocal.after(discoverButton,checkSummary);
+  discoverButton.onclick=async function(){
+    var project=state.target;
+    if(!project?.projectId||checking)return;
+    checking=project;
+    renderTargets();
+    checkSummary.textContent="Looking for test configuration…";
+    try{
+      var found=await apiCall("addLocal",{},{action:"discover",selection:project.selection});
+      if(state.target!==project)return;
+      checkSummary.textContent=found.status==="missing"?"No supported checks found. Check the project’s test configuration.":
+        found.status==="conflict"?"Multiple top checks found. Choose one when preparing a repair.":"Suggested checks";
+      found.candidates.forEach(function(check){
+        checkSummary.appendChild(h("div",null,check.recipe+" (unvalidated) — "+check.sources.join(", ")));
+      });
+    }catch(_){
+      if(state.target===project)checkSummary.textContent="Checks unavailable. Select the project again and retry.";
+    }finally{
+      if(checking===project)checking=null;
+      renderTargets();
+    }
+  };
   if(addLocal)addLocal.onclick=async function(){
     var active=state;
     picking=true;
@@ -71,6 +97,9 @@ export const CONVERSATION_TARGETS = String.raw`
     byId("target-controls").classList.toggle("hidden",hidden);
     picker.required=!hidden;
     if(addLocal)addLocal.disabled=hidden||picking||!memToken||state.pendingSubmit;
+    if(target!==checkTarget){checkTarget=target;checking=null;checkSummary.textContent="";}
+    discoverButton.hidden=checkSummary.hidden=!target?.projectId;
+    discoverButton.disabled=hidden||picking||!memToken||state.pendingSubmit||Boolean(checking);
     picker.disabled=hidden||picker.options.length<2||state.pendingSubmit;
     byId("target-workflows").textContent=target?"Supports: "+[target.questions&&"Ask codebase",target.repair&&"Fix bug"].filter(Boolean).join(", "):
       !memToken?"Apply an operator token to load projects.":picker.options.length<2?"No prepared projects are available.":"Choose a project.";

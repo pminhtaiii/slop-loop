@@ -4,10 +4,12 @@ import { lstat, mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/pr
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { projectIdentity, type CheckoutIdentity } from './studio-local-files.ts';
 import type { RefreshQuestions } from './studio-local-questions.ts';
+import { inspectChecks, type CheckRecipe } from './studio-local-checks.ts';
 import { readActivityBody, sendActivityJson } from './workspace-ui-activity.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
 export interface LocalProjects {
+  readonly checkCatalog?: readonly CheckRecipe[];
   readonly refresh: RefreshQuestions;
   readonly profileDirectory: string;
   readonly pickFolder: () => Promise<string | undefined>;
@@ -19,7 +21,7 @@ interface Registry {
   inspect(root: string): Promise<Project | undefined>;
   pick(req: IncomingMessage, res: ServerResponse): Promise<void>;
 }
-export function localProjects(host: LocalProjects, operator: string): Registry {
+export function localProjects(host: LocalProjects, operator: string, matches: (req: IncomingMessage, project: Project, selection: string) => boolean): Registry {
   const sign = (value: string) =>
     createHmac('sha256', operator)
       .update('studio-local:' + value)
@@ -52,7 +54,17 @@ export function localProjects(host: LocalProjects, operator: string): Registry {
   async function pick(req: IncomingMessage, res: ServerResponse) {
     const send = (status: number, result: unknown) => sendActivityJson(res, status, status === 200 ? { ok: true, result } : { ok: false, error: { code: 'PROJECT_UNAVAILABLE' } });
     const body = await readActivityBody(req);
-    if (!body.ok || Object.keys(body.v).length) return send(400, null);
+    if (!body.ok) return send(400, null);
+    if (body.v['action'] === 'discover') {
+      const selection = body.v['selection'];
+      if (typeof selection !== 'string' || Object.keys(body.v).length !== 2) return send(400, null);
+      const project = (await list()).find(item => matches(req, item, selection));
+      if (!project) return send(409, null);
+      const result = await inspectChecks(project.root, host.checkCatalog);
+      if ((await inspect(project.root))?.id !== project.id || !matches(req, project, selection)) return send(409, null);
+      return send(200, result);
+    }
+    if (Object.keys(body.v).length) return send(400, null);
     if (busy) return send(409, null);
     busy = true;
     try {
