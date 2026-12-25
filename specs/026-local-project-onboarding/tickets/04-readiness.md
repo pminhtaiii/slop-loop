@@ -4,7 +4,7 @@
 
 **Blocked by:** 02, 03
 
-**Status:** pending-dependencies
+**Status:** in-progress
 
 Cover stories 2, 3, 5, 6, 7 in ../spec.md under ../contracts/decisions.md. Exercise Studio browser and authenticated HTTP with temporary Git fixtures and controlled services.
 
