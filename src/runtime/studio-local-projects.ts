@@ -1,6 +1,6 @@
 /** Host-owned project profiles. Only signed selections leave the trusted boundary. */
-import { createHmac } from 'node:crypto';
-import { lstat, mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/promises';
+import { createHmac, randomUUID } from 'node:crypto';
+import { lstat, mkdir, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { projectIdentity, type CheckoutIdentity } from './studio-local-files.ts';
 import type { RefreshQuestions } from './studio-local-questions.ts';
@@ -22,6 +22,8 @@ interface Registry {
   pick(req: IncomingMessage, res: ServerResponse): Promise<void>;
 }
 export function localProjects(host: LocalProjects, operator: string, matches: (req: IncomingMessage, project: Project, selection: string) => boolean): Registry {
+  if (!isAbsolute(host.profileDirectory)) throw Error('INVALID_PROFILE_DIRECTORY');
+  const recordName = /^[a-f0-9]{64}$/u;
   const sign = (value: string) =>
     createHmac('sha256', operator)
       .update('studio-local:' + value)
@@ -36,8 +38,7 @@ export function localProjects(host: LocalProjects, operator: string, matches: (r
   async function list() {
     const entries = await readdir(directory, { withFileTypes: true }).catch(() => []);
     const rows = [];
-    for (const entry of entries.slice(0, 64)) {
-      if (!entry.isFile() || !entry.name.match(/^[a-f0-9]{64}$/u)) continue;
+    for (const entry of entries.filter(item => item.isFile() && recordName.test(item.name)).slice(0, 64)) {
       const file = join(directory, entry.name);
       const data = await lstat(file).catch(() => null);
       if (!data?.isFile() || data.size > 16384) continue;
@@ -72,14 +73,21 @@ export function localProjects(host: LocalProjects, operator: string, matches: (r
       if (!selected) return send(200, null);
       const root = await realpath(selected);
       const diff = relative(root, directory);
-      if (!isAbsolute(directory) || !(isAbsolute(diff) || diff.startsWith('..' + sep))) return send(400, null);
+      if (!(isAbsolute(diff) || diff.startsWith('..' + sep))) return send(400, null);
       const profile = await inspect(root);
       if (!profile) return send(400, null);
       await mkdir(directory, { recursive: true, mode: 0o700 });
       if (relative(await realpath(directory), directory) !== '') return send(400, null);
       if (!(await list()).some(p => p.id === profile.id)) {
-        if ((await readdir(directory)).length >= 64) return send(409, null);
-        await writeFile(join(directory, profile.id), JSON.stringify({ ...profile, signature: sign(profile.id + root) }), { flag: 'wx', mode: 0o600 });
+        const records = (await readdir(directory)).filter(name => recordName.test(name));
+        if (records.length >= 64 && !records.includes(profile.id)) return send(409, null);
+        const temporary = join(directory, randomUUID() + '.tmp');
+        try {
+          await writeFile(temporary, JSON.stringify({ ...profile, signature: sign(profile.id + root) }), { flag: 'wx', mode: 0o600, flush: true });
+          await rename(temporary, join(directory, profile.id));
+        } finally {
+          await rm(temporary, { force: true });
+        }
       }
       return send(200, { projectId: profile.id });
     } catch {
