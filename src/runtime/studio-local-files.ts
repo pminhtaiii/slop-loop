@@ -6,17 +6,27 @@ import { constants } from 'node:fs';
 import { basename, join } from 'node:path';
 import { containsProtectedContent } from '../foundation/docker-workspace-policy.ts';
 
-export async function readGit(root: string, args: string[]): Promise<string> {
+function passiveGit(root: string, args: string[], maxBuffer = 1024 * 1024) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^GIT_/iu.test(name)));
-  const { stdout } = await promisify(execFile)('git', ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', ...args], {
+  return promisify(execFile)('git', ['--no-optional-locks', '--no-replace-objects', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', ...args], {
     cwd: root,
     windowsHide: true,
     timeout: 5000,
-    maxBuffer: 1024 * 1024,
-    encoding: 'utf8',
+    maxBuffer,
+    encoding: 'buffer',
     env: { ...env, GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '', GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_NOSYSTEM: '1' },
   });
-  return stdout;
+}
+export async function readGit(root: string, args: string[]): Promise<string> {
+  const { stdout } = await passiveGit(root, args);
+  return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(stdout);
+}
+/** Bound historical reads before admitting any blob to the task. No checkout filters. */
+export async function readObjects(root: string, ids: readonly string[], sizes: boolean): Promise<Buffer> {
+  const run = passiveGit(root, ['cat-file', sizes ? '--batch-check' : '--batch'], 9 * 1024 * 1024);
+  run.child.stdin?.on('error', () => run.child.kill());
+  run.child.stdin?.end(ids.join('\n') + '\n');
+  return (await run).stdout;
 }
 export interface CheckoutIdentity {
   readonly name: string;
@@ -51,13 +61,16 @@ export function admittedPath(name: string): boolean {
 }
 
 /** Check each component before opening. Verify the opened file is the inspected regular file. */
-export async function readSource(root: string, name: string): Promise<string | undefined> {
+export async function readSource(root: string, name: string, strict = false): Promise<string | undefined> {
   if (!admittedPath(name)) return;
   let path = root;
   const parts = name.split('/');
   for (const part of parts.slice(0, -1)) {
     path = join(path, part);
-    if (!(await lstat(path)).isDirectory()) return;
+    if (!(await lstat(path)).isDirectory()) {
+      if (strict) throw Error('unsafe parent');
+      return;
+    }
   }
   path = join(root, name);
   const before = await lstat(path, { bigint: true });

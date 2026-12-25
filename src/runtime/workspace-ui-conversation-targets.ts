@@ -18,6 +18,30 @@ export const CONVERSATION_TARGETS = String.raw`
     }
   };
   var expiryTimer;
+  var prepareButton, preparation, preparing=false, preparedTarget;
+  if(addLocal){
+    prepareButton=h("button");
+    prepareButton.type="button";
+    prepareButton.textContent="Prepare repair";
+    preparation=h("span");
+    preparation.setAttribute("role","status");
+    byId("target-controls").append(prepareButton,preparation);
+    prepareButton.onclick=async function(){
+      var target=state.target;
+      if(preparing||!target?.projectId)return;
+      preparing=true;
+      preparation.textContent="Preparing repair input…";
+      renderTargets();
+      try{
+        var receipt=await apiCall("addLocal",{},{action:"prepare",selection:target.selection,key:crypto.randomUUID()});
+        if(target===state.target)preparation.textContent=receipt.status==="prepared"?"Repair input prepared. No checks have run.":
+          receipt.reason==="missing"?"Required input unavailable. Provide a safe substitute.":
+          "Repair paused. Check for conflicts or changing files and try again.";
+      }catch(_){
+        if(target===state.target)preparation.textContent="Repair unavailable. Select the project again.";
+      }finally{preparing=false;renderTargets();}
+    };
+  }
   async function loadTargets(projectId){
     clearTimeout(expiryTimer);
     if(!picker)return;
@@ -70,6 +94,11 @@ export const CONVERSATION_TARGETS = String.raw`
     var hidden=(wf!=="questions"&&wf!=="repair")||Boolean(active);
     byId("target-controls").classList.toggle("hidden",hidden);
     picker.required=!hidden;
+    if(prepareButton){
+      if(preparedTarget!==target){preparedTarget=target;preparation.textContent="";}
+      prepareButton.hidden=preparation.hidden=!target?.projectId;
+      prepareButton.disabled=hidden||preparing||picking||!memToken||state.pendingSubmit;
+    }
     if(addLocal)addLocal.disabled=hidden||picking||!memToken||state.pendingSubmit;
     picker.disabled=hidden||picker.options.length<2||state.pendingSubmit;
     byId("target-workflows").textContent=target?"Supports: "+[target.questions&&"Ask codebase",target.repair&&"Fix bug"].filter(Boolean).join(", "):

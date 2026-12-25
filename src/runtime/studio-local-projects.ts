@@ -4,10 +4,12 @@ import { lstat, mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/pr
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { projectIdentity, type CheckoutIdentity } from './studio-local-files.ts';
 import type { RefreshQuestions } from './studio-local-questions.ts';
+import { prepareRepairs, type CapturePolicy } from './studio-local-capture.ts';
 import { readActivityBody, sendActivityJson } from './workspace-ui-activity.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
 export interface LocalProjects {
+  readonly capture?: CapturePolicy;
   readonly refresh: RefreshQuestions;
   readonly profileDirectory: string;
   readonly pickFolder: () => Promise<string | undefined>;
@@ -19,7 +21,8 @@ interface Registry {
   inspect(root: string): Promise<Project | undefined>;
   pick(req: IncomingMessage, res: ServerResponse): Promise<void>;
 }
-export function localProjects(host: LocalProjects, operator: string): Registry {
+export function localProjects(host: LocalProjects, operator: string, matches: (req: IncomingMessage, project: Project, selection: string) => boolean): Registry {
+  const prepare = prepareRepairs(host.capture);
   const sign = (value: string) =>
     createHmac('sha256', operator)
       .update('studio-local:' + value)
@@ -52,7 +55,16 @@ export function localProjects(host: LocalProjects, operator: string): Registry {
   async function pick(req: IncomingMessage, res: ServerResponse) {
     const send = (status: number, result: unknown) => sendActivityJson(res, status, status === 200 ? { ok: true, result } : { ok: false, error: { code: 'PROJECT_UNAVAILABLE' } });
     const body = await readActivityBody(req);
-    if (!body.ok || Object.keys(body.v).length) return send(400, null);
+    if (!body.ok) return send(400, null);
+    if (body.v['action'] === 'prepare') {
+      const { selection, key } = body.v;
+      if (typeof selection !== 'string' || typeof key !== 'string' || !/^[a-zA-Z0-9_-]{1,96}$/u.test(key) || Object.keys(body.v).length !== 3) return send(400, null);
+      const project = (await list()).find(item => matches(req, item, selection));
+      if (!project) return send(409, null);
+      const result = await prepare(JSON.stringify([req.headers['x-studio-caller'], project.id, key]), project, () => matches(req, project, selection));
+      return send(200, result);
+    }
+    if (Object.keys(body.v).length) return send(400, null);
     if (busy) return send(409, null);
     busy = true;
     try {

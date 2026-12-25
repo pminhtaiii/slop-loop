@@ -97,7 +97,12 @@ async function snapshot(root: string) {
 }
 
 export function createTargetRegistry(config: StudioTargets, token: string, questions: () => string | undefined, repairs: string | undefined, excerpts?: StudioExcerpts): TargetRegistry {
-  const local = config.localProjects && localProjects(config.localProjects, token);
+  const local =
+    config.localProjects &&
+    localProjects(config.localProjects, token, (req, project, selection) => {
+      const expires = Number(selection.split('.')[0]);
+      return expires > now() && sign(req, project, expires, project.id) === selection;
+    });
   const versions = new Map<string, { version: number; evidence?: string }>();
   const owners = new Map<string, typeof fetch | undefined>();
   // Only retry failed discards. A dispatched owner may outlive Studio.
