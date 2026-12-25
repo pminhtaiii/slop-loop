@@ -2,6 +2,7 @@
 import { join } from 'node:path';
 import { canonicalDigest, type Json } from '../../src/uc01/contracts.ts';
 import { createQuestionStore } from '../../src/persistence/adapters/question-store.ts';
+import { QUESTION_DEFAULT_PROFILE_ID, QUESTION_PRODUCT_PROFILES } from '../../src/questions/config.ts';
 import { createQuestionService } from '../../src/runtime/question-service.ts';
 import type { QuestionRuntimeHost } from '../../src/runtime/question-service-types.ts';
 import { createQuestionHttpServer } from '../../src/runtime/question-http.ts';
@@ -104,6 +105,8 @@ export async function executeQuestionIntegration(id: QuestionIntegrationCaseId, 
   let askResponseSettled = false;
   let persistedBeforeResponse = false;
   const makeService = async () => {
+    const profile = QUESTION_PRODUCT_PROFILES[QUESTION_DEFAULT_PROFILE_ID];
+    if (!profile) throw new Error('QUESTION_PROFILE_MISSING');
     const rawStore = await createQuestionStore(storeOptions);
     const wrappedStore: typeof rawStore = {
       load: storeId => rawStore.load(storeId),
@@ -124,8 +127,8 @@ export async function executeQuestionIntegration(id: QuestionIntegrationCaseId, 
       host: fixture.host,
       maxOperationsPerSession: 40,
       maxTasksPerSession: 10,
-      // Allow the lifecycle's durable writes the shared case window. The case signal still cancels the whole journey.
-      maxOperationMs: id === 'session-lifecycle' ? 60_000 : 30_000,
+      // Match Studio's lifecycle lease. The shared evaluator still owns the whole-case timeout and cancellation.
+      maxOperationMs: id === 'session-lifecycle' ? profile.runtime.maxElapsedMsTask : 30_000,
       // Pause after receipt persistence, before the running write can contend with the independent store read and HTTP poll.
       checkpoint: async stage => {
         if (stage === 'accepted') await turnGate.promise;

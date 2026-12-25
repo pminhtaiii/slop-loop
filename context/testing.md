@@ -6,7 +6,7 @@ For [Studio E2E](../docs/studio-e2e.md), run `pnpm test:e2e:smoke` locally. GitH
 
 UC-02 evaluation harness:
 
-Run `node --test --test-name-pattern=lifecycle tests/runtime/integration/question-project-evaluation.test.ts`. Poll and read storage at `accepted`.
+Run `node --test --test-name-pattern=lifecycle tests/runtime/integration/question-project-evaluation.test.ts`. The controlled lifecycle reads storage and polls at `accepted` before the running write. It uses the Studio profile for each operation while the shared evaluator enforces the overall case timeout.
 
 UC-02: `node --test "tests/runtime/integration/question*.test.ts" tests/runtime/unit/question-{config,rate-limiter,result-display}.test.ts`, fresh `dist/` and offline `eval/ragas/.venv/Scripts/pytest.exe eval/ragas`. T041 accepted with exceptions. Verify repeated IDs against one admitted span and reject gaps, stale digests and ambiguous spans. Unset API keys for controlled checks; no new Live/Ragas without release. [Acceptance](../specs/008-retrieval-augmented-generation/checklists/live-quality-acceptance.md) separates scores, provenance correction, AI-assisted assessment and indexing latency.
 
