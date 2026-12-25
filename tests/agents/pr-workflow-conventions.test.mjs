@@ -7,6 +7,33 @@ import { assess, runWorkflow } from '../../scripts/agents/pr-workflow.mjs';
 import { assertAvailableNumber, validSummary } from '../../scripts/agents/pr-conventions.mjs';
 import { checkout } from './support/pr-workflow-fixture.mjs';
 
+test('stacked publication binds a fetched parent, measures its delta and keeps merge authority on main', async t => {
+  const f = await checkout(t);
+  const base = 'feat/studio-parent';
+  const branch = 'feat/studio-child';
+  const git = (...args) => {
+    const result = spawnSync('git', args, { cwd: f.root, windowsHide: true });
+    assert.equal(result.status, 0);
+  };
+  git('switch', '-c', branch);
+  git('update-ref', 'refs/remotes/origin/' + base, 'HEAD');
+  await f.advance();
+  Object.assign(f.e.pr, { headRefName: branch, baseRefName: base });
+  const publish = parent => f.run('publish', '--body-file', f.body, '--base', parent);
+  await assert.rejects(publish(branch), /parent|distinct/);
+  const result = await publish(base);
+  assert.equal(result.base, base);
+  assert.equal(result.size.reviewable, 2);
+  const create = f.calls.find(call => call[1] === 'pr' && call[2] === 'create');
+  assert.equal(create[create.indexOf('--base') + 1], base);
+  await assert.rejects(publish('feat/studio-other'), /base/);
+  await assert.rejects(f.run('ready'), /main/);
+  await assert.rejects(f.run('prepare-next', '--branch', 'feat/studio-next'), /main/);
+  await assert.rejects(publish('main'), /base/);
+  f.e.pr.baseRefName = 'main';
+  assert.equal((await publish('main')).base, 'main');
+});
+
 test('new publication requires a scope before gates or writes', async t => {
   const f = await checkout(t);
   const result = spawnSync('git', ['switch', '-c', 'feat/011-unscoped'], { cwd: f.root, windowsHide: true });

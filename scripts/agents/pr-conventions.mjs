@@ -124,7 +124,7 @@ function checked(name, validate) {
 // Pure adapter over already-parsed metadata (a PR event or a live read), never a shell value. The
 // convention is supplied by the caller, selected only from an explicit historical binding; nothing
 // in the metadata can name its own. Without a convention, retained identities stay readable.
-export function assertPrMetadata(metadata, { convention, allowPromotion = false } = {}) {
+export function assertPrMetadata(metadata, { convention, allowPromotion = false, allowStack = false } = {}) {
   if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) throw new Error('PR metadata must be an object.');
   const { branch, base, title, body } = metadata;
   for (const [name, value] of [
@@ -136,7 +136,8 @@ export function assertPrMetadata(metadata, { convention, allowPromotion = false 
   }
   if (body !== undefined && body !== null && typeof body !== 'string') throw field('body', 'must be a string.');
   const promotion = allowPromotion && branch === 'development' && base === 'main';
-  if (base !== 'main') throw field('base', 'must be main.');
+  const stacked = allowStack && convention === 2 && base !== branch && scopedBranch.test(base);
+  if (base !== 'main' && !stacked) throw field('base', 'must be main or a distinct same-repository feature parent.');
   if (promotion) {
     if (convention !== 2) throw new Error('Promotion metadata requires convention 2.');
   } else if (convention === undefined) {

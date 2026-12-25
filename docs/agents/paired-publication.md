@@ -2,7 +2,7 @@
 
 ## Pull requests
 
-Publish a single PR from a scoped feature branch to `origin/main` using the [PR workflow](pr-workflow.md). Verify the origin URL before publishing. Retain the public PR URL, head and app receipt. Never retarget old records or reuse a previous PR's branch for a new task. If a historical job is still running, stop and inspect it before moving to this workflow.
+Publish one PR per ticket, stacking each child on its immediate feature parent and the root on `origin/main` using the [PR workflow](pr-workflow.md). Verify the origin URL before publishing. Retain the public PR URL, head and app receipt. Never retarget old records or reuse a previous PR's branch for a new task. If a historical job is still running, stop and inspect it before moving to this workflow.
 
 ## Tickets
 

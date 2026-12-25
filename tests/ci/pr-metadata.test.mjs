@@ -52,6 +52,23 @@ test('canonical metadata passes under each explicit convention', () => {
   assert.doesNotThrow(() => assertPrMetadata({ ...retained, body: undefined }), 'a retained live read need not carry a body');
 });
 
+test('stacked PR metadata requires distinct same-repository feature branches and full validation', () => {
+  const base = { ref: 'feat/studio-parent', repo: { id: repositoryId } };
+  const stacked = event({ base });
+  assert.deepEqual(checkPrMetadata(stacked), { status: 'PASSED' });
+  for (const change of [
+    { base: { ...base, ref: branch } },
+    { base: { ...base, ref: 'development' } },
+    { base: { ...base, ref: 'feat/123-old-parent' } },
+    { base: { ...base, repo: { id: repositoryId + 1 } } },
+    { base: { ref: base.ref } },
+    { head: { ...stacked.pull_request.head, repo: { id: repositoryId + 1 } } },
+    { title: 'wrong' },
+    { body: 'unstructured' },
+  ])
+    assert.throws(() => checkPrMetadata({ ...stacked, pull_request: { ...stacked.pull_request, ...change } }));
+});
+
 test('same-repository development promotion keeps title and body validation', () => {
   const promotion = event({ base: { ref: 'main' }, head: { ref: 'development', sha: head, repo: { id: repositoryId } }, title: 'development: update main with development changes' });
   assert.deepEqual(checkPrMetadata(promotion), { status: 'PASSED' });
@@ -222,6 +239,9 @@ test('shell-like metadata is data: parsed, validated and never executed', async 
   const passed = spawnSync(process.execPath, [fileURLToPath(source), path], { encoding: 'utf8', windowsHide: true });
   assert.equal(passed.status, 0, passed.stderr);
   assert.equal(JSON.parse(passed.stdout).status, 'PASSED');
+  await writeFile(path, JSON.stringify(event({ base: { ref: 'feat/studio-parent', repo: { id: repositoryId } } })));
+  const child = spawnSync(process.execPath, [fileURLToPath(source), path], { encoding: 'utf8', windowsHide: true });
+  assert.equal(child.status, 0, child.stderr);
   await assert.rejects(readFile(marker), { code: 'ENOENT' });
 
   await writeFile(path, JSON.stringify(event({ body: shell, title: `${branch}: ${shell}` })));

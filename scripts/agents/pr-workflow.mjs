@@ -1,3 +1,4 @@
+import { bindParent, validateParent } from './pr-stack.mjs';
 import { studioChecks } from './e2e-completion.mjs';
 import { preflight } from './pr-workflow-preflight.mjs';
 import { observeReviewPolicy, query } from './pr-workflow-review-policy.mjs';
@@ -88,7 +89,7 @@ export async function runWorkflow(args, dependencies = {}) {
     const parsed = publicationMode(values);
     values.publication = { requestedMode: values.mode ?? 'auto', reason: parsed.reason };
   }
-  if (values.base && values.base !== 'main') throw new Error('The pilot only publishes to main.');
+  validateParent(values.base);
   if (command === 'prepare-next') assertNewBranch(values.branch);
   const now = dependencies.now ?? (() => Math.floor(performance.now()));
   const deadline = command === 'watch' ? now() + 600_000 : undefined;
@@ -118,12 +119,13 @@ export async function runWorkflow(args, dependencies = {}) {
       record = await readJson(path);
     } catch (error) {
       if (error.code !== 'ENOENT') throw error;
-      record = { schemaVersion: 1, repository: remote, branch, base: 'main', repairRounds: [] };
+      record = { schemaVersion: 1, repository: remote, branch, base: values.base ?? 'main', repairRounds: [] };
     }
     // Legacy publication records are immutable. Only observe the merge or start a fresh main-based branch.
     const historical = record.base === 'development' && ['status', 'watch', 'prepare-next'].includes(command);
-    if (record.schemaVersion !== 1 || record.repository !== remote || record.branch !== branch || (record.base !== 'main' && !historical) || !Array.isArray(record.repairRounds))
+    if (record.schemaVersion !== 1 || record.repository !== remote || record.branch !== branch || !record.base || !Array.isArray(record.repairRounds))
       throw new Error('Invalid or mismatched PR workflow record.');
+    if (!historical) bindParent(command, values.base, record, branch);
     // A retained policy name is evidence of what was required when this record was published; an
     // unrecognised one means the record or the policy registry changed under it.
     if (record.checkPolicy !== undefined && !Object.hasOwn(POLICIES, record.checkPolicy)) throw new Error(`Retained PR workflow record names an unknown check policy: ${String(record.checkPolicy)}`);
@@ -133,7 +135,7 @@ export async function runWorkflow(args, dependencies = {}) {
     };
     const find = () => {
       const prs = json('pr', 'list', '--repo', remote, '--head', branch, '--state', 'open', '--json', 'number,url,baseRefName,headRefOid');
-      if (prs.length > 1 || prs.some(pr => pr.baseRefName !== 'main')) throw new Error('Conflicting open PR/base; inspect before publishing.');
+      if (prs.length > 1 || prs.some(pr => pr.baseRefName !== record.base)) throw new Error('Conflicting open PR/base; inspect before publishing.');
       return prs[0];
     };
     if (historical || command === 'prepare-next') {
@@ -211,7 +213,7 @@ export async function runWorkflow(args, dependencies = {}) {
     }
     const pages = json('api', '--paginate', '--slurp', `repos/${remote}/commits/${head}/check-runs?per_page=100`);
     const studio = pr?.headRefOid === head ? studioChecks(repo.root, git, head, pr.number) : [];
-    const result = assess({ head, pr, studio, checks: pages.flatMap(page => page.check_runs), convention: record.conventionVersion, publicationMode: record.publicationMode });
+    const result = assess({ head, pr, studio, checks: pages.flatMap(page => page.check_runs), convention: record.conventionVersion, publicationMode: record.publicationMode, parent: record.base });
     Object.assign(record, { pr: pr.number, url: pr.url, head, status: result.status, observation: result });
     record.reviewPolicy = observeReviewPolicy({ git, head, pr });
     delete record.reason;

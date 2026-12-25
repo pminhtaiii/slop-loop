@@ -2,7 +2,7 @@
 
 This workflow covers the repository's approved contributor PR pilot. It governs contributor coordination, not the slop-loop product runtime. The target runtime policy remains in [tools and permissions](../../context/tools_permissions.md).
 
-Publish one [public PR](paired-publication.md) against `origin/main`.
+Publish one [public PR](paired-publication.md) per ticket. Start the stack at `origin/main`.
 
 ## Transition to main
 
@@ -18,7 +18,7 @@ A previously merged development PR can be inspected with `status`. Use `prepare-
 
 The coordinator has standing limited authorization to commit scoped contributor changes, push feature branches, and create or update their PRs through the pilot workflow. Workers can return local changes to the coordinator; they do not write to GitHub or push. The helper uses Git and the signed-in human's `gh` account; this pilot does not provision a separate GitHub bot identity.
 
-Every public review PR targets `main`. Never push directly to `main` or `development`. The helper does not merge. A human decides each merge. The coordinator may execute a merge only when explicitly instructed for that PR, after exact-head CI passes and GitHub reports no merge blocker. Authorization to open or merge another PR does not carry over; never bypass branch protections. Bot approval is optional, GitHub review approval is not a branch requirement, and there is no auto-merge.
+Review stacked drafts against their immediate parent and land each ticket through `main`. Never push directly to `main` or `development`. The helper does not merge. A human decides each merge. The coordinator may execute a merge only when explicitly instructed for that PR, after exact-head CI passes and GitHub reports no merge blocker. Authorization to open or merge another PR does not carry over; never bypass branch protections. Bot approval is optional, GitHub review approval is not a branch requirement, and there is no auto-merge.
 
 ### Authorized merge command
 
@@ -34,9 +34,9 @@ Before editing an assigned feature checkout, run `node scripts/agents/pr-workflo
 
 For a new worker worktree, follow [the recorded-base rule](../../context/workflow.md#agent-coordination) and the authoritative [workspace guide](workspace.md) for reservation, readiness and bind operations. Reservation owns the fresh fetch, exact SHA checks and fail-closed dispatch; never select a local `main`, feature, or integration ref as the default base. A later remote advance does not rewrite the creation base.
 
-Follow the [branch and PR conventions](pr-conventions.md) for unnumbered scoped branch names, matching PR titles, action summaries and the three-section body. The pilot base is `main`; parent-branch stacking is outside this pilot. Historical identities remain readable as described there.
+Follow the [branch and PR conventions](pr-conventions.md) for unnumbered scoped branch names, matching PR titles, action summaries and the three-section body. Use `--base main` for the first ticket. For each child, start at the published parent tip and pass `--base feat/scope-parent` to publish. The parent must be a distinct feature branch on origin and its fetched tip must be an ancestor. After the parent lands, retarget the same child PR to main, integrate current main, and republish with `--base main` before readiness or completion. Recheck the diff and CI on each new head. Historical identities remain readable as described there.
 
-Keep the change near 1,000 added plus deleted lines against the immediate base (`origin/main`). This is an advisory target. Report reviewable line changes and generated lockfile changes separately, along with their sum and binary file count. If the total is over target, explain why and split the work when it can stand alone. The pilot uses this repository's Node context and test gates; other native project stacks need explicit plan metadata before they are added.
+Keep the change near 1,000 added plus deleted lines against the immediate base. This is an advisory target. Report reviewable line changes and generated lockfile changes separately, along with their sum and binary file count. If the total is over target, explain why and split the work when it can stand alone. The pilot uses this repository's Node context and test gates; other native project stacks need explicit plan metadata before they are added.
 
 ## Publish a draft
 
@@ -50,7 +50,7 @@ node scripts/agents/pr-workflow.mjs publish --base main --body-file <file> --sum
 
 The local gate remains available with `--mode full` when deliberately requested: context consistency, dependency-install checks when needed, runtime typecheck/lint/build/emitted tests, and contributor tests. `publish` is the sole local full-gate runner for that candidate; do not duplicate those suites beforehand. Gate contents and clean-build/source-emission parity behavior remain unchanged. The helper CLI default (omit `--mode`) and optional background runner still select push-only for known documentation/contributor-only paths and full gates for runtime, dependency, build/CI, mixed or unknown paths. Use the explicit command above for PR-first publication; no helper mode is removed.
 
-Push-only records its reason and candidate, keeps `localVerifiedHead` separate from `publishedHead`, and reports `localGateStatus: "skipped"`. Completion revalidates retained push-only provenance and independent current-head CI; a skip is never a local pass. Required CI, app links, review receipts, PR identity and clean revision remain unchanged. The tracked-file guard excludes installed dependencies and root verification archives; tracked lockfiles are permitted. `publish` measures the main diff, combines branch and summary as the title, and rejects other bases.
+Push-only records its reason and candidate, keeps `localVerifiedHead` separate from `publishedHead`, and reports `localGateStatus: "skipped"`. Completion revalidates retained push-only provenance and independent current-head CI; a skip is never a local pass. Required CI, app links, review receipts, PR identity and clean revision remain unchanged. The tracked-file guard excludes installed dependencies and root verification archives; tracked lockfiles are permitted. `publish` measures the main diff, combines branch and summary as the title, and checks the requested parent.
 
 CI code lanes bootstrap the packageManager-pinned pnpm through the npm registry with repository installation disabled, then install dependencies separately with the frozen lockfile. The Gitleaks downloader retries only transient failures — HTTP 408, 429 and 5xx responses plus transport errors such as a refused connection, a timeout or a truncated body — across five attempts with 30-second request timeouts and a 1/2/4/8-second backoff, naming the exhausted cause in its error; checksum validation and scan findings still fail closed.
 

@@ -11,11 +11,11 @@ Use `feat/scope-short-description`, for example `feat/tooling-pr-conventions` or
 
 Before creating a branch from fetched `origin/main`, inspect local branches, live heads on origin, and all PR history (open, closed and merged) on origin. Select an unused full branch name; use a more specific description if it already exists or appeared in a previous PR. New names have no numeric prefix; Spec Kit directory numbers are independent. Historical branches retain their names. New UC-02 branches use the feat/rag- prefix.
 
-`preflight` accepts current and historical branch syntax and checks freshness/dirty paths. The first `publish` and `prepare-next` enforce the current scoped shape and full-name inventory. New publication requires main. Publication reads live remote heads and paginated GitHub PR history, refusing incomplete history or access failures. The inventory is a check, not an atomic reservation across concurrent contributors; coordinate names and inspect any concurrent collision before retrying.
+`preflight` accepts current and historical branch syntax and checks freshness/dirty paths. The first `publish` and `prepare-next` enforce the current scoped shape and full-name inventory. Publish each ticket separately. The root targets main and child drafts may target a distinct same-repository feature branch. Publication reads live remote heads and paginated GitHub PR history, refusing incomplete history or access failures. The inventory is a check, not an atomic reservation across concurrent contributors; coordinate names and inspect any concurrent collision before retrying.
 
 ## PR titles
 
-For an explicitly requested release promotion, the same repository's `development` branch may target `main`. Use `development: <action-summary>` and the same three-section description below. The CI event adapter checks the repository identity; feature publication also targets `main`. Opening a promotion PR does not authorize merging it.
+For an explicitly requested release promotion, the same repository's `development` branch may target `main`. Use `development: <action-summary>` and the same three-section description below. The CI event adapter checks the repository identity; feature publication follows the stack rules above. Opening a promotion PR does not authorize merging it.
 
 Use `<branch-name>: <action-summary>`. The summary has 1–80 characters, occupies one line, and has no surrounding whitespace. Start with a clear lowercase action verb: `add`, `implement`, `fix`, `refactor`, `standardize`, `document`, `update`, `remove`, `preserve`, `prevent`, `support`, `configure`, `migrate`, `validate`, `test`, `improve`, `tighten`, `enforce`, `restore`, `repair`, `freeze` or `gate`.
 

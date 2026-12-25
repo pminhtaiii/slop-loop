@@ -24,7 +24,8 @@ export function checkPrMetadata(payload, { bindings = [] } = {}) {
   // an incomplete audited entry must not become a validation bypass.
   // Only the same repository's integration branch can promote into main.
   const allowPromotion = Number.isSafeInteger(identity.repositoryId) && identity.repositoryId > 0 && identity.headRepositoryId === identity.repositoryId;
-  assertPrMetadata(metadata, { convention: binding?.convention ?? 2, allowPromotion });
+  const allowStack = allowPromotion && !binding && payload.pull_request.base?.repo?.id === identity.repositoryId;
+  assertPrMetadata(metadata, { convention: binding?.convention ?? 2, allowPromotion, allowStack });
   return { status: 'PASSED' };
 }
 

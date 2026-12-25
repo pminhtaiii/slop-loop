@@ -38,24 +38,26 @@ export async function publishCommand({ values, record, branch, repo, remote, git
       hasPr: Boolean(record.pr),
     });
   }
-  git('fetch', '--no-tags', 'origin', 'refs/heads/main:refs/remotes/origin/main');
+  const parent = record.base;
+  const upstream = 'origin/' + parent;
+  git('fetch', '--no-tags', 'origin', `refs/heads/${parent}:refs/remotes/${upstream}`);
   const head = git('rev-parse', 'HEAD');
   if (
     dependencies.expectedCandidate &&
     (head !== dependencies.expectedCandidate.head || branch !== dependencies.expectedCandidate.branch || git('branch', '--show-current') !== dependencies.expectedCandidate.branch)
   )
     throw new Error('Checkout changed since job launch; publication refused before gates.');
-  const [behind] = git('rev-list', '--left-right', '--count', `origin/main...${head}`).split(/\s+/).map(Number);
-  if (behind > 0) throw new Error('Branch is behind main; integrate its changes before publishing.');
-  const base = git('rev-parse', 'origin/main');
+  const [behind] = git('rev-list', '--left-right', '--count', `${upstream}...${head}`).split(/\s+/).map(Number);
+  if (behind > 0) throw new Error(`Branch is behind ${parent}; integrate its changes before publishing.`);
+  const base = git('rev-parse', upstream);
   const publicationPolicy = await selectPublicationPolicy({ requestedMode, reason, base, head, git });
   const { mode } = publicationPolicy;
   record.publicationMode = mode;
   record.publicationReason = publicationPolicy.reason;
   record.publicationProvenance = publicationPolicy.provenance;
   record.publicationPolicy = publicationPolicy;
-  const size = changedLines(git('diff', '--numstat', '--no-renames', `origin/main...${head}`));
-  if (!size.reviewable && !size.generated && !size.binaries) throw new Error('No changes against main.');
+  const size = changedLines(git('diff', '--numstat', '--no-renames', `${upstream}...${head}`));
+  if (!size.reviewable && !size.generated && !size.binaries) throw new Error(`No changes against ${parent}.`);
   if (record.localVerifiedHead === undefined && record.localVerification?.head) record.localVerifiedHead = record.localVerification.head;
   let localVerification;
   if (mode === 'full') {
@@ -79,7 +81,7 @@ export async function publishCommand({ values, record, branch, repo, remote, git
     const dependencyChanges = git(
       'diff',
       '--name-only',
-      record.localVerifiedHead ?? 'origin/main',
+      record.localVerifiedHead ?? upstream,
       'HEAD',
       '--',
       'package.json',
@@ -128,7 +130,7 @@ export async function publishCommand({ values, record, branch, repo, remote, git
   await withPublicationBody(repo, body, async frozenBodyPath => {
     if (pr) gh('pr', 'edit', String(pr.number), '--repo', remote, '--title', title, '--body-file', frozenBodyPath);
     else {
-      gh('pr', 'create', '--repo', remote, '--head', branch, '--base', 'main', '--draft', '--title', title, '--body-file', frozenBodyPath);
+      gh('pr', 'create', '--repo', remote, '--head', branch, '--base', parent, '--draft', '--title', title, '--body-file', frozenBodyPath);
       pr = find();
       if (!pr) throw new Error('PR created but lookup failed; rerun publish to recover.');
     }

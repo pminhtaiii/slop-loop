@@ -3,14 +3,15 @@ import { localGateStatus, localVerifiedHead } from './pr-workflow-push-only.mjs'
 import { ACTIVE_POLICY_ID, createPolicyState, selectLatest } from '../ci/required-checks.mjs';
 export { featureName, validSummary };
 
-export function assess({ head, pr, checks, convention, publicationMode, studio = [] }) {
+export function assess({ head, pr, checks, convention, publicationMode, studio = [], parent = 'main' }) {
   const result = { status: 'WAITING_CI', failedChecks: [], unresolved: [] };
   if (!pr || typeof pr !== 'object' || Array.isArray(pr) || pr.state !== 'OPEN' || pr.headRefOid !== head)
     return { ...result, status: 'BLOCKED', reason: 'PR identity, title, base, state, or current HEAD does not match.' };
   // Live metadata is revalidated on every observation, so a body-only edit cannot ride an older
   // passing same-head check. The retained convention decides the rules; unversioned records stay readable.
   try {
-    assertPrMetadata({ branch: pr.headRefName, base: pr.baseRefName, title: pr.title, body: pr.body }, { convention });
+    if (pr.baseRefName !== parent) throw new Error('Unexpected base branch.');
+    assertPrMetadata({ branch: pr.headRefName, base: pr.baseRefName, title: pr.title, body: pr.body }, { convention, allowStack: parent !== 'main' });
   } catch (error) {
     return { ...result, status: 'BLOCKED', reason: `Live PR metadata is invalid: ${error.message}` };
   }
@@ -29,6 +30,7 @@ export function assess({ head, pr, checks, convention, publicationMode, studio =
   if (result.failedChecks.length) result.status = 'NEEDS_FIX';
   else if (pr.mergeable === 'UNKNOWN' || latest.some(check => !check || check.status !== 'completed')) result.status = 'WAITING_CI';
   else if (pr.mergeStateStatus === 'BLOCKED' && pr.isDraft === false) return { ...result, status: 'BLOCKED', reason: 'GitHub reports an unmet merge requirement.' };
+  else if (parent !== 'main') return { ...result, status: 'BLOCKED', reason: 'Retarget and republish against main after the parent lands.' };
   else result.status = pr.isDraft === false ? 'AWAITING_HUMAN_MERGE' : 'READY_FOR_HUMAN';
   return result;
 }
