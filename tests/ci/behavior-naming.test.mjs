@@ -23,7 +23,7 @@ function fixture(paths, exceptions = [], combinedBaseline = false) {
   git('add', '.');
   git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-m', 'baseline');
   git('update-ref', 'refs/remotes/origin/main', 'HEAD');
-  git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+  git('update-ref', 'refs/remotes/origin/feat/tooling-parent', 'HEAD');
   return { root, write, run: () => spawnSync(process.execPath, [script, '--root', root, '--base', 'HEAD'], { encoding: 'utf8', windowsHide: true }) };
 }
 
@@ -103,7 +103,13 @@ test('pnpm run lint checks isolated good and bad paths and baseline changes', ()
   repo.write('scripts/ci/behavior-naming.mjs', readFileSync(script, 'utf8'));
   repo.write('eslint.config.mjs', readFileSync('eslint.config.mjs', 'utf8'));
   const lint = label => {
-    const result = spawnSync(process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm', ['run', 'lint'], { cwd: repo.root, encoding: 'utf8', windowsHide: true, shell: process.platform === 'win32' });
+    const result = spawnSync(process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm', ['run', 'lint'], {
+      cwd: repo.root,
+      encoding: 'utf8',
+      env: { ...process.env, GITHUB_BASE_REF: 'feat/tooling-parent' },
+      windowsHide: true,
+      shell: process.platform === 'win32',
+    });
     writeFileSync(resolve(evidence, `lint-${label}.log`), `exit=${result.status}\n${result.stdout}\n${result.stderr}`);
     return result;
   };
