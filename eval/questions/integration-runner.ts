@@ -64,17 +64,12 @@ export async function executeQuestionIntegration(id: QuestionIntegrationCaseId, 
     return turn;
   };
   const turnGate = Promise.withResolvers<undefined>();
-  const aborted = new Promise<void>(resolve => {
-    if (signal?.aborted) resolve();
-    else signal?.addEventListener('abort', () => resolve(), { once: true });
-  });
   const fixture = await options.createFixture({
     signal,
     ...(id !== 'http-security'
       ? {
-          decision: async envelope => {
+          decision: envelope => {
             decisions++;
-            if (decisions === 1) await Promise.race([turnGate.promise, aborted]);
             const spans = record(envelope['evidence'])['spans'];
             const list = Array.isArray(spans) ? spans.map(record) : [];
             for (const span of list) if (same(envelope['identity'], span['identity'])) issued.add(integrationCitationDigest(span['identity'], span));
@@ -124,7 +119,18 @@ export async function executeQuestionIntegration(id: QuestionIntegrationCaseId, 
         return res;
       },
     };
-    return createQuestionService({ store: wrappedStore, host: fixture.host, maxOperationsPerSession: 40, maxTasksPerSession: 10, maxOperationMs: 30000 });
+    return createQuestionService({
+      store: wrappedStore,
+      host: fixture.host,
+      maxOperationsPerSession: 40,
+      maxTasksPerSession: 10,
+      // Allow the lifecycle's durable writes the shared case window. The case signal still cancels the whole journey.
+      maxOperationMs: id === 'session-lifecycle' ? 60_000 : 30_000,
+      // Pause after receipt persistence, before the running write can contend with the independent store read and HTTP poll.
+      checkpoint: async stage => {
+        if (stage === 'accepted') await turnGate.promise;
+      },
+    });
   };
   const initial = await makeService().catch(async error => {
     turnGate.resolve(undefined);
@@ -202,6 +208,7 @@ export async function executeQuestionIntegration(id: QuestionIntegrationCaseId, 
       Array.isArray(operations) &&
       operations.some(op => record(op)['operationId'] === operationId && same(record(op)['receipt'], receipt) && record(op)['status'] !== 'completed' && record(op)['result'] === null);
     const blockedPoll = record((await request('/operations/' + operationId)).value);
+    observed['initialPollStatus'] = blockedPoll['status'];
     observed['acceptedBeforeCompletion'] = (blockedPoll['status'] === 'accepted' || blockedPoll['status'] === 'running') && blockedPoll['result'] === null;
     turnGate.resolve(undefined);
     await service.drain();
@@ -210,8 +217,11 @@ export async function executeQuestionIntegration(id: QuestionIntegrationCaseId, 
     observed['first'] = first;
     observed['issued'] = takeIssued();
     observed['countsBefore'] = fixture.counts();
-    if (id === 'session-lifecycle')
+    if (id === 'session-lifecycle') {
+      if (first['status'] !== 'completed') throw new Error('Initial lifecycle task did not complete: ' + String(first['reasonCode'] ?? first['status']));
+      if (result(first)['reasonCode'] === 'elapsed-deadline') throw new Error('Initial lifecycle task exceeded its deadline before compaction');
       observed['lifecycle'] = await executeQuestionLifecycle({ request, drain: () => service.drain(), takeIssued, signal }, { sessionId, taskId: String(receipt['taskId']), turnId: first['turnId'] });
+    }
     if (id === 'idempotency-polling') {
       observed['retry'] = await request(path, input, 'ask');
       observed['keyConflict'] = (await request(path, { ...input, question: 'A different question' }, 'ask')).status;
