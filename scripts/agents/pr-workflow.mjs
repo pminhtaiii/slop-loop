@@ -125,6 +125,7 @@ export async function runWorkflow(args, dependencies = {}) {
     const historical = record.base === 'development' && ['status', 'watch', 'prepare-next'].includes(command);
     if (record.schemaVersion !== 1 || record.repository !== remote || record.branch !== branch || !record.base || !Array.isArray(record.repairRounds))
       throw new Error('Invalid or mismatched PR workflow record.');
+    if (record.base === 'development' && !historical) throw new Error('Invalid or mismatched PR workflow record.');
     if (!historical) bindParent(command, values.base, record, branch);
     // A retained policy name is evidence of what was required when this record was published; an
     // unrecognised one means the record or the policy registry changed under it.
