@@ -37,6 +37,24 @@ try {
   assert.equal(await add(linked), 200);
   await page.waitForFunction(() => document.querySelector('#python-target').selectedOptions[0]?.textContent === 'Other');
   assert.equal(await options.count(), 2);
+  const delayed = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  await page.route(
+    '**/api/conversations/targets',
+    async route => {
+      delayed.resolve();
+      await resume.promise;
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  const pending = add(linked);
+  await delayed.promise;
+  await page.selectOption('#python-target', { label: 'Payments' });
+  resume.resolve();
+  assert.equal(await pending, 200);
+  await page.waitForFunction(() => !document.querySelector('#add-local-project').disabled);
+  assert.equal(await page.locator('#python-target').evaluate(el => el.selectedOptions[0].textContent), 'Payments');
   await page.close();
   await ui.close();
   ui = await f.start();

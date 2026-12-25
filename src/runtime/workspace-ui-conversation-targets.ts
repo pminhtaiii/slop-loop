@@ -1,7 +1,7 @@
 export const CONVERSATION_TARGETS = String.raw`
   var picker=byId("python-target");
   routes.targets={method:"GET",path:"/api/conversations/targets"};
-  var addLocal=byId("add-local-project"), picking=false;
+  var addLocal=byId("add-local-project"), picking=false, targetGeneration=0;
   routes.addLocal={method:"POST",path:"/api/conversations/targets"};
   var discoverButton=h("button",null,"Discover checks"),checkSummary=h("div"),checkTarget,checking;
   discoverButton.type="button";
@@ -30,14 +30,14 @@ export const CONVERSATION_TARGETS = String.raw`
     }
   };
   if(addLocal)addLocal.onclick=async function(){
-    var active=state;
+    var active=state, generation=targetGeneration;
     picking=true;
     renderTargets();
     try{
       var chosen=await apiCall("addLocal",{},{});
-      if(active===state&&chosen)await loadTargets(chosen.projectId);
+      if(active===state&&generation===targetGeneration&&chosen)await loadTargets(chosen.projectId);
     }catch(_){
-      if(active===state)state.error="Choose an accessible Python Git project with a commit and try again.";
+      if(active===state&&generation===targetGeneration)state.error="Choose an accessible Python Git project with a commit and try again.";
     }finally{
       picking=false;
       renderAll();
@@ -71,7 +71,7 @@ export const CONVERSATION_TARGETS = String.raw`
   async function loadTargets(projectId){
     clearTimeout(expiryTimer);
     if(!picker)return;
-    var active=state;
+    var active=state, generation=++targetGeneration;
     state.target=null;
     picker.disabled=true;
     clearEl(picker);
@@ -80,7 +80,7 @@ export const CONVERSATION_TARGETS = String.raw`
     if(!memToken)return;
     try{
       var rows=await apiCall("targets",{});
-      if(active!==state)return;
+      if(active!==state||generation!==targetGeneration)return;
       ["Local","Demo"].forEach(function(group){
         var opt=h("optgroup");
         opt.label=group==="Local"?"Local projects":"Demo projects";
@@ -96,6 +96,7 @@ export const CONVERSATION_TARGETS = String.raw`
         void loadTargets();
       },14*60*1000);
       picker.onchange=function(){
+        targetGeneration++;
         if(state.workflow==="repair")sliceHandlers.repair.cancelDescription(ctx);
         cancelAuto();
         state.target=rows.find(function(row){return row.selection===picker.value;});
@@ -107,7 +108,7 @@ export const CONVERSATION_TARGETS = String.raw`
         if(project){picker.value=project.selection;picker.onchange();}
       }
     }catch(_){
-      if(active!==state)return;
+      if(active!==state||generation!==targetGeneration)return;
       state.error="Unable to load projects. Check operator access.";
     }
     renderAll();
