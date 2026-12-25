@@ -1,6 +1,6 @@
 # 02: Show candidate checks without executing project code
 
-**What to build:** Request check discovery for an opened project and see the source and confidence of each candidate.
+**What to build:** Request check discovery for an opened project and see the source and validation status of each candidate.
 
 **Blocked by:** 01
 
