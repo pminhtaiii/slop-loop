@@ -282,7 +282,9 @@ ${TASK_CONVERSATION_SCRIPT}
       var errCard = h("div", "conv-card error");
       errCard.setAttribute("role", "alert");
       errCard.appendChild(h("strong", null, "Notice"));
-      errCard.appendChild(h("p", null, formatSafeError(state.error)));
+      var localRefusal=state.target?.projectId && state.error==="Question refused. Choose an eligible project and try again.";
+      var pickerError=state.error==="Choose an accessible Python Git project with a commit and try again.";
+      errCard.appendChild(h("p", null, localRefusal?"Current project evidence unavailable. Check the question service and try again.":pickerError?state.error:formatSafeError(state.error)));
       thread.appendChild(errCard);
     }
     var handler = sliceHandlers[state.workflow];

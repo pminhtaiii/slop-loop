@@ -11,6 +11,7 @@ import { createStudioExcerpts } from '../runtime/studio-question-excerpts.ts';
 import { createIntake } from '../runtime/studio-intake.ts';
 import type { IntakeProvider } from '../runtime/studio-intake-provider.ts';
 import { createTargetRegistry, type StudioTargets } from '../runtime/studio-targets.ts';
+import { projectRoute } from '../runtime/studio-local-routes.ts';
 import { resolveTriageTarget } from '../runtime/workspace-ui-target.ts';
 import { resolveCanonicalPath } from '../runtime/uc01-http-support.ts';
 import { randomBytes } from 'node:crypto';
@@ -239,13 +240,7 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
       return;
     }
     if (urlPath === '/api/conversations/targets') {
-      if ((!targets && !store) || method !== 'GET') return sendWorkspaceJsonError(res, 404, 'UNAVAILABLE', 'Targets unavailable.');
-      void list()
-        .then(rows => {
-          res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-          res.end(JSON.stringify({ ok: true, result: rows }));
-        })
-        .catch(() => sendWorkspaceJsonError(res, 503, 'UNAVAILABLE', 'Targets unavailable.'));
+      void projectRoute(req, res, targets || store ? list : undefined);
       return;
     }
     if (issues && urlPath.startsWith('/api/activity/')) {
@@ -279,6 +274,7 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
             !!targets && options.studio?.auto?.allowed === true,
             options.live && !targets ? basename(repoRoot) : '',
             options.live && !targets ? resolveLiveGeminiConfig(liveEnv)?.modelId : '',
+            !!targets?.pickLocal,
           ),
         );
         return;

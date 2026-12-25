@@ -1,0 +1,80 @@
+/** Host-owned project profiles. Only signed selections leave the trusted boundary. */
+import { createHmac } from 'node:crypto';
+import { lstat, mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/promises';
+import { isAbsolute, join, relative, sep } from 'node:path';
+import { projectIdentity, type CheckoutIdentity } from './studio-local-files.ts';
+import type { RefreshQuestions } from './studio-local-questions.ts';
+import { readActivityBody, sendActivityJson } from './workspace-ui-activity.ts';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+
+export interface LocalProjects {
+  readonly refresh: RefreshQuestions;
+  readonly profileDirectory: string;
+  readonly pickFolder: () => Promise<string | undefined>;
+}
+
+type Project = CheckoutIdentity & { readonly id: string };
+interface Registry {
+  list(): Promise<Project[]>;
+  inspect(root: string): Promise<Project | undefined>;
+  pick(req: IncomingMessage, res: ServerResponse): Promise<void>;
+}
+export function localProjects(host: LocalProjects, operator: string): Registry {
+  const sign = (value: string) =>
+    createHmac('sha256', operator)
+      .update('studio-local:' + value)
+      .digest('hex');
+  const directory = join(host.profileDirectory, sign('profiles'));
+  async function inspect(root: string) {
+    const identity = await projectIdentity(root);
+    if (!identity) return;
+    const id = sign(JSON.stringify(identity));
+    return { ...identity, id };
+  }
+  async function list() {
+    const entries = await readdir(directory, { withFileTypes: true }).catch(() => []);
+    const rows = [];
+    for (const entry of entries.slice(0, 64)) {
+      if (!entry.isFile() || !entry.name.match(/^[a-f0-9]{64}$/u)) continue;
+      const file = join(directory, entry.name);
+      const data = await lstat(file).catch(() => null);
+      if (!data?.isFile() || data.size > 16384) continue;
+      const record: unknown = await readFile(file, 'utf8')
+        .then(raw => JSON.parse(raw) as unknown)
+        .catch(() => null);
+      if (!record || typeof record !== 'object' || !('root' in record) || typeof record.root !== 'string' || !('signature' in record) || record.signature !== sign(entry.name + record.root)) continue;
+      const current = await inspect(record.root).catch(() => undefined);
+      if (current?.id === entry.name) rows.push(current);
+    }
+    return rows;
+  }
+  let busy = false;
+  async function pick(req: IncomingMessage, res: ServerResponse) {
+    const send = (status: number, result: unknown) => sendActivityJson(res, status, status === 200 ? { ok: true, result } : { ok: false, error: { code: 'PROJECT_UNAVAILABLE' } });
+    const body = await readActivityBody(req);
+    if (!body.ok || Object.keys(body.v).length) return send(400, null);
+    if (busy) return send(409, null);
+    busy = true;
+    try {
+      const selected = await host.pickFolder();
+      if (!selected) return send(200, null);
+      const root = await realpath(selected);
+      const diff = relative(root, directory);
+      if (!isAbsolute(directory) || !(isAbsolute(diff) || diff.startsWith('..' + sep))) return send(400, null);
+      const profile = await inspect(root);
+      if (!profile) return send(400, null);
+      await mkdir(directory, { recursive: true, mode: 0o700 });
+      if (relative(await realpath(directory), directory) !== '') return send(400, null);
+      if (!(await list()).some(p => p.id === profile.id)) {
+        if ((await readdir(directory)).length >= 64) return send(409, null);
+        await writeFile(join(directory, profile.id), JSON.stringify({ ...profile, signature: sign(profile.id + root) }), { flag: 'wx', mode: 0o600 });
+      }
+      return send(200, { projectId: profile.id });
+    } catch {
+      return send(503, null);
+    } finally {
+      busy = false;
+    }
+  }
+  return { list, pick, inspect };
+}

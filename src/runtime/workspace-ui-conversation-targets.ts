@@ -1,8 +1,24 @@
 export const CONVERSATION_TARGETS = String.raw`
   var picker=byId("python-target");
   routes.targets={method:"GET",path:"/api/conversations/targets"};
+  var addLocal=byId("add-local-project"), picking=false;
+  routes.addLocal={method:"POST",path:"/api/conversations/targets"};
+  if(addLocal)addLocal.onclick=async function(){
+    var active=state;
+    picking=true;
+    renderTargets();
+    try{
+      var chosen=await apiCall("addLocal",{},{});
+      if(active===state&&chosen)await loadTargets(chosen.projectId);
+    }catch(_){
+      if(active===state)state.error="Choose an accessible Python Git project with a commit and try again.";
+    }finally{
+      picking=false;
+      renderAll();
+    }
+  };
   var expiryTimer;
-  async function loadTargets(){
+  async function loadTargets(projectId){
     clearTimeout(expiryTimer);
     if(!picker)return;
     var active=state;
@@ -36,6 +52,10 @@ export const CONVERSATION_TARGETS = String.raw`
         state.error=null;
         renderAll();
       };
+      if(projectId){
+        var project=rows.find(function(row){return row.projectId===projectId;});
+        if(project){picker.value=project.selection;picker.onchange();}
+      }
     }catch(_){
       if(active!==state)return;
       state.error="Unable to load projects. Check operator access.";
@@ -50,6 +70,7 @@ export const CONVERSATION_TARGETS = String.raw`
     var hidden=(wf!=="questions"&&wf!=="repair")||Boolean(active);
     byId("target-controls").classList.toggle("hidden",hidden);
     picker.required=!hidden;
+    if(addLocal)addLocal.disabled=hidden||picking||!memToken||state.pendingSubmit;
     picker.disabled=hidden||picker.options.length<2||state.pendingSubmit;
     byId("target-workflows").textContent=target?"Supports: "+[target.questions&&"Ask codebase",target.repair&&"Fix bug"].filter(Boolean).join(", "):
       !memToken?"Apply an operator token to load projects.":picker.options.length<2?"No prepared projects are available.":"Choose a project.";

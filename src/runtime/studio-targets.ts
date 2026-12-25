@@ -1,4 +1,6 @@
 import type { StudioExcerpts } from './studio-question-excerpts.ts';
+import { localQuestionOwner } from './studio-local-questions.ts';
+import { localProjects, type LocalProjects } from './studio-local-projects.ts';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { computeCanonicalSha256 } from '../contracts/foundation/uc03/identity.ts';
 import { tmpdir } from 'node:os';
@@ -8,6 +10,7 @@ import type { ActivityAllocationResult } from './workspace-ui-activity.ts';
 import type { IncomingMessage } from 'node:http';
 
 interface Target {
+  readonly localId?: string;
   readonly name: string;
   readonly root: string;
   readonly revision: string;
@@ -19,6 +22,7 @@ interface Target {
 
 /** Operator-owned compatible bindings and transport for the controlled owner. Never accept a root from the browser. */
 export interface StudioTargets {
+  readonly localProjects?: LocalProjects;
   readonly current: () => readonly Target[];
   readonly fetchForRoot: (root: string) => typeof fetch;
   /** Optional read-only lookup on the exact transport that received the start. */
@@ -46,6 +50,7 @@ function structuredHistory() {
 }
 
 interface TargetRegistry {
+  pickLocal: ReturnType<typeof localProjects>['pick'] | undefined;
   stopExperiment: StudioTargets['stopExperiment'];
   findExperiment: StudioTargets['findExperiment'];
   pendingRepairs: Map<string, { id?: string }>;
@@ -92,6 +97,7 @@ async function snapshot(root: string) {
 }
 
 export function createTargetRegistry(config: StudioTargets, token: string, questions: () => string | undefined, repairs: string | undefined, excerpts?: StudioExcerpts): TargetRegistry {
+  const local = config.localProjects && localProjects(config.localProjects, token);
   const versions = new Map<string, { version: number; evidence?: string }>();
   const owners = new Map<string, typeof fetch | undefined>();
   // Only retry failed discards. A dispatched owner may outlive Studio.
@@ -139,6 +145,7 @@ export function createTargetRegistry(config: StudioTargets, token: string, quest
     );
   }
   const registry = {
+    pickLocal: local?.pick,
     stopExperiment: config.stopExperiment,
     findExperiment: config.findExperiment,
     pendingRepairs: new Map<string, { id?: string }>(),
@@ -174,6 +181,8 @@ export function createTargetRegistry(config: StudioTargets, token: string, quest
     },
     async list(req: IncomingMessage) {
       const rows = [];
+      for (const project of (await local?.list()) ?? [])
+        rows.push({ name: project.name, group: 'Local', questions: true, repair: false, projectId: project.id, selection: sign(req, project, now() + 900000, project.id) });
       for (const target of structuredClone(config.current())) {
         const checked = await ready(target).catch(() => null);
         if (checked)
@@ -192,6 +201,20 @@ export function createTargetRegistry(config: StudioTargets, token: string, quest
       if (typeof selection !== 'string') return;
       const expires = Number(selection.split('.')[0]);
       if (!(expires > now())) return;
+      if (local && config.localProjects) {
+        for (const project of await local.list()) {
+          if (sign(req, project, expires, project.id) !== selection) continue;
+          const current = async () => expires > now() && (await local.inspect(project.root))?.id === project.id;
+          return {
+            target: { ...project, localId: project.id, questionId: 'workspace' },
+            fetch: localQuestionOwner(project.root, project.id, current, config.localProjects.refresh),
+            discard: () => Promise.resolve(),
+            prepareRepair: async () => {
+              throw Error('TARGET_UNAVAILABLE');
+            },
+          };
+        }
+      }
       for (const target of structuredClone(config.current())) {
         const checked = await ready(target).catch(() => null);
         if (!checked || sign(req, target, expires, checked.digest) !== selection) continue;

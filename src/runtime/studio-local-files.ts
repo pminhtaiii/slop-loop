@@ -1,0 +1,78 @@
+/** Passive host reads only. Suppress optional index writes, filesystem monitors and lazy fetch. */
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { lstat, readdir, realpath, open } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { basename, join } from 'node:path';
+import { containsProtectedContent } from '../foundation/docker-workspace-policy.ts';
+
+export async function readGit(root: string, args: string[]): Promise<string> {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^GIT_/iu.test(name)));
+  const { stdout } = await promisify(execFile)('git', ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', ...args], {
+    cwd: root,
+    windowsHide: true,
+    timeout: 5000,
+    maxBuffer: 1024 * 1024,
+    encoding: 'utf8',
+    env: { ...env, GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '', GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_NOSYSTEM: '1' },
+  });
+  return stdout;
+}
+export interface CheckoutIdentity {
+  readonly name: string;
+  readonly root: string;
+  readonly language: 'python';
+  readonly revision: string;
+}
+
+export async function projectIdentity(root: string): Promise<CheckoutIdentity | undefined> {
+  if ((await realpath(root)) !== root) return;
+  const info = await lstat(root, { bigint: true });
+  const git = await lstat(join(root, '.git'), { bigint: true });
+  if (!info.isDirectory() || !(git.isFile() || git.isDirectory())) return;
+  const name = basename(root);
+  if (!/^[\p{L}\p{N}][\p{L}\p{N} _.-]{0,63}$/u.test(name) || containsProtectedContent(name)) return;
+  const rev = await readGit(root, ['rev-parse', '--show-toplevel', '--verify', 'HEAD^{commit}']);
+  const [top, head] = rev.trim().split(/\r?\n/u);
+  if (!top || (await realpath(top)) !== root || !head || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(head)) return;
+  const entries = await readdir(root, { withFileTypes: true });
+  if (!entries.some(entry => entry.isFile() && (/\.py$/u.test(entry.name) || ['pyproject.toml', 'requirements.txt', 'Pipfile', 'setup.cfg'].includes(entry.name)))) return;
+  return { name, root, language: 'python', revision: [info.dev, info.ino, info.birthtimeNs, git.dev, git.ino, git.birthtimeNs].join('-') };
+}
+
+export function admittedPath(name: string): boolean {
+  return (
+    !containsProtectedContent(name) &&
+    !/[\\:\p{Cc}]/u.test(name) &&
+    name
+      .split('/')
+      .every(part => part && !/^(?:\.{1,2}|\.git|\.env.*|\.ssh|\.aws|\.venv|venv|node_modules|__pycache__|site-packages|private|credentials.*|secrets?.*|id_rsa|.*\.(?:key|pem|p12|pfx))$/iu.test(part))
+  );
+}
+
+/** Check each component before opening. Verify the opened file is the inspected regular file. */
+export async function readSource(root: string, name: string): Promise<string | undefined> {
+  if (!admittedPath(name)) return;
+  let path = root;
+  const parts = name.split('/');
+  for (const part of parts.slice(0, -1)) {
+    path = join(path, part);
+    if (!(await lstat(path)).isDirectory()) return;
+  }
+  path = join(root, name);
+  const before = await lstat(path, { bigint: true });
+  if (!before.isFile() || before.nlink !== 1n || before.size > 262144n || (await realpath(path)) !== path) return;
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const info = await file.stat({ bigint: true });
+    if (info.dev !== before.dev || info.ino !== before.ino || info.size !== before.size || !info.isFile()) return;
+    const bytes = Buffer.alloc(Number(info.size) + 1);
+    const { bytesRead } = await file.read(bytes);
+    if (bytesRead !== Number(info.size) || bytes.subarray(0, bytesRead).includes(0)) return;
+    const content = bytes.toString('utf8', 0, bytesRead);
+    if (!containsProtectedContent(content) && Buffer.from(content).equals(bytes.subarray(0, bytesRead))) return content;
+    return undefined;
+  } finally {
+    await file.close();
+  }
+}
