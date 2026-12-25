@@ -2,11 +2,14 @@
 import { createHash } from 'node:crypto';
 import { readSource, readGit } from './studio-local-files.ts';
 
-export type RefreshQuestions = (input: {
-  readonly projectId: string;
-  readonly revision: string;
-  readonly files: Readonly<Record<string, string>>;
-}) => Promise<{ readonly revision: string; readonly fetch: typeof fetch } | undefined>;
+export type RefreshQuestions = (
+  input: {
+    readonly projectId: string;
+    readonly revision: string;
+    readonly files: Readonly<Record<string, string>>;
+  },
+  signal: AbortSignal,
+) => Promise<{ readonly revision: string; readonly fetch: typeof fetch } | undefined>;
 
 async function source(root: string, projectId: string) {
   const names = (await readGit(root, ['ls-files', '--cached', '--others', '--exclude-standard', '-z']))
@@ -37,19 +40,30 @@ export function localQuestionOwner(root: string, projectId: string, current: () 
   let owner: Awaited<ReturnType<RefreshQuestions>>;
   const refused = () => Response.json({ error: 'LOCAL_SOURCE_UNAVAILABLE' }, { status: 409 });
   return async (url, init) => {
-    try {
-      if (!(await current())) return refused();
+    const deadline = AbortSignal.timeout(30_000);
+    const signal = init?.signal ? AbortSignal.any([init.signal, deadline]) : deadline;
+    if (signal.aborted) return refused();
+    const stopped = Promise.withResolvers<undefined>();
+    const abort = () => stopped.resolve(undefined);
+    signal.addEventListener('abort', abort, { once: true });
+    async function prepare() {
+      if (!(await current()) || signal.aborted) return;
       const input = await source(root, projectId);
-      if (!(await current())) return refused();
+      if (!(await current()) || signal.aborted) return;
       const turn = init?.method === 'POST' && String(url).endsWith('/turns');
-      if (owner && owner.revision !== input.revision && !turn) return refused();
-      if (!owner || turn) {
-        const fresh = await refresh(input);
-        if (!fresh || fresh.revision !== input.revision || !(await current())) return refused();
-        owner = fresh;
-      }
+      if (owner && !turn) return owner.revision === input.revision ? owner : undefined;
+      const fresh = await refresh(input, signal);
+      if (!fresh || signal.aborted || fresh.revision !== input.revision || !(await current())) return;
+      return fresh;
+    }
+    try {
+      const ready = await Promise.race([prepare(), stopped.promise]);
+      if (!ready || signal.aborted) return refused();
+      owner = ready;
     } catch {
       return refused();
+    } finally {
+      signal.removeEventListener('abort', abort);
     }
     return owner.fetch(url, init);
   };

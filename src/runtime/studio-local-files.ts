@@ -2,9 +2,10 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { lstat, readdir, realpath, open } from 'node:fs/promises';
-import { constants } from 'node:fs';
+import { constants, type BigIntStats } from 'node:fs';
 import { basename, join } from 'node:path';
 import { containsProtectedContent } from '../foundation/docker-workspace-policy.ts';
+import { isProtectedPath } from '../contracts/foundation/uc03.ts';
 
 function passiveGit(root: string, args: string[], maxBuffer = 1024 * 1024) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^GIT_/iu.test(name)));
@@ -52,6 +53,7 @@ export async function projectIdentity(root: string): Promise<CheckoutIdentity | 
 
 export function admittedPath(name: string): boolean {
   return (
+    !isProtectedPath(name) &&
     !containsProtectedContent(name) &&
     !/[\\:\p{Cc}]/u.test(name) &&
     name
@@ -63,25 +65,36 @@ export function admittedPath(name: string): boolean {
 /** Check each component before opening. Verify the opened file is the inspected regular file. */
 export async function readSource(root: string, name: string, strict = false): Promise<string | undefined> {
   if (!admittedPath(name)) return;
-  let path = root;
-  const parts = name.split('/');
-  for (const part of parts.slice(0, -1)) {
-    path = join(path, part);
-    if (!(await lstat(path)).isDirectory()) {
+  const path = join(root, name);
+  const directories: { parent: string; info: BigIntStats }[] = [];
+  let parent = root;
+  for (const part of ['', ...name.split('/').slice(0, -1)]) {
+    parent = join(parent, part);
+    const info = await lstat(parent, { bigint: true });
+    if (!info.isDirectory()) {
       if (strict) throw Error('unsafe parent');
       return;
     }
+    directories.push({ parent, info });
   }
-  path = join(root, name);
   const before = await lstat(path, { bigint: true });
   if (!before.isFile() || before.nlink !== 1n || before.size > 262144n || (await realpath(path)) !== path) return;
+  const unchanged = async () => {
+    for (const entry of directories) {
+      const now = await lstat(entry.parent, { bigint: true });
+      if (!now.isDirectory() || now.dev !== entry.info.dev || now.ino !== entry.info.ino || now.birthtimeNs !== entry.info.birthtimeNs) return false;
+    }
+    const now = await lstat(path, { bigint: true });
+    return now.isFile() && now.nlink === 1n && now.dev === before.dev && now.ino === before.ino && now.ctimeNs === before.ctimeNs && (await realpath(path)) === path;
+  };
+  if (!(await unchanged())) return;
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const info = await file.stat({ bigint: true });
-    if (info.dev !== before.dev || info.ino !== before.ino || info.size !== before.size || !info.isFile()) return;
+    if (info.dev !== before.dev || info.ino !== before.ino || info.size !== before.size || !info.isFile() || !(await unchanged())) return;
     const bytes = Buffer.alloc(Number(info.size) + 1);
     const { bytesRead } = await file.read(bytes);
-    if (bytesRead !== Number(info.size) || bytes.subarray(0, bytesRead).includes(0)) return;
+    if (bytesRead !== Number(info.size) || bytes.subarray(0, bytesRead).includes(0) || !(await unchanged())) return;
     const content = bytes.toString('utf8', 0, bytesRead);
     if (!containsProtectedContent(content) && Buffer.from(content).equals(bytes.subarray(0, bytesRead))) return content;
     return undefined;
