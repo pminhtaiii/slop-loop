@@ -1,3 +1,4 @@
+import { withProfileLock } from './project-profile-lock.ts';
 import type { RecipeId } from './project-checks.ts';
 import type { RefreshQuestions, ProjectHosts } from './project-questions.ts';
 import { randomUUID, createHash, randomBytes, createHmac } from 'node:crypto';
@@ -111,18 +112,7 @@ export function projectLibrary(options: ProjectOptions, operator: string, live?:
         if (!path) return null;
         const { root, identity } = await inspectCheckout(path, true);
         const rel = relative(root, directory);
-        if (!(isAbsolute(rel) || rel.startsWith('..' + sep)) || !basename(root) || basename(root).length > 128) throw Error('INVALID_STORE');
-        const rows = await profiles();
-        const known = rows.find(p => p.root === root && p.identity === identity);
-        function picked(list: Profile[], p: Profile) {
-          const projects = list.map(item => row(req, item));
-          const index = list.indexOf(p);
-          return { projects, index, selection: projects[index]?.selection };
-        }
-        if (known) return picked(rows, known);
-        const next = rows.filter(p => p.root !== root);
-        if (next.length >= 64) throw Error('LIMIT');
-        const profile: Profile = { id: randomUUID(), root, identity, name: basename(root), language: 'python' };
+        if (!(isAbsolute(rel) || rel === '..' || rel.startsWith('..' + sep)) || !basename(root) || basename(root).length > 128) throw Error('INVALID_STORE');
         let ancestor = directory;
         while (!existsSync(ancestor)) {
           const parent = dirname(ancestor);
@@ -132,11 +122,24 @@ export function projectLibrary(options: ProjectOptions, operator: string, live?:
         if ((await realpath(ancestor)) !== ancestor) throw Error('INVALID_STORE');
         await mkdir(directory, { recursive: true, mode: 0o700 });
         if ((await realpath(directory)) !== directory) throw Error('INVALID_STORE');
-        const tmp = join(directory, randomUUID());
-        await writeFile(tmp, JSON.stringify([...next, profile]), { mode: 0o600, flag: 'wx' });
-        await rename(tmp, join(directory, file));
-        bind(profile);
-        return picked([...next, profile], profile);
+        return await withProfileLock(join(directory, file), async () => {
+          const rows = await profiles();
+          const known = rows.find(p => p.root === root && p.identity === identity);
+          function picked(list: Profile[], p: Profile) {
+            const projects = list.map(item => row(req, item));
+            const index = list.indexOf(p);
+            return { projects, index, selection: projects[index]?.selection };
+          }
+          if (known) return picked(rows, known);
+          const next = rows.filter(p => p.root !== root);
+          if (next.length >= 64) throw Error('LIMIT');
+          const profile: Profile = { id: randomUUID(), root, identity, name: basename(root), language: 'python' };
+          const tmp = join(directory, randomUUID());
+          await writeFile(tmp, JSON.stringify([...next, profile]), { mode: 0o600, flag: 'wx' });
+          await rename(tmp, join(directory, file));
+          bind(profile);
+          return picked([...next, profile], profile);
+        });
       } finally {
         picking = false;
       }
