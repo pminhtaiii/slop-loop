@@ -16,7 +16,7 @@ export interface Checkout {
 }
 
 const run = promisify(execFile);
-export async function readGit(root: string, args: readonly string[], input?: string): Promise<Buffer> {
+export async function readGit(root: string, args: readonly string[], input?: string | Buffer): Promise<Buffer> {
   const pending = run(
     'git',
     [
@@ -32,6 +32,10 @@ export async function readGit(root: string, args: readonly string[], input?: str
       'core.hooksPath=/dev/null',
       '-c',
       'core.pager=cat',
+      '-c',
+      'maintenance.auto=false',
+      '-c',
+      'gc.auto=0',
       ...args,
     ],
     {
@@ -50,7 +54,7 @@ export async function readGit(root: string, args: readonly string[], input?: str
       maxBuffer: input ? 10 * 1024 * 1024 : 4 * 1024 * 1024,
     },
   );
-  if (input) {
+  if (input !== undefined) {
     pending.child.stdin?.on('error', () => pending.child.kill());
     pending.child.stdin?.end(input);
   }

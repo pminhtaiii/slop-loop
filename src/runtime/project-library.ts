@@ -12,6 +12,8 @@ import type { IncomingMessage } from 'node:http';
 import type { ProjectSnapshot } from './project-snapshot.ts';
 import type { BaselineHost } from './project-readiness.ts';
 export interface ProjectOptions {
+  /** Trusted host opt-out of the released Studio workspace setup permission. */
+  readonly taskSetup?: boolean;
   readonly baseline?: BaselineHost;
   readonly beforeCompare?: () => void;
   readonly onCapture?: (input: ProjectSnapshot) => void;
@@ -72,7 +74,11 @@ export function projectLibrary(options: ProjectOptions, operator: string, live?:
   const now = options.now ?? Date.now;
   // IDs outlive individual handles in the capture and readiness caches.
   const bindings = new Map<string, Profile>();
+  function separate(root: string) {
+    return [relative(root, directory), relative(directory, root)].every(rel => isAbsolute(rel) || rel === '..' || rel.startsWith('..' + sep));
+  }
   function bind(profile: Profile) {
+    if (!separate(profile.root)) throw Error('INVALID_STORE');
     const prior = bindings.get(profile.id);
     if (prior && (prior.root !== profile.root || prior.identity !== profile.identity)) throw Error('INVALID_STORE');
     bindings.set(profile.id, profile);
@@ -111,8 +117,7 @@ export function projectLibrary(options: ProjectOptions, operator: string, live?:
         const path = await (options.pick ?? pickProject)();
         if (!path) return null;
         const { root, identity } = await inspectCheckout(path, true);
-        const rel = relative(root, directory);
-        if (!(isAbsolute(rel) || rel === '..' || rel.startsWith('..' + sep)) || !basename(root) || basename(root).length > 128) throw Error('INVALID_STORE');
+        if (!separate(root) || !basename(root) || basename(root).length > 128) throw Error('INVALID_STORE');
         let ancestor = directory;
         while (!existsSync(ancestor)) {
           const parent = dirname(ancestor);

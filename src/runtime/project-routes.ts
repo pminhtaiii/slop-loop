@@ -1,3 +1,4 @@
+import { taskRoute } from './task-routes.ts';
 import { captureHandler } from './project-capture.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { ProjectLibrary } from './project-library.ts';
@@ -69,6 +70,10 @@ export function studioProjects(
   return {
     targets,
     handle(req: IncomingMessage, res: ServerResponse, path: string) {
+      if (projects && config && path === '/api/conversations/projects/task') {
+        void taskRoute(req, res, projects, config).catch(() => sendJson(res, 200, { ok: true, result: { status: 'held' } }));
+        return true;
+      }
       if (projects && path === checksPath) {
         void checks(req, res, projects).catch(() => sendJson(res, 400, { ok: false, error: 'INVALID_PROJECT' }));
         return true;

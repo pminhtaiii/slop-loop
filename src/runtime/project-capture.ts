@@ -16,7 +16,7 @@ async function readPass(project: Project) {
   }
 }
 
-async function stableInput(initial: Project, current: () => Promise<Project | undefined>, options: ProjectOptions) {
+export async function stableInput(initial: Project, current: () => Promise<Project | undefined>, options: ProjectOptions): Promise<ProjectSnapshot | undefined> {
   let project = initial;
   for (let attempt = 0; attempt < 2; attempt++) {
     const first = await readPass(project);

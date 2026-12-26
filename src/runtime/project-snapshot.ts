@@ -11,6 +11,7 @@ type Delta = Readonly<Record<string, string | null>>;
 export interface ProjectSnapshot {
   readonly projectId: string;
   readonly head: string;
+  readonly modes?: Readonly<Record<'base' | 'staged' | 'working' | 'untracked', Files>>;
   readonly base: Files;
   readonly staged: Delta;
   readonly working: Delta;
@@ -38,7 +39,7 @@ const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 function entries(data: Buffer) {
   return decoder.decode(data).split('\0').filter(Boolean);
 }
-function tracked(data: Buffer, sparse?: Set<string>) {
+function tracked(data: Buffer, modes: Map<string, string>, sparse?: Set<string>) {
   const map = new Map<string, string>();
   for (const line of entries(data)) {
     const match = /^(?:[HS] )?100(?:644|755) (?:blob ([a-f0-9]{40,64})|([a-f0-9]{40,64}) 0)\t(.+)$/u.exec(line);
@@ -46,7 +47,10 @@ function tracked(data: Buffer, sparse?: Set<string>) {
     const id = match[1] ?? match[2];
     if (!id || !safeName(match[3])) throw Error('UNSUPPORTED');
     if (line.startsWith('S ')) sparse?.add(match[3]);
-    if (eligiblePath(match[3])) map.set(match[3], id);
+    if (eligiblePath(match[3])) {
+      map.set(match[3], id);
+      modes.set(match[3], line.startsWith('100') ? line.slice(0, 6) : line.slice(2, 8));
+    }
   }
   return map;
 }
@@ -116,8 +120,9 @@ export async function snapshot(project: Project): Promise<{ input: ProjectSnapsh
   ]);
   hash.update(stage).update(other);
   const sparse = new Set<string>();
-  const baseIds = tracked(tree),
-    indexIds = tracked(stage, sparse);
+  const modes = { base: new Map<string, string>(), staged: new Map<string, string>(), working: new Map<string, string>(), untracked: new Map<string, string>() };
+  const baseIds = tracked(tree, modes.base),
+    indexIds = tracked(stage, modes.staged, sparse);
   const blobs = await contents(root, new Set([...baseIds.values(), ...indexIds.values()]));
   const layer = (ids: Map<string, string>) =>
     new Map(
@@ -147,11 +152,19 @@ export async function snapshot(project: Project): Promise<{ input: ProjectSnapsh
     }
     const info = await lstat(join(root, path), { bigint: true });
     if (!info.isFile() || info.nlink !== 1n || (remaining -= bytes.length) < 0) throw Error('INCOMPLETE');
+    const mode = process.platform === 'win32' ? (modes.staged.get(path) ?? '100644') : info.mode & 0o100n ? '100755' : '100644';
+    (index.has(path) ? modes.working : modes.untracked).set(path, mode);
     hash.update([info.dev, info.ino, info.ctimeNs].join(':'));
     (index.has(path) ? work : untracked).set(path, admit(bytes));
   }
   if (![...work.keys(), ...untracked.keys()].some(path => path.endsWith('.py'))) throw Error('MISSING_SOURCE');
   const input = Object.freeze({
+    modes: Object.freeze({
+      base: Object.freeze(Object.fromEntries(modes.base)),
+      staged: Object.freeze(Object.fromEntries(modes.staged)),
+      working: Object.freeze(Object.fromEntries(modes.working)),
+      untracked: Object.freeze(Object.fromEntries(modes.untracked)),
+    }),
     projectId: project.id,
     head,
     base: Object.freeze(Object.fromEntries(base)),
