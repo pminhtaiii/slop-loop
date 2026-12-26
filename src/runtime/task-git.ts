@@ -24,7 +24,7 @@ export interface Baseline {
 }
 
 /** Compute the root baseline or a checkpoint with its exact parent and operation identity before persistence. */
-export function baseline(input: ProjectSnapshot, binding: string, parent?: string): Baseline {
+export function baseline(input: ProjectSnapshot, binding: string, parent?: string, verified = false): Baseline {
   const objects = new Map<string, GitObject>();
   function object(type: GitObject['type'], data: Buffer) {
     const id = createHash(input.head.length === 64 ? 'sha256' : 'sha1')
@@ -61,7 +61,7 @@ export function baseline(input: ProjectSnapshot, binding: string, parent?: strin
   const author = 'Studio <studio@localhost> 1000000000 +0000';
   const commit = object(
     'commit',
-    Buffer.from('tree ' + treeId + (parent ? '\nparent ' + parent : '') + '\nauthor ' + author + '\ncommitter ' + author + '\n\nStudio ' + (parent ? 'checkpoint ' : 'baseline ') + binding + '\n'),
+    Buffer.from('tree ' + treeId + (parent ? '\nparent ' + parent : '') + '\nauthor ' + author + '\ncommitter ' + author + '\n\nStudio ' + (verified ? 'verified repair ' : parent ? 'checkpoint ' : 'baseline ') + binding + '\n'),
   );
   return { objects, treeId, commit, entries };
 }

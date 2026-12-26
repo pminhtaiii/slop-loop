@@ -26,6 +26,7 @@ export interface TaskRun {
   run(task: { readonly files: TaskFiles; readonly events: TaskEvents }): Promise<void>;
 }
 export interface TaskHost {
+  readonly verification?: import('./task-verify-host.ts').VerificationHost;
   readonly released: boolean;
   readonly maxDirtyMs?: number;
   schedule?(milliseconds: number, save: () => Promise<void>): () => void;
