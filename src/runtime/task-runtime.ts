@@ -23,17 +23,20 @@ export async function startRun(ctx: TaskContext): Promise<{ status: 'saved'; seq
   const baseline: Progress = { sequence: 0, commit: intent.commit, tree: intent.tree, input: intent.input };
   const progress = await save(ctx, run, baseline, 'admitted', {});
   ensure(!progress.paused);
-  return runAndVerify(ctx, run, progress);
+  return runAndVerify(ctx, run, progress, true);
 }
 
-export async function runAndVerify(ctx: TaskContext, run: TaskRun, progress: Progress): Promise<{ status: 'saved'; sequence: number }> {
-  if(ctx.host.verification){
-    report(ctx.location,{passed:0,failed:0,unrelated:[]});
-    try{return await verifyRepair(ctx,run,progress,ctx.host.verification);}
-    finally{finishReport(ctx.location);}
+export async function runAndVerify(ctx: TaskContext, run: TaskRun, progress: Progress, initial = false): Promise<{ status: 'saved'; sequence: number }> {
+  if (ctx.host.verification) {
+    report(ctx.location, { passed: 0, failed: 0, unrelated: [] });
+    try {
+      return await verifyRepair(ctx, run, progress, ctx.host.verification, initial);
+    } finally {
+      finishReport(ctx.location);
+    }
   }
   const last = await execute(ctx, run, progress);
   return { status: 'saved', sequence: last.sequence };
 }
-import {verifyRepair} from './task-verify.ts';
-import {report,finishReport} from './task-results.ts';
+import { verifyRepair } from './task-verify.ts';
+import { report, finishReport } from './task-results.ts';

@@ -26,7 +26,7 @@ export interface TaskRun {
   run(task: { readonly files: TaskFiles; readonly events: TaskEvents }): Promise<void>;
 }
 export interface TaskHost {
-  readonly verification?: import('./task-verify-host.ts').VerificationHost;
+  readonly verification?: VerificationHost;
   readonly released: boolean;
   readonly maxDirtyMs?: number;
   schedule?(milliseconds: number, save: () => Promise<void>): () => void;
@@ -34,3 +34,4 @@ export interface TaskHost {
   /** Fresh, side-effect-free permission and evidence check. Restore the exact next step only. */
   resume?(checkpoint: { readonly taskId: string; readonly projectId: string; readonly tree: string; readonly operationId: string; readonly state: Workflow }): Promise<TaskRun | undefined>;
 }
+import type { VerificationHost } from './task-verify-host.ts';

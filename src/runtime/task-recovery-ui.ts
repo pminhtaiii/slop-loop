@@ -52,12 +52,15 @@ export const TASK_RECOVERY_UI = String.raw`
             resume.hidden=true;select.disabled=true;active.preparing=true;
             label.textContent="Resuming saved work…";
             renderPreparation(target);
+            var tick=++verificationEpoch;
+            setTimeout(function(){void readVerification(target,id,tick,null,true);},500);
             try{
               var result=await apiCall("resumeTask",{},{selection:target.selection,taskId:id,revision:info.revision});
               if(epoch!==recoveryEpoch||active!==state||state.target!==target)return;
+              drawVerification(result.verification);
               label.textContent=result.status==="saved"?"Progress saved · "+result.sequence+" checkpoints.":taskHold(result.reason);
             }catch(_){label.textContent="Continuation uncertain. Reopen the project to check.";}
-            finally{active.preparing=false;select.disabled=false;renderPreparation(state.target);}
+            finally{if(verificationEpoch===tick)verificationEpoch++;active.preparing=false;select.disabled=false;renderPreparation(state.target);}
           };
         }catch(_){if(attempt===generation)label.textContent=taskHold();}
       };

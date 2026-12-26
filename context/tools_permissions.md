@@ -58,6 +58,8 @@ Existing tests are behavioral evidence. Do not delete or weaken them to make an 
 
 A trusted Studio task host with the [Phase 2 release](../specs/027-studio-task-checkpoints/contracts/decisions.md) may save admitted edits on its private checkpoint ref. Each save requires a current task binding, allowed paths, valid state and host permission. A coder may request a save. A checkpoint grants no permission to edit, dispatch the next action, publish or merge. Unreleased or ambiguous writes pause the task.
 
+Only a released Studio verification host may create one local verified repair on the task feature ref under `refs/studio/`. Require reproduction, current check evidence and permission for the exact task delta. Hold uncertain failures. Explicit policy can permit independently proven, unrelated baseline failures. Sensitive or unresolved behavior requires a separate bound commit decision. Rejection pauses work. This exception grants no publication or merge authority.
+
 A failed patch, timeout, rejected command, or missing file is evidence to diagnose within current authority, not permission to escalate. The runtime must validate tool arguments, enforce workspace and secret boundaries, prevent hidden test manipulation, preserve rejected-action decisions, and record tool and approval outcomes. Approval never overrides a `FORBIDDEN` decision.
 
 The detailed target checks for these rules are in [the verification matrices](../docs/progress-checker-matrices.md).

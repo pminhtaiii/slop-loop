@@ -1,5 +1,5 @@
 /** Poll operator-bound verification while the task is active. Never send files, policy or evidence from the browser. */
-export const TASK_VERIFY_UI=String.raw`
+export const TASK_VERIFY_UI = String.raw`
   var verifyPanel,verificationId,verificationEpoch=0;
   if(addProject){
     routes.taskVerify={method:"POST",path:"/api/conversations/projects/verify"};

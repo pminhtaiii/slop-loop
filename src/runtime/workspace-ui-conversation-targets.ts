@@ -135,6 +135,7 @@ export const CONVERSATION_TARGETS = String.raw`
       if(active!==state||target!==state.target||id!==workspaceId)return;
       drawVerification(result.verification);
       progressStatus.textContent=result.verification?"Progress saved · "+result.sequence+" checkpoints.":result.status==="saved"?"Progress saved · "+result.sequence+" checkpoints. Verification is separate.":
+        result.reason==="prerequisite"?"The reported bug did not reproduce. Review the baseline and approve a new scope before changing prerequisites.":
         result.status==="denied"?"Repair unavailable. Connect a permitted isolated runner.":"Repair paused. Check saved progress before continuing.";
     }catch(_){
       if(active===state&&target===state.target&&id===workspaceId)progressStatus.textContent="Progress unknown. Check task recovery before continuing.";
