@@ -1,3 +1,4 @@
+import { exhausted } from './task-journal.ts';
 import { evaluate } from './task-comparison.ts';
 import { execute } from './task-events.ts';
 import { save, type Progress, type TaskContext } from './task-save.ts';
@@ -28,10 +29,10 @@ export async function verifyRepair(
     const progress = await save(ctx, run, last, 'verification', {});
     ensure(!progress.paused);
     if (regressions.length) {
-      ensure(inputs.state.budgets.every(budget => budget.consumed + budget.reserved < budget.limit));
+      ensure(progress.budgets && !exhausted(progress.budgets));
       ensure(attempt++ < policy.retries && host.repair && host.permitted(structuredClone(inputs), 'retry', digest([inputs, policy, results])) === true);
       const retry = await save(ctx, run, progress, 'retry', {});
-      ensure(!retry.paused && host.released === true && ctx.host.released === true && (await ctx.current()));
+      ensure(retry.budgets && !exhausted(retry.budgets) && !retry.paused && host.released === true && ctx.host.released === true && (await ctx.current()));
       const repair = await host.repair(structuredClone(inputs), regressions);
       ensure(repair);
       last = await execute(ctx, { scope: run.scope, authorize: run.authorize.bind(run), state: run.state.bind(run), run: repair }, retry);

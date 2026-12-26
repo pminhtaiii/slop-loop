@@ -3,7 +3,7 @@ export const TASK_RETIRE_UI = String.raw`
  var discardButton,discardCancel,discardRevision,discardTask;
  function retirementText(info){
    if(info.outcome==="discarded")return "Repair discarded. Original checkout preserved.";
-   return "Repair delivered · "+info.reference+" · "+info.passed+" passed · "+info.failed+" failed · "+info.commit.slice(0,12);
+   return "Repair delivered · "+info.reference+" · "+info.passed+" passed · "+info.failed+" failed · "+info.commit.slice(0,12)+info.unrelated.map(function(test){return " � Unrelated baseline failure � "+test+" � left unchanged.";}).join("");
  }
  function syncDiscard(){
    if(!discardButton)return;

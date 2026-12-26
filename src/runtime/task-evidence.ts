@@ -1,3 +1,4 @@
+import { exhausted } from './task-journal.ts';
 import type { CheckPolicy, Recipe, VerificationHost, Inputs, Phase, Failure } from './task-verify-host.ts';
 import type { TaskContext, Progress } from './task-save.ts';
 import type { Workflow } from './task-host.ts';
@@ -6,7 +7,7 @@ import { containsCredential } from './project-source.ts';
 import { savedFiles } from './project-snapshot.ts';
 import { digest, ensure } from './task-state.ts';
 
-function id(value: unknown): value is string {
+export function id(value: unknown): value is string {
   return typeof value === 'string' && /^[a-z0-9_.:/-]{1,160}$/iu.test(value) && !containsCredential(value);
 }
 export function checkedPolicy(host: VerificationHost): CheckPolicy {
@@ -64,6 +65,7 @@ function isFailure(value: unknown): value is Failure {
   return isObj(value) && only(value, ['test', 'cause']) && id(value.test) && id(value.cause);
 }
 export async function check(ctx: TaskContext, host: VerificationHost, policy: CheckPolicy, progress: Progress, inputs: Inputs, phase: Phase, recipe: Recipe): Promise<Evidence> {
+  ensure(!exhausted(inputs.state.budgets));
   const files = savedFiles(phase === 'candidate' ? progress.input : ctx.setup.intent.input);
   const identity = digest([inputs, progress.commit, policy, phase, recipe]);
   ensure((await ctx.current()) && ctx.host.released === true && host.released === true && digest(host.policy) === digest(policy) && host.permitted(structuredClone(inputs), phase, identity) === true);

@@ -10,7 +10,7 @@ export interface Workflow {
 }
 export type Boundary = 'resume' | 'admitted' | 'batch' | 'handoff' | 'interval' | 'requested' | 'destructive' | 'retry' | 'approval' | 'verification';
 export interface TaskEvents {
-  /** Buffer an incomplete delta until the maximum dirty interval or the next event. */
+  /** Durably buffer an incomplete delta until the maximum dirty interval or the next event. */
   stage(delta: Delta): Promise<void>;
   /** The owner must await this barrier and independently authorize the next operation. */
   before(action: 'destructive' | 'retry' | 'approval' | 'handoff'): Promise<void>;
@@ -32,6 +32,7 @@ export interface TaskHost {
   readonly released: boolean;
   readonly maxDirtyMs?: number;
   schedule?(milliseconds: number, save: () => Promise<void>): () => void;
+  /** Undefined confirms refusal without effects. Throw if admission is uncertain. */
   admit(taskId: string, projectId: string): Promise<TaskRun | undefined>;
   /** Fresh, side-effect-free permission and evidence check. Restore the exact next step only. */
   resume?(checkpoint: { readonly taskId: string; readonly projectId: string; readonly tree: string; readonly operationId: string; readonly state: Workflow }): Promise<TaskRun | undefined>;

@@ -1,5 +1,6 @@
 /** Only called with the exclusive task lock. Immutable journals and approvals
  * outlive scratch files. Delivery and discard never share approval authority. */
+import { readDecision } from './task-decision.ts';
 import { journal, pending, summary, type Retirement } from './task-summary.ts';
 import { join } from 'node:path';
 import type { Project } from './project-library.ts';
@@ -42,8 +43,8 @@ async function inspect(ctx: Context) {
   if (verified) refs.feature = verified.commit;
   const input = h?.progress.input ?? setup.intent.input;
   const admin = await adminName(common, location, setup);
-  const approval = await readRegular(folder, 'decision.json');
-  const revision = digest([setup.intent.binding, h?.operationId, verified?.receipt, approval?.toString(), admin, refs]);
+  const approval = await readDecision(folder, location.owner);
+  const revision = digest([setup.intent.binding, h?.operationId, verified?.receipt, approval, admin, refs]);
   return { admin, common, revision, verified, refs, setup, input, workspace };
 }
 
@@ -61,7 +62,7 @@ async function prepare(ctx: Context, key: string, prior: Retirement | undefined,
   const owner = host?.retirement;
   const delivery = discard === undefined && verified && owner && (!prior || prior.delivery) ? await confirmed(owner, taskId, verified.commit) : undefined;
   if (!prior && discard === undefined && !delivery) return { status: 'active' as const, revision };
-  const verification = verified ? { commit: verified.commit, passed: verified.review.passed, failed: verified.review.failed } : null;
+  const verification = verified ? { commit: verified.commit, passed: verified.review.passed, failed: verified.review.failed, unrelated: verified.review.unrelated } : null;
   const plan = { revision, admin, refs, delivery: delivery ?? null, verification, managed: !!owner };
   if (prior) ensure(digest(prior) === digest(plan));
   allowed(ctx, plan);

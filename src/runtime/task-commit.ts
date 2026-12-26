@@ -1,4 +1,5 @@
 /** Only the task feature ref receives a verified commit. Reconcile an exact operation, never replay missing writes. */
+import { directRef } from './task-refs.ts';
 import { lstatSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -11,7 +12,8 @@ import type { TaskContext } from './task-save.ts';
 import type { Inputs, VerificationHost, CheckPolicy } from './task-verify-host.ts';
 import { inputsFor, checkedPolicy, type Evidence } from './task-evidence.ts';
 import { describe } from './task-risk.ts';
-import { isObj, only } from './workspace-ui-repair-request.ts';
+import { readDecision, recordDecision } from './task-decision.ts';
+import { isObj } from './workspace-ui-repair-request.ts';
 
 export interface Report {
   readonly passed: number;
@@ -82,25 +84,13 @@ async function checkFeature(ctx: TaskContext, ref: string, commit?: string) {
   }
   const log = 'logs/' + ref;
   if (exists(common, log)) ensure(commit && (await readRegular(common, log, 4 * 1024 * 1024)));
-  if (exists(common, ref)) {
-    ensure(commit && (await readRegular(common, ref, 128))?.toString().trim() === commit);
-  } else {
-    const packed = await readRegular(common, 'packed-refs', 8 * 1024 * 1024);
-    const entries =
-      packed
-        ?.toString()
-        .split('\n')
-        .filter(line => line.endsWith(' ' + ref)) ?? [];
-    ensure(commit ? entries.length === 1 && entries[0] === commit + ' ' + ref : !entries.length);
-  }
+  ensure((await directRef(common, ref)) === commit);
 }
 async function decision(ctx: TaskContext, review: Review) {
   const { folder, owner } = ctx.location;
-  if (!exists(folder, 'decision.json')) return;
-  const value = await read(folder, 'decision.json');
-  ensure(
-    only(value, ['decision', 'owner', 'binding']) && value.owner === owner && value.binding === review.binding && !review.ordinary && (value.decision === 'approve' || value.decision === 'reject'),
-  );
+  const value = await readDecision(folder, owner);
+  if (!value) return;
+  ensure(!review.ordinary && value.binding === review.binding);
   return value.decision;
 }
 
@@ -175,7 +165,7 @@ export async function decide(
   if (prior === 'reject') return { status: 'rejected' };
   if (!requested) return { ...review, status: !prior && !review.ordinary ? 'approval' : 'held' };
   ensure(!prior && !review.ordinary && requested.binding === review.binding && (await ctx.current()));
-  await writeFile(join(folder, 'decision.json'), JSON.stringify({ ...requested, owner }), exclusive);
+  await recordDecision(folder, owner, requested);
   if (requested.decision === 'reject') return { status: 'rejected' };
   return commit(ctx, history, host, inputs, review);
 }

@@ -1,4 +1,5 @@
 /** Bind each authorized repair start to a single private worktree. Replay is observation only. */
+import { directRef } from './task-refs.ts';
 import { lstatSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -23,17 +24,7 @@ export async function reconcile(location: TaskLocation, common: string, setup: S
   ensure((await directoryId(folder, true)) === intent.folderId && (await directoryId(workspace, true)) === intent.workspaceId);
   const adminId = await worktreeIdentity(common, workspace, intent.commit);
   const ref = 'refs/studio/' + taskId + '/baseline';
-  if (lstatSync(join(common, ref), { throwIfNoEntry: false })) {
-    ensure((await readRegular(common, ref, 128))?.toString().trim() === intent.commit);
-  } else {
-    const packed = await readRegular(common, 'packed-refs', 8 * 1024 * 1024);
-    ensure(
-      packed
-        ?.toString()
-        .split('\n')
-        .includes(intent.commit + ' ' + ref),
-    );
-  }
+  ensure((await directRef(common, ref)) === intent.commit);
   const raw = await readGit(workspace, ['cat-file', 'commit', intent.commit]);
   ensure(plan.objects.get(intent.commit)?.data.equals(raw));
   const ready = JSON.stringify({ taskId, adminId, binding: intent.binding, commit: intent.commit });

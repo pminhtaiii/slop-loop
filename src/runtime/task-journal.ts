@@ -44,3 +44,16 @@ export function workflow(value: unknown): Workflow {
 export function paused(state: Workflow): boolean {
   return state.approval !== null && state.approval.status !== 'approved';
 }
+
+/** No owner release changes the set of counters, raises limits or refunds a reservation. */
+export function checkBudgets(previous: Workflow['budgets'] | undefined, current: Workflow['budgets']): void {
+  if (!previous) return;
+  ensure(previous.length === current.length);
+  for (const prior of previous) {
+    const next = current.find(item => item.name === prior.name);
+    ensure(next && next.limit === prior.limit && next.consumed >= prior.consumed && next.consumed + next.reserved >= prior.consumed + prior.reserved);
+  }
+}
+export function exhausted(budgets: Workflow['budgets']): boolean {
+  return budgets.some(b => b.consumed + b.reserved >= b.limit);
+}

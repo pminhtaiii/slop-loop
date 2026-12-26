@@ -1,5 +1,6 @@
 /** The cleanup intent persists across Git worktree removal. No stored absolute
  * path is used as authority. Retain the outcome independently of task files. */
+import { id as evidenceId } from './task-evidence.ts';
 import { join } from 'node:path';
 import { writeFile } from 'node:fs/promises';
 import { isObj, only } from './workspace-ui-repair-request.ts';
@@ -14,12 +15,12 @@ export interface Retirement {
   readonly managed: boolean;
   readonly refs: Refs;
   readonly delivery: Delivery | null;
-  readonly verification: { commit: string; passed: number; failed: number } | null;
+  readonly verification: { commit: string; passed: number; failed: number; unrelated: readonly string[] } | null;
 }
 function oid(value: unknown): value is string {
   return typeof value === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(value);
 }
-function count(value: unknown) {
+function count(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 function valid(value: unknown): value is Retirement {
@@ -30,12 +31,15 @@ function valid(value: unknown): value is Retirement {
   if (verification === null) return !refs.feature && delivery === null;
   return (
     isObj(verification) &&
-    only(verification, ['commit', 'passed', 'failed']) &&
+    only(verification, ['commit', 'passed', 'failed', 'unrelated']) &&
     oid(refs.checkpoint) &&
     oid(refs.feature) &&
     refs.feature === verification.commit &&
     count(verification.passed) &&
     count(verification.failed) &&
+    Array.isArray(verification.unrelated) &&
+    verification.unrelated.length === verification.failed &&
+    verification.unrelated.every(evidenceId) &&
     (delivery === null || (managed && validDelivery(delivery)))
   );
 }
@@ -46,14 +50,14 @@ export async function journal(folder: string, key: string, plan: Retirement): Pr
 }
 export async function pending(folder: string, key: string): Promise<Retirement | undefined> {
   if (!exists(join(folder, 'retire.intent.json'))) return;
-  const value: unknown = JSON.parse((await readRegular(folder, 'retire.intent.json'))?.toString() ?? 'null');
+  const value: unknown = JSON.parse((await readRegular(folder, 'retire.intent.json', 32 * 1024 * 1024))?.toString() ?? 'null');
   ensure(isObj(value) && valid(value.plan) && digest([key, value.plan]) === value.receipt);
   return value.plan;
 }
 export async function summary(folder: string, key: string, taskId: string, plan: Retirement, complete = false): Promise<Record<string, unknown> | undefined> {
   const result = { status: 'retired', taskId, outcome: plan.delivery ? 'delivered' : 'discarded', ...plan.delivery, ...plan.verification };
   const bytes = JSON.stringify({ summary: result, receipt: digest([key, plan, result]) });
-  if (exists(join(folder, 'retired.json'))) ensure((await readRegular(folder, 'retired.json'))?.toString() === bytes);
+  if (exists(join(folder, 'retired.json'))) ensure((await readRegular(folder, 'retired.json', 32 * 1024 * 1024))?.toString() === bytes);
   else if (complete) await writeFile(join(folder, 'retired.json'), bytes, exclusive);
   else return;
   return result;

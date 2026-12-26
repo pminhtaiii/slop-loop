@@ -4,17 +4,19 @@ import { digest, ensure } from './task-state.ts';
 import { readHistory, type History } from './task-history.ts';
 import { runAndVerify } from './task-runtime.ts';
 import type { TaskContext } from './task-save.ts';
-import { workflow } from './task-journal.ts';
+import { workflow, exhausted } from './task-journal.ts';
 import { stableInput } from './project-capture.ts';
 import type { ProjectOptions } from './project-library.ts';
 
 async function hold(ctx: TaskContext, h: History) {
   if (h.progress.paused) return h.state.approval?.status;
   if (h.state.budgets.some(b => b.reserved)) return 'settlement';
+  if (exhausted(h.state.budgets)) return 'exhausted';
   if (h.event === 'handoff') return 'handoff';
   if (!ctx.host.released || !ctx.host.resume) return 'permission';
   const files = await readdir(ctx.location.folder);
-  if (files.some(n => ['review.json', 'decision.json', 'verified.intent.json', 'verified.json', 'resume-' + h.operationId + '.json'].includes(n))) return 'claimed';
+  if (files.some(n => ['review.json', 'decision.claim', 'decision.json', 'verified.intent.json', 'verified.json', 'resume-' + h.operationId + '.json'].includes(n))) return 'claimed';
+  if ((ctx.host.verification || files.includes('reproduction.json')) && (h.event === 'verification' || h.event === 'retry')) return 'verification';
   return undefined;
 }
 

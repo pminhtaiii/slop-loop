@@ -1,5 +1,5 @@
 /** Reconstruct progress from admitted layers, never from pending workspace bytes. */
-import { lstatSync } from 'node:fs';
+import { directRef } from './task-refs.ts';
 import { join } from 'node:path';
 import { readdir, writeFile } from 'node:fs/promises';
 import { isObj, only } from './workspace-ui-repair-request.ts';
@@ -10,7 +10,7 @@ import { changedFiles } from './task-files.ts';
 import { candidate } from './task-delta.ts';
 import { admitRepository } from './task-admission.ts';
 import { reconcile } from './task-workspace.ts';
-import { paused, workflow } from './task-journal.ts';
+import { paused, workflow, checkBudgets } from './task-journal.ts';
 import type { TaskContext, Progress } from './task-save.ts';
 import type { Workflow, Boundary, Delta } from './task-host.ts';
 
@@ -36,20 +36,6 @@ async function read(folder: string, file: string) {
   return value;
 }
 
-async function checkRef(common: string, ref: string, commit: string) {
-  if (lstatSync(join(common, ref), { throwIfNoEntry: false })) {
-    ensure((await readRegular(common, ref, 128))?.toString().trim() === commit);
-  } else {
-    const packed = await readRegular(common, 'packed-refs', 8 * 1024 * 1024);
-    ensure(
-      packed
-        ?.toString()
-        .split('\n')
-        .includes(commit + ' ' + ref),
-    );
-  }
-}
-
 /** Call under withTaskLock. Only the recovery route may complete an interrupted acknowledgement. */
 export async function readHistory(ctx: TaskContext, finishReceipt = false): Promise<History> {
   const { location, setup, project } = ctx;
@@ -61,6 +47,7 @@ export async function readHistory(ctx: TaskContext, finishReceipt = false): Prom
   const run = await read(folder, 'run.json');
   ensure(run.taskId === taskId && run.binding === intent.binding && Number.isSafeInteger(run.pid) && only(run, ['taskId', 'binding', 'pid']));
   const names = await readdir(folder);
+  ensure(!names.some(name => name.startsWith('pending.')));
   const records = new Set(names.filter(n => /^\d+\.(?:intent|saved)\.json$/u.test(n)));
   const claims = new Set(names.filter(n => /^\d+\.claim$/u.test(n)));
   const total = Math.ceil(records.size / 2);
@@ -79,6 +66,7 @@ export async function readHistory(ctx: TaskContext, finishReceipt = false): Prom
     operations.add(operationId);
     ensure(boundary(event) && (sequence === 1) === (event === 'admitted') && Array.isArray(scope) && scope.every(v => typeof v === 'string') && delta(record.delta));
     const state = workflow(record.state);
+    checkBudgets(previous.budgets, state.budgets);
     const input = candidate(previous.input, scope, record.delta);
     const plan = baseline(input, operationId, previous.commit);
     const commit = plan.treeId === previous.tree ? previous.commit : plan.commit;
@@ -115,11 +103,11 @@ export async function readHistory(ctx: TaskContext, finishReceipt = false): Prom
       ensure(finishReceipt && sequence === total && commit !== previous.commit);
       missing = receipt;
     }
-    previous = { sequence, commit, tree: plan.treeId, input, paused: paused(state) };
+    previous = { sequence, commit, tree: plan.treeId, input, budgets: state.budgets, paused: paused(state) };
     result = { progress: previous, state, scope, event, operationId };
   }
   ensure(result && !records.size && !claims.size);
-  await checkRef(common, ref, previous.commit);
+  ensure((await directRef(common, ref)) === previous.commit);
   if (commits.size) {
     const bytes = await readGit(project.root, ['cat-file', '--batch'], [...commits.keys()].join('\n') + '\n');
     const expected = Buffer.concat([...commits].flatMap(([id, b]) => [Buffer.from(id + ' commit ' + b.length + '\n'), b, Buffer.from('\n')]));

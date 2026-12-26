@@ -1,5 +1,6 @@
 /** All removal names come from the admitted task location. A transaction
  * deletes only the task's own refs and only at their expected targets. */
+import { directRef } from './task-refs.ts';
 import { lstatSync } from 'node:fs';
 import { readdir } from 'node:fs/promises';
 import { join, resolve, basename, dirname } from 'node:path';
@@ -49,7 +50,6 @@ export async function adminName(common: string, location: TaskLocation, setup: S
 
 export async function deletions(common: string, taskId: string, refs: Refs, allowGone: boolean): Promise<string[]> {
   const prefix = 'refs/studio/' + taskId;
-  const packed = (await readRegular(common, 'packed-refs', 8 * 1024 * 1024))?.toString().split('\n') ?? [];
   const commands: string[] = [];
   for (const dir of [prefix, 'logs/' + prefix]) if (exists(join(common, dir))) await directoryId(join(common, dir));
   for (const [name, id] of Object.entries(refs)) {
@@ -57,10 +57,8 @@ export async function deletions(common: string, taskId: string, refs: Refs, allo
     const ref = prefix + '/' + name;
     const log = join(common, 'logs', ref);
     if (exists(log)) ensure(await readRegular(common, 'logs/' + ref, 8 * 1024 * 1024));
-    const matches = packed.filter(line => line.endsWith(' ' + ref));
-    ensure(matches.length <= 1);
-    if (exists(join(common, ref))) ensure((await readRegular(common, ref, 128))?.toString().trim() === id);
-    else if (matches.length) ensure(matches[0] === id + ' ' + ref);
+    const current = await directRef(common, ref);
+    if (current) ensure(current === id);
     else {
       ensure(allowGone);
       continue;

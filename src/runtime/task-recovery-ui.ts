@@ -4,7 +4,7 @@ export const TASK_RECOVERY_UI = String.raw`
   function taskHold(reason){
     return ({
       pending:"Waiting for approval.",rejected:"Approval rejected. Developer direction required.",
-      settlement:"Budget reservation unresolved.",handoff:"Repair handed off. No action to replay.",
+      verification:"Interrupted verification or retry. Review the saved checkpoint before continuing.",exhausted:"Repair budget exhausted.",settlement:"Budget reservation unresolved.",handoff:"Repair handed off. No action to replay.",
       permission:"Fresh permission or evidence required.",claimed:"Review or continuation already recorded."
     })[reason]||"Uncertain task state. Work preserved for inspection.";
   }
