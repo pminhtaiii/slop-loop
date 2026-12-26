@@ -114,7 +114,8 @@ test('bounded history warns the coordinator instead of claiming a complete first
       head: 'head',
       pr: { baseRefName: 'main', reviews: { nodes: [], pageInfo: { hasPreviousPage } }, reviewThreads: { nodes: [], pageInfo: { hasNextPage } } },
     });
-    assert.equal(policy.decision, 'SECOND_REVIEW');
+    assert.equal(policy.decision, 'MANUAL_REVIEW');
+    assert.equal(policy.suggestedRequests, 0);
     assert.equal(policy.firstReview, null);
     assert.match(policy.reason, /inspect manually/);
   }

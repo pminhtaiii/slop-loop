@@ -14,7 +14,7 @@ export function observeReviewPolicy({ git, head, pr }) {
   if (pr.reviews.pageInfo.hasPreviousPage || pr.reviewThreads.pageInfo.hasNextPage)
     return {
       ...policy,
-      decision: 'SECOND_REVIEW',
+      decision: 'MANUAL_REVIEW',
       firstReview: null,
       secondReviewNeeded: false,
       suggestedRequests: 0,
