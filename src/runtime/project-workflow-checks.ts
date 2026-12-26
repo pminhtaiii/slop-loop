@@ -32,8 +32,12 @@ export function* workflowCommands(text: string): Generator<string> {
       continue;
     }
     const value = field.slice(field.indexOf(':') + 1).trimStart();
-    const quote = value[0];
-    if ((quote === '"' || quote === "'") && !closesQuote(value.slice(1), quote)) {
+    // Tags and anchors can precede a quoted description in either order.
+    // Use the stripped value only to skip text, never to authorize a recipe.
+    const scalar = value.replace(/^(?:[!&]\S*\s+){1,2}/u, '');
+    if (/^[!&]/u.test(scalar)) return;
+    const quote = scalar[0];
+    if ((quote === '"' || quote === "'") && !closesQuote(scalar.slice(1), quote)) {
       while (++i < lines.length && !closesQuote(lines[i] ?? '', quote)) {
         /* Skip quoted continuations regardless of indentation. */
       }

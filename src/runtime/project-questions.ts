@@ -142,9 +142,10 @@ export function liveProjectQuestions(options: Omit<OwnerOptions, 'repoRoot' | 's
       disposals.set(refresh, () => {
         if (retired) return;
         retired = true;
+        const started = performance.now();
         const cleanup = close().finally(() => retiring.delete(cleanup));
         retiring.add(cleanup);
-        void cleanup.catch(() => console.warn('Local question cleanup failed'));
+        void cleanup.catch(() => console.warn({ event: 'project.question.cleanup', outcome: 'failed', durationMs: performance.now() - started }));
       });
       return refresh;
     },

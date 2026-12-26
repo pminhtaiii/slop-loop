@@ -24,6 +24,9 @@ export interface BaselineHost {
   /** Check prerequisites and reserve the operation under the current isolated runner policy. */
   admit(operation: Operation, paths: readonly string[], signal: AbortSignal): Promise<{ status: Block } | { status: 'admitted'; timeoutMs: number; run(task: BaselineTask): Promise<unknown> }>;
 }
+function refused(status: Block | 'admitted') {
+  return status === 'denied' || status === 'docker' || status === 'input' || status === 'held';
+}
 function deadline(signal: AbortSignal): Promise<undefined> {
   return new Promise(resolve => signal.addEventListener('abort', () => resolve(undefined), { once: true }));
 }
@@ -74,14 +77,18 @@ export function readiness(checks: readonly RecipeId[], host?: BaselineHost): { c
       const reservation = AbortSignal.timeout(wait);
       const pending = host.admit(op, Object.keys(files), reservation).then(admission => {
         // Only a refusal proves that no reservation survived the local deadline.
-        if (admission.status === 'denied' || admission.status === 'docker' || admission.status === 'input' || admission.status === 'held') release(op);
+        if (refused(admission.status)) release(op);
         return admission;
       });
-      const admission = await Promise.race([pending, deadline(reservation)]);
+      const expired = deadline(reservation);
+      const admission = await Promise.race([pending, expired]);
       if (!admission || reservation.aborted) return { status: 'timeout' };
       const { status } = admission;
-      if (status !== 'admitted') return { status: status === 'denied' || status === 'input' || status === 'docker' || status === 'held' ? status : 'unknown' };
-      if (!intOf(admission.timeoutMs, 1) || admission.timeoutMs > 2147483647 || !(await current())) return { status: 'held' };
+      if (status !== 'admitted') return { status: refused(status) ? status : 'unknown' };
+      if (!intOf(admission.timeoutMs, 1) || admission.timeoutMs > 2147483647) return { status: 'held' };
+      const valid = await Promise.race([current(), expired]);
+      if (reservation.aborted) return { status: 'timeout' };
+      if (!valid) return { status: 'held' };
       const signal = AbortSignal.timeout(admission.timeoutMs);
       const running = admission.run({ ...op, files, signal }).then(response => {
         const result = outcome(response, op);
