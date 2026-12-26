@@ -8,6 +8,7 @@ This page records approved implementation choices and keeps undecided choices ex
 |---|---|---|
 | slop-loop implementation | TypeScript | Core coding-agent runtime |
 | Runtime toolchain | Node.js 24 LTS, pnpm@12.5.1 | Phase 1 bootstrap; frozen pnpm-lock.yaml |
+| Studio local files | Linux procfs, Koffi 3.5.1 on Windows and macOS with install scripts disabled | [Opened file checks](../src/runtime/project-read-anchor.ts) verify the operating system handle path before and after reads. Unavailable checks stop the read. |
 | Compiler and build | TypeScript 6.0.3, strict NodeNext ESM | pnpm run typecheck / pnpm run build |
 | Runtime test runner | Node.js built-in test runner | pnpm run test:runtime; compiled TypeScript tests |
 | Mechanical lint | ESLint 10.12.0, @eslint/js 10.0.1, globals 17.13.0, typescript-eslint 8.71.2 | pnpm run lint |
