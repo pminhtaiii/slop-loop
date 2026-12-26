@@ -12,7 +12,9 @@ import type { IncomingMessage } from 'node:http';
 
 import type { ProjectSnapshot } from './project-snapshot.ts';
 import type { BaselineHost } from './project-readiness.ts';
+import type { TaskHost } from './task-host.ts';
 export interface ProjectOptions {
+  readonly taskHost?: TaskHost;
   /** Trusted host opt-out of the released Studio workspace setup permission. */
   readonly taskSetup?: boolean;
   readonly baseline?: BaselineHost;

@@ -1,0 +1,27 @@
+import { readdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { execute } from './task-events.ts';
+import { save, type TaskContext, type Progress } from './task-save.ts';
+import { ensure } from './task-state.ts';
+import { changedFiles } from './task-files.ts';
+import { reconcile } from './task-workspace.ts';
+import { admitRepository } from './task-admission.ts';
+
+/** The exclusive admission record also survives process death. Only recovery
+ * may advance an interrupted task. A duplicate start never re-enters the host. */
+export async function startRun(ctx: TaskContext): Promise<{ status: 'saved'; sequence: number }> {
+  const { location, setup, host, project } = ctx;
+  const { intent } = setup;
+  ensure((await readdir(location.folder)).every(name => ['intent.json', 'ready.json', 'work'].includes(name)));
+  ensure((await changedFiles(location.workspace, intent.input)) === 0);
+  await reconcile(location, await admitRepository(project), setup, 0);
+  ensure((await ctx.current()) && host.released === true);
+  await writeFile(join(location.folder, 'run.json'), JSON.stringify({ taskId: location.taskId, binding: intent.binding, pid: process.pid }), { flag: 'wx', mode: 0o600, flush: true });
+  const run = await host.admit(location.taskId, project.id);
+  ensure(run);
+  const baseline: Progress = { sequence: 0, commit: intent.commit, tree: intent.tree, input: intent.input };
+  const progress = await save(ctx, run, baseline, 'admitted', {});
+  ensure(!progress.paused);
+  const last = await execute(ctx, run, progress);
+  return { status: 'saved', sequence: last.sequence };
+}

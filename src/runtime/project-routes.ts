@@ -1,3 +1,4 @@
+import { progressRoute } from './task-actions.ts';
 import { taskRoute } from './task-routes.ts';
 import { captureHandler } from './project-capture.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -70,6 +71,10 @@ export function studioProjects(
   return {
     targets,
     handle(req: IncomingMessage, res: ServerResponse, path: string) {
+      if (projects && config && path === '/api/conversations/projects/progress') {
+        void progressRoute(req, res, projects, config).catch(() => sendJson(res, 200, { ok: true, result: { status: 'held' } }));
+        return true;
+      }
       if (projects && config && path === '/api/conversations/projects/task') {
         void taskRoute(req, res, projects, config).catch(() => sendJson(res, 200, { ok: true, result: { status: 'held' } }));
         return true;
