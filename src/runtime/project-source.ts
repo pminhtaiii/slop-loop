@@ -10,11 +10,12 @@ export interface Checkout {
   readonly root: string;
   readonly identity: string;
   readonly head: string;
+  readonly admin: string;
 }
 
 const run = promisify(execFile);
-export async function readGit(root: string, args: readonly string[]): Promise<Buffer> {
-  const { stdout } = await run(
+export async function readGit(root: string, args: readonly string[], input?: string): Promise<Buffer> {
+  const pending = run(
     'git',
     [
       '--no-optional-locks',
@@ -44,10 +45,14 @@ export async function readGit(root: string, args: readonly string[]): Promise<Bu
       encoding: 'buffer',
       windowsHide: true,
       timeout: 5000,
-      maxBuffer: 4 * 1024 * 1024,
+      maxBuffer: input ? 10 * 1024 * 1024 : 4 * 1024 * 1024,
     },
   );
-  return stdout;
+  if (input) {
+    pending.child.stdin?.on('error', () => pending.child.kill());
+    pending.child.stdin?.end(input);
+  }
+  return (await pending).stdout;
 }
 
 export function eligiblePath(path: string): boolean {
@@ -127,13 +132,14 @@ export async function inspectCheckout(path: string, opening = false): Promise<Ch
   await access(root, constants.R_OK | constants.X_OK);
   const marker = join(root, '.git');
   const meta = await lstat(marker, { bigint: true });
+  let admin = marker;
   if (meta.isFile()) {
     const pointer = (await readRegular(root, '.git', 4096))?.toString().trim();
     requireSafe(!!pointer && pointer.startsWith('gitdir: ') && !/^[\\/]{2}/u.test(pointer.slice(8)));
-    const admin = resolve(root, pointer.slice(8));
+    admin = resolve(root, pointer.slice(8));
     requireSafe((await realpath(admin)) === admin && resolve(admin, (await readRegular(admin, 'gitdir', 4096))?.toString().trim() ?? '') === marker);
   } else requireSafe(meta.isDirectory());
   const head = (await readGit(root, ['rev-parse', '--verify', 'HEAD^{commit}'])).toString().trim();
   requireSafe(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(head) && (!opening || (await pythonHint(root))));
-  return { root, head, identity: [info.dev, info.ino, info.birthtimeNs, meta.dev, meta.ino, meta.birthtimeNs].join(':') };
+  return { root, head, admin, identity: [info.dev, info.ino, info.birthtimeNs, meta.dev, meta.ino, meta.birthtimeNs].join(':') };
 }

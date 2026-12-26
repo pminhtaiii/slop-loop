@@ -77,6 +77,7 @@ export const CONVERSATION_TARGETS = String.raw`
   function renderTargets(){
     if(!picker)return;
     var wf=state.workflow, target=state.target;
+    renderPreparation(target);
     var active=wf==="questions"&&state.questions.sessionId&&!state.questions.expired;
     var hidden=(wf!=="questions"&&wf!=="repair")||Boolean(active);
     byId("target-controls").classList.toggle("hidden",hidden);
@@ -87,5 +88,45 @@ export const CONVERSATION_TARGETS = String.raw`
     byId("target-workflows").textContent=target?"Supports: "+[target.questions&&"Ask codebase",target.repair&&"Fix bug"].filter(Boolean).join(", "):
       !memToken?"Apply an operator token to load projects.":picker.options.length<2?addProject?"Add a Python Git checkout.":"No prepared projects are available.":"Choose a project.";
     if(!hidden&&(!target||!(wf==="questions"&&auto?.checked?target.questions||target.repair:target[wf])))byId("conv-submit-btn").disabled=true;
+  }
+  var prepareButton, preparation, preparationTarget;
+  function renderPreparation(target){
+    if(!prepareButton)return;
+    var local=Boolean(target?.selection?.startsWith("local."));
+    prepareButton.hidden=!local;
+    if(target!==preparationTarget){
+      preparationTarget=target;
+      preparation.textContent="";
+    }
+    prepareButton.disabled=!local||state.preparing||state.pendingSubmit||state.picking;
+  }
+  if(addProject){
+    routes.prepare={method:"POST",path:"/api/conversations/projects/prepare"};
+    prepareButton=h("button");
+    prepareButton.type="button";
+    prepareButton.hidden=true;
+    prepareButton.textContent="Prepare repair";
+    preparation=h("span");
+    preparation.setAttribute("role","status");
+    addProject.after(prepareButton,preparation);
+    prepareButton.onclick=async function(){
+      var active=state,target=state.target;
+      if(!target||active.preparing)return;
+      active.preparing=true;
+      renderPreparation(target);
+      preparation.textContent="Preparing private input…";
+      var message="Preparation paused. Resolve conflicts or provide safe, readable project files and retry.";
+      try{
+        var result=await apiCall("prepare",{},{selection:target.selection,requestId:crypto.randomUUID()});
+        if(result.status==="prepared")message="Private input prepared. No checks have run.";
+        if(result.status==="changed")message="Files changed during preparation. Pause edits and retry.";
+      }catch(_){
+        message="Preparation paused. Select the project again and retry.";
+      }finally{
+        active.preparing=false;
+        if(active===state&&state.target===target)preparation.textContent=message;
+        renderPreparation(state.target);
+      }
+    };
   }
 `;

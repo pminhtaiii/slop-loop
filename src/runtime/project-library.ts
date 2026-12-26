@@ -7,7 +7,10 @@ import { pickProject } from './project-picker.ts';
 import { inspectCheckout, readRegular, type Checkout } from './project-source.ts';
 import type { IncomingMessage } from 'node:http';
 
+import type { ProjectSnapshot } from './project-snapshot.ts';
 export interface ProjectOptions {
+  readonly beforeCompare?: () => void;
+  readonly onCapture?: (input: ProjectSnapshot) => void;
   readonly directory: string;
   readonly refresh?: RefreshQuestions;
   readonly pick?: () => Promise<string | undefined>;

@@ -1,3 +1,4 @@
+import { captureHandler } from './project-capture.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { ProjectLibrary } from './project-library.ts';
 import { readBody, sendJson } from './workspace-ui-repair-request.ts';
@@ -38,6 +39,7 @@ export function studioProjects(
     ? liveProjectQuestions({ operatorToken, env, ...(options.uc02Artifacts ? { artifactOverrides: options.uc02Artifacts } : {}), ...(options.fetch ? { fetch: options.fetch } : {}) })
     : undefined;
   const projects = config && projectLibrary(config, generated ? 'local operating system operator' : operatorToken, owners);
+  const capture = projects && config && captureHandler(projects, config);
   const prepared =
     options.studio?.targets ??
     (projects
@@ -52,8 +54,12 @@ export function studioProjects(
   return {
     targets,
     handle(req: IncomingMessage, res: ServerResponse, path: string) {
-      if (!projects || path !== '/api/conversations/projects') return false;
-      void openProject(req, res, projects).catch(() => sendJson(res, 400, { ok: false, error: 'INVALID_PROJECT' }));
+      if (projects && path === '/api/conversations/projects') {
+        void openProject(req, res, projects).catch(() => sendJson(res, 400, { ok: false, error: 'INVALID_PROJECT' }));
+        return true;
+      }
+      if (!capture || path !== '/api/conversations/projects/prepare') return false;
+      void capture(req, res).catch(() => sendJson(res, 200, { ok: true, result: { status: 'held' } }));
       return true;
     },
     render(req: IncomingMessage, workflow: InitialConversationWorkflow, root: string, target?: { id: string; name: string }) {

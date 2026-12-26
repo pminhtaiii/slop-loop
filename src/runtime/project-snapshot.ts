@@ -1,0 +1,160 @@
+/** Read checkout layers without using Git filters, diffs or the mutable index as a staging area. */
+import { createHash } from 'node:crypto';
+import { opendir, lstat, realpath } from 'node:fs/promises';
+import { join } from 'node:path';
+import { isCanonicalRelativePath } from '../contracts/foundation/uc03/identity.ts';
+import type { Project } from './project-library.ts';
+import { eligiblePath, readGit, readRegular } from './project-source.ts';
+
+type Files = Readonly<Record<string, string>>;
+type Delta = Readonly<Record<string, string | null>>;
+export interface ProjectSnapshot {
+  readonly projectId: string;
+  readonly head: string;
+  readonly base: Files;
+  readonly staged: Delta;
+  readonly working: Delta;
+  readonly untracked: Files;
+}
+export function savedFiles(s: ProjectSnapshot): Files {
+  const files = new Map(Object.entries(s.base));
+  for (const changes of [s.staged, s.working, s.untracked]) {
+    for (const [path, text] of Object.entries(changes)) {
+      if (text === null) files.delete(path);
+      else files.set(path, text);
+    }
+  }
+  return Object.freeze(Object.fromEntries(files));
+}
+function delta(from: Map<string, string>, to: Map<string, string>): Delta {
+  const changes = new Map<string, string | null>();
+  for (const path of new Set([...from.keys(), ...to.keys()])) {
+    if (from.get(path) !== to.get(path)) changes.set(path, to.get(path) ?? null);
+  }
+  return Object.freeze(Object.fromEntries(changes));
+}
+
+const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+function entries(data: Buffer) {
+  return decoder.decode(data).split('\0').filter(Boolean);
+}
+function tracked(data: Buffer) {
+  const map = new Map<string, string>();
+  for (const line of entries(data)) {
+    const match = /^(?:H )?100(?:644|755) (?:blob ([a-f0-9]{40,64})|([a-f0-9]{40,64}) 0)\t(.+)$/u.exec(line);
+    if (!match?.[3]) throw Error('UNSUPPORTED');
+    const id = match[1] ?? match[2];
+    if (!id || !safeName(match[3])) throw Error('UNSUPPORTED');
+    if (eligiblePath(match[3])) map.set(match[3], id);
+  }
+  return map;
+}
+
+async function contents(root: string, ids: Set<string>) {
+  const result = new Map<string, string>();
+  if (!ids.size) return result;
+  const raw = await readGit(root, ['cat-file', '--batch'], [...ids].join('\n') + '\n');
+  let offset = 0;
+  for (const id of ids) {
+    const end = raw.indexOf(10, offset);
+    const header = raw.toString('ascii', offset, end).split(' ');
+    const length = Number(header[2]);
+    if (end < 0 || header[0] !== id || header[1] !== 'blob' || !Number.isSafeInteger(length) || length < 0 || length > 524288 || raw[end + 1 + length] !== 10) throw Error('INCOMPLETE');
+    result.set(id, admit(raw.subarray(end + 1, end + 1 + length)));
+    offset = end + 2 + length;
+  }
+  return result;
+}
+
+function safeName(path: string) {
+  return isCanonicalRelativePath(path) && !/:|[. ](?:\/|$)|(?:^|\/)\.git(?:\/|$)/iu.test(path);
+}
+function admit(bytes: Buffer) {
+  const text = decoder.decode(bytes);
+  if (bytes.includes(0) || /-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:password|api[_-]?key|token|secret)["']?\s*[:=]\s*\S|(?:gh[pousr]_|sk-|AKIA)[a-zA-Z0-9_-]{16,}/iu.test(text)) throw Error('PROTECTED');
+  return text;
+}
+
+/** Git may silently skip FIFOs. Check directory entries before enumerating untracked files. */
+async function inventory(project: Project) {
+  const hash = createHash('sha256');
+  const { root, admin } = project;
+  const folders = [''];
+  let budget = 20000;
+  for (const dir of folders) {
+    const full = join(root, dir);
+    if ((await realpath(full)) !== full) throw Error('UNSAFE');
+    for await (const item of await opendir(full)) {
+      if (--budget < 0) throw Error('LIMIT');
+      const path = dir ? dir + '/' + item.name : item.name;
+      if (path === '.git') continue;
+      if (!safeName(path)) throw Error('UNSAFE');
+      if (item.name === '.gitignore') {
+        const policy = await readRegular(root, path);
+        if (!policy) throw Error('UNSAFE');
+        hash.update(JSON.stringify(path)).update(policy);
+      }
+      if (!eligiblePath(path)) continue;
+      if (item.isDirectory()) folders.push(path);
+      else if (!item.isFile()) throw Error('UNSAFE');
+    }
+  }
+  const index = await readRegular(admin, 'index', 4 * 1024 * 1024);
+  if (!index) throw Error('INDEX');
+  return hash.update(index);
+}
+
+export async function snapshot(project: Project): Promise<{ input: ProjectSnapshot; stamp: string }> {
+  const hash = await inventory(project);
+  let remaining = 8 * 1024 * 1024;
+  const { root, head } = project;
+  const [tree, stage, other] = await Promise.all([
+    readGit(root, ['ls-tree', '-rz', head]),
+    readGit(root, ['ls-files', '--stage', '-t', '-z']),
+    readGit(root, ['ls-files', '--others', '--exclude-standard', '-z']),
+  ]);
+  hash.update(stage).update(other);
+  const baseIds = tracked(tree),
+    indexIds = tracked(stage);
+  const blobs = await contents(root, new Set([...baseIds.values(), ...indexIds.values()]));
+  const layer = (ids: Map<string, string>) =>
+    new Map(
+      [...ids].map(([p, id]) => {
+        const text = blobs.get(id);
+        if (text === undefined || (remaining -= Buffer.byteLength(text)) < 0) throw Error('LIMIT');
+        return [p, text] as const;
+      }),
+    );
+  const base = layer(baseIds),
+    index = layer(indexIds);
+  const work = new Map<string, string>(),
+    untracked = new Map<string, string>();
+  for (const path of [...index.keys(), ...entries(other)]) {
+    if (!safeName(path)) throw Error('UNSAFE');
+    if (!eligiblePath(path)) continue;
+    const bytes = await readRegular(root, path);
+    if (!bytes) {
+      if (!index.has(path)) throw Error('INCOMPLETE');
+      const info = await lstat(join(root, path)).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return;
+        throw error;
+      });
+      if (info) throw Error('INCOMPLETE');
+      continue;
+    }
+    const info = await lstat(join(root, path), { bigint: true });
+    if (!info.isFile() || info.nlink !== 1n || (remaining -= bytes.length) < 0) throw Error('INCOMPLETE');
+    hash.update([info.dev, info.ino, info.ctimeNs].join(':'));
+    (index.has(path) ? work : untracked).set(path, admit(bytes));
+  }
+  if (![...work.keys(), ...untracked.keys()].some(path => path.endsWith('.py'))) throw Error('MISSING_SOURCE');
+  const input = Object.freeze({
+    projectId: project.id,
+    head,
+    base: Object.freeze(Object.fromEntries(base)),
+    staged: delta(base, index),
+    working: delta(index, work),
+    untracked: Object.freeze(Object.fromEntries(untracked)),
+  });
+  return { input, stamp: hash.update(JSON.stringify(input)).digest('hex') };
+}
