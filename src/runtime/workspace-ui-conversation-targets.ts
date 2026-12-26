@@ -19,14 +19,16 @@ export const CONVERSATION_TARGETS = String.raw`
       discover.disabled=false;
     }
   };
-  SAFE_CLIENT_MESSAGES_VI["Question refused. Choose an eligible project and try again."]="Current source or question service unavailable. Try again.";
-  SAFE_CLIENT_MESSAGES_VI["Choose a readable Python Git checkout with a commit."]="Choose a readable Python Git checkout with a commit.";
-  SAFE_CLIENT_MESSAGES_VI["Project selection expired. Choose a project again."]="Project selection expired. Choose a project again.";
+  if(typeof SAFE_CLIENT_MESSAGES_VI!=="undefined"){
+    SAFE_CLIENT_MESSAGES_VI["Question refused. Choose an eligible project and try again."]="Current source or question service unavailable. Try again.";
+    SAFE_CLIENT_MESSAGES_VI["Choose a readable Python Git checkout with a commit."]="Choose a readable Python Git checkout with a commit.";
+    SAFE_CLIENT_MESSAGES_VI["Project selection expired. Choose a project again."]="Project selection expired. Choose a project again.";
+  }
   var picker=byId("python-target");
   if(byId("add-project")){
     var unavailable="Project unavailable. Select it again or use Add local project to locate the checkout.";
-    SAFE_OWNER_MESSAGES_VI.TARGET_UNAVAILABLE=unavailable;
-    SAFE_CLIENT_MESSAGES_VI[unavailable]=unavailable;
+    if(typeof SAFE_OWNER_MESSAGES_VI!=="undefined")SAFE_OWNER_MESSAGES_VI.TARGET_UNAVAILABLE=unavailable;
+    if(typeof SAFE_CLIENT_MESSAGES_VI!=="undefined")SAFE_CLIENT_MESSAGES_VI[unavailable]=unavailable;
   }
   routes.targets={method:"GET",path:"/api/conversations/targets"};
   var expiryTimer,addProject=byId("add-project"),knownTargets=[],loading=0;
