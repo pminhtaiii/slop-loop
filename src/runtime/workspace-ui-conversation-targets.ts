@@ -1,4 +1,24 @@
 export const CONVERSATION_TARGETS = String.raw`
+  var discover=byId("discover-checks"),report=byId("project-checks-report"),checkTarget;
+  routes.projectChecks={method:"POST",path:"/api/conversations/projects/checks"};
+  if(discover)discover.onclick=async function(){
+    var target=state.target;
+    discover.disabled=true;
+    report.textContent="Looking for supported checks…";
+    try{
+      var result=await apiCall("projectChecks",{},{selection:target.selection});
+      if(target!==state.target)return;
+      report.textContent=result.status==="missing"?"No supported check found. For pytest, add a [pytest] section to pytest.ini.":
+        result.status==="conflict"?"Equally ranked checks. A choice is needed only for repair.":"Preferred check: "+result.candidates[0].id;
+      result.candidates.forEach(function(item){
+        report.appendChild(h("div","",item.id+" (unvalidated) · "+item.sources.join(", ")));
+      });
+    }catch(_){
+      if(target===state.target)report.textContent="Checks unavailable. Select the project again and retry.";
+    }finally{
+      discover.disabled=false;
+    }
+  };
   SAFE_CLIENT_MESSAGES_VI["Question refused. Choose an eligible project and try again."]="Current source or question service unavailable. Try again.";
   SAFE_CLIENT_MESSAGES_VI["Choose a readable Python Git checkout with a commit."]="Choose a readable Python Git checkout with a commit.";
   SAFE_CLIENT_MESSAGES_VI["Project selection expired. Choose a project again."]="Project selection expired. Choose a project again.";
@@ -80,6 +100,11 @@ export const CONVERSATION_TARGETS = String.raw`
     var active=wf==="questions"&&state.questions.sessionId&&!state.questions.expired;
     var hidden=(wf!=="questions"&&wf!=="repair")||Boolean(active);
     byId("target-controls").classList.toggle("hidden",hidden);
+    if(discover){
+      discover.hidden=!target?.selection?.startsWith("local.");
+      if(checkTarget!==target)report.textContent="";
+      checkTarget=target;
+    }
     picker.required=!hidden;
     picker.disabled=hidden||picker.options.length<2||state.pendingSubmit||state.picking;
     if(addProject)addProject.disabled=!memToken||state.pendingSubmit||state.picking;

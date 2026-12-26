@@ -2,6 +2,18 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { ProjectLibrary } from './project-library.ts';
 import { readBody, sendJson } from './workspace-ui-repair-request.ts';
 
+import { projectChecks } from './project-checks.ts';
+const checksPath = '/api/conversations/projects/checks';
+async function checks(req: IncomingMessage, res: ServerResponse, library: ProjectLibrary) {
+  const input = await readBody(req);
+  if (req.method !== 'POST' || req.url !== checksPath || Array.isArray(input) || Object.keys(input).length !== 1) throw Error('INVALID_INPUT');
+  const project = await library.resolve(req, input['selection']);
+  if (!project) throw Error('INVALID_PROJECT');
+  const result = await projectChecks(project.root, library.checks);
+  if ((await library.resolve(req, input['selection']))?.head !== project.head) throw Error('STALE');
+  sendJson(res, 200, { ok: true, result });
+}
+
 export async function openProject(req: IncomingMessage, res: ServerResponse, library: ProjectLibrary): Promise<void> {
   const input = await readBody(req);
   if (req.method !== 'POST' || req.url !== '/api/conversations/projects' || Array.isArray(input) || Object.keys(input).length) return sendJson(res, 400, { ok: false, error: 'INVALID_INPUT' });
@@ -52,6 +64,10 @@ export function studioProjects(
   return {
     targets,
     handle(req: IncomingMessage, res: ServerResponse, path: string) {
+      if (projects && path === checksPath) {
+        void checks(req, res, projects).catch(() => sendJson(res, 400, { ok: false, error: 'INVALID_PROJECT' }));
+        return true;
+      }
       if (!projects || path !== '/api/conversations/projects') return false;
       void openProject(req, res, projects).catch(() => sendJson(res, 400, { ok: false, error: 'INVALID_PROJECT' }));
       return true;
