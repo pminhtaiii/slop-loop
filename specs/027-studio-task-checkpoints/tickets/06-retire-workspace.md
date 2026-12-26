@@ -4,7 +4,7 @@
 
 **Blocked by:** 02, 04, 05
 
-**Status:** pending-dependencies
+**Status:** in-progress
 
 Part of #643. See specs/027-studio-task-checkpoints/spec.md (stories 9) and contracts/decisions.md in that feature. Implementation released under the Phase 2 decisions. Verify through Studio browser and authenticated HTTP tests with temporary Git repositories and controlled services.
 
