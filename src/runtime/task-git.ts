@@ -23,8 +23,8 @@ export interface Baseline {
   readonly commit: string;
 }
 
-/** Derive the root commit from the admitted layers and a unique operation, without touching Git. */
-export function baseline(input: ProjectSnapshot, binding: string): Baseline {
+/** Compute the root baseline or a checkpoint with its exact parent and operation identity before persistence. */
+export function baseline(input: ProjectSnapshot, binding: string, parent?: string): Baseline {
   const objects = new Map<string, GitObject>();
   function object(type: GitObject['type'], data: Buffer) {
     const id = createHash(input.head.length === 64 ? 'sha256' : 'sha1')
@@ -59,11 +59,14 @@ export function baseline(input: ProjectSnapshot, binding: string): Baseline {
   }
   const treeId = encode(root);
   const author = 'Studio <studio@localhost> 1000000000 +0000';
-  const commit = object('commit', Buffer.from('tree ' + treeId + '\nauthor ' + author + '\ncommitter ' + author + '\n\nStudio baseline ' + binding + '\n'));
+  const commit = object(
+    'commit',
+    Buffer.from('tree ' + treeId + (parent ? '\nparent ' + parent : '') + '\nauthor ' + author + '\ncommitter ' + author + '\n\nStudio ' + (parent ? 'checkpoint ' : 'baseline ') + binding + '\n'),
+  );
   return { objects, treeId, commit, entries };
 }
 
-export async function createBaseline(root: string, workspace: string, taskId: string, plan: Baseline): Promise<void> {
+export async function writeObjects(root: string, plan: Baseline): Promise<void> {
   // Most saved files already exist as objects. Check the batch in one process.
   const present = await readGit(root, ['cat-file', '--batch-check=%(objectname) %(objecttype)'], [...plan.objects.keys()].join('\n') + '\n');
   const known = new Set(present.toString().split('\n'));
@@ -72,6 +75,9 @@ export async function createBaseline(root: string, workspace: string, taskId: st
     const actual = await readGit(root, ['hash-object', '--no-filters', '-t', type, '-w', '--stdin'], data);
     if (actual.toString().trim() !== id) throw Error('OBJECT_MISMATCH');
   }
+}
+export async function createBaseline(root: string, workspace: string, taskId: string, plan: Baseline): Promise<void> {
+  await writeObjects(root, plan);
   await readGit(root, ['update-ref', '--no-deref', 'refs/studio/' + taskId + '/baseline', plan.commit, '0'.repeat(plan.commit.length)]);
   await readGit(root, ['worktree', 'add', '--detach', '--no-checkout', workspace, plan.commit]);
 }

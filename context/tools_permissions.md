@@ -54,6 +54,8 @@ Existing tests are behavioral evidence. Do not delete or weaken them to make an 
 
 ## Failure and audit rules
 
+A trusted Studio task host with the [Phase 2 release](../specs/027-studio-task-checkpoints/contracts/decisions.md) may save admitted edits on its private checkpoint ref. Each save requires a current task binding, allowed paths, valid state and host permission. A coder may request a save. A checkpoint grants no permission to edit, dispatch the next action, publish or merge. Unreleased or ambiguous writes pause the task.
+
 A failed patch, timeout, rejected command, or missing file is evidence to diagnose within current authority, not permission to escalate. The runtime must validate tool arguments, enforce workspace and secret boundaries, prevent hidden test manipulation, preserve rejected-action decisions, and record tool and approval outcomes. Approval never overrides a `FORBIDDEN` decision.
 
 The detailed target checks for these rules are in [the verification matrices](../docs/progress-checker-matrices.md).

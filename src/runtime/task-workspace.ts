@@ -17,7 +17,7 @@ export interface TaskSummary {
   readonly diverged: boolean;
 }
 
-async function reconcile(location: TaskLocation, common: string, setup: Setup, changes: number) {
+export async function reconcile(location: TaskLocation, common: string, setup: Setup, changes: number): Promise<void> {
   const { taskId, workspace, folder } = location;
   const { intent, plan } = setup;
   ensure((await directoryId(folder, true)) === intent.folderId && (await directoryId(workspace, true)) === intent.workspaceId);
