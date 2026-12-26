@@ -84,7 +84,12 @@ async function prepare(ctx: Context, key: string, prior: Retirement | undefined,
   ensure((await admitRepository(project)) === common);
   allowed(ctx, plan);
   await deletions(common, taskId, refs, false);
-  await finishRemoval(workspace, common, admin, entries.map(entry => entry.fingerprint));
+  await finishRemoval(
+    workspace,
+    common,
+    admin,
+    entries.map(entry => entry.fingerprint),
+  );
   return { status: 'removed' as const, plan };
 }
 
