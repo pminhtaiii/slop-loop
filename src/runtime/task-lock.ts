@@ -27,10 +27,10 @@ export async function withWriterLock<T>(path: string, action: () => Promise<T>, 
   const db = new DatabaseSync(path);
   try {
     // This database is never written. A disk journal could outlive a killed writer and block retries.
-    db.exec('PRAGMA journal_mode=MEMORY');
+    // SQLite can report contention during journal configuration as well as BEGIN.
     for (let attempt = 0; ; attempt++) {
       try {
-        db.exec('BEGIN EXCLUSIVE');
+        db.exec('PRAGMA journal_mode=MEMORY; BEGIN EXCLUSIVE');
         break;
       } catch (error) {
         // SQLITE_BUSY. Yield to the current writer, which may run in this process.
