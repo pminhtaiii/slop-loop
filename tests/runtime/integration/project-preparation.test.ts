@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { captureFixture } from './project-capture.fixture.ts';
+import { discoverChecks } from '../../../src/runtime/project-checks.ts';
 
 test('CI discovery ignores quoted descriptions and accepts only complete single commands', async t => {
   const f = await captureFixture();
@@ -25,6 +26,29 @@ test('CI discovery ignores quoted descriptions and accepts only complete single 
   }
   for (const step of ['run: "pytest"', "run: 'python -m pytest -q'", 'run: |\n        pytest']) {
     assert.deepEqual(await discover(step), { ok: true, result: { status: 'preferred', candidates: [{ id: 'pytest', status: 'unvalidated', sources: [path] }] } }, step);
+  }
+});
+
+test('CI discovery ranks quoted and block commands above a conflicting README', () => {
+  const path = '.github/workflows/ci.yml';
+  for (const step of ['run: "pytest"', "run: 'python -m pytest -q'", 'run: |\n        pytest', 'run: >-\n        pytest']) {
+    assert.deepEqual(
+      discoverChecks(
+        [
+          { path: 'README.md', text: 'python -m unittest discover' },
+          { path, text: 'jobs:\n  test:\n    steps:\n    - ' + step },
+        ],
+        ['pytest', 'unittest'],
+      ),
+      {
+        status: 'preferred',
+        candidates: [
+          { id: 'pytest', status: 'unvalidated', sources: [path] },
+          { id: 'unittest', status: 'unvalidated', sources: ['README.md'] },
+        ],
+      },
+      step,
+    );
   }
 });
 

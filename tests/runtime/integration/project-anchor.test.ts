@@ -56,53 +56,64 @@ import { syncBuiltinESMExports } from 'node:module';
 import fs from 'node:fs/promises';
 import { mkdirSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 
-test('check discovery refuses an external file when a junction replaces its parent between path checks', async t => {
-  const f = await projectFixture();
-  t.after(f.close);
-  f.picks.push(f.root);
-  const {
-    result: { selection },
-  } = (await (await f.request('conversations/projects', {})).json()) as { result: { selection: string } };
-  const docs = join(f.root, 'docs');
-  const outside = join(f.base, 'outside');
-  const file = join(docs, 'test.md');
-  mkdirSync(docs);
-  mkdirSync(outside);
-  writeFileSync(file, 'No checks');
-  writeFileSync(join(outside, 'test.md'), 'pytest');
-  // Schedule real directory swaps at the filesystem boundary. Only the path
-  // lookups see the original tree. The file metadata and open see the junction.
-  const { lstat, realpath } = fs;
-  let swapped = false;
-  function replace() {
-    renameSync(docs, docs + '.old');
-    symlinkSync(outside, docs, 'junction');
-    swapped = true;
-  }
-  function restore() {
-    unlinkSync(docs);
-    renameSync(docs + '.old', docs);
-    swapped = false;
-  }
-  t.mock.method(fs, 'lstat', async (path: string, ...args: []) => {
-    if (path === file && !swapped) replace();
-    return lstat(path, ...args);
-  });
-  t.mock.method(fs, 'realpath', async (path: string, ...args: []) => {
-    if (path !== file || !swapped) return realpath(path, ...args);
-    restore();
-    const result = await realpath(path, ...args);
-    replace();
-    return result;
-  });
-  syncBuiltinESMExports();
-  try {
-    const response = await f.request('conversations/projects/checks', { selection });
-    assert.ok(swapped);
-    assert.doesNotMatch(await response.text(), /pytest/);
-  } finally {
-    t.mock.restoreAll();
+for (const route of ['projects/checks', 'questions'])
+  test(`${route} refuses an external file when a junction replaces its parent between path checks`, async t => {
+    const f = await projectFixture();
+    t.after(f.close);
+    f.picks.push(f.root);
+    const {
+      result: { selection },
+    } = (await (await f.request('conversations/projects', {})).json()) as { result: { selection: string } };
+    const docs = join(f.root, 'docs');
+    const outside = join(f.base, 'outside');
+    const file = join(docs, 'test.md');
+    mkdirSync(docs);
+    mkdirSync(outside);
+    writeFileSync(file, 'No checks');
+    writeFileSync(join(outside, 'test.md'), 'pytest');
+    // Schedule real directory swaps at the filesystem boundary. Only the path
+    // lookups see the original tree. The file metadata and open see the junction.
+    const { lstat, realpath } = fs;
+    let swapped = false;
+    function replace() {
+      renameSync(docs, docs + '.old');
+      symlinkSync(outside, docs, 'junction');
+      swapped = true;
+    }
+    function restore() {
+      unlinkSync(docs);
+      renameSync(docs + '.old', docs);
+      swapped = false;
+    }
+    t.mock.method(fs, 'lstat', async (path: string, ...args: []) => {
+      if (path === file && !swapped) replace();
+      return lstat(path, ...args);
+    });
+    t.mock.method(fs, 'realpath', async (path: string, ...args: []) => {
+      if (path !== file || !swapped) return realpath(path, ...args);
+      restore();
+      const result = await realpath(path, ...args);
+      replace();
+      return result;
+    });
     syncBuiltinESMExports();
-    if (swapped) restore();
-  }
-});
+    try {
+      const response = await f.request('conversations/' + route, route === 'questions' ? { selection, question: 'Which checks?' } : { selection });
+      const body = await response.text();
+      if (route === 'questions') {
+        assert.equal(response.status, 202);
+        const {
+          result: { activityId },
+        } = JSON.parse(body) as { result: { activityId: string } };
+        const activity = await f.request('activity/' + activityId);
+        assert.doesNotMatch(await activity.text(), /pytest/);
+        assert.deepEqual(f.requests, [], 'No question source reaches the refresh adapter');
+      }
+      assert.ok(swapped);
+      assert.doesNotMatch(body, /pytest/);
+    } finally {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+      if (swapped) restore();
+    }
+  });
