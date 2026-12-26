@@ -81,6 +81,9 @@ export async function save(ctx: TaskContext, run: TaskRun, previous: Progress, e
   ensure((await changedFiles(workspace, previous.input)) === 0 && (await ctx.current()));
   ensure(ctx.host.released === true && run.authorize(event, edits) === true && digest(state) === digest(run.state()));
   const options = { flag: 'wx', mode: 0o600, flush: true };
+  // A transition can reuse the previous Git tree. Preserve its sequence independently
+  // so losing its intent and receipt cannot resurrect an earlier permission.
+  await writeFile(join(folder, sequence + '.claim'), digest(record), options);
   await writeFile(join(folder, sequence + '.intent.json'), JSON.stringify(record), options);
   await applyDelta(workspace, previous.input, edits);
   ensure((await changedFiles(workspace, input)) === 0);

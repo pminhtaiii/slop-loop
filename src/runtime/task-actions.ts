@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { ProjectLibrary, ProjectOptions } from './project-library.ts';
 import { idOf, only, readBody, sendJson } from './workspace-ui-repair-request.ts';
 import { taskLocation, loadSetup } from './task-state.ts';
+import { withTaskLock } from './task-lock.ts';
 import { startRun } from './task-runtime.ts';
 
 export async function progressRoute(req: IncomingMessage, res: ServerResponse, library: ProjectLibrary, options: ProjectOptions): Promise<void> {
@@ -18,6 +19,6 @@ export async function progressRoute(req: IncomingMessage, res: ServerResponse, l
   if (options.taskSetup === false || host?.released !== true) return sendJson(res, 200, { ok: true, result: { status: 'denied' } });
   const location = await taskLocation(options.directory, project, caller, { taskId });
   const setup = await loadSetup(location, project);
-  const result = await startRun({ location, project, setup, current, host });
+  const result = await withTaskLock(location.folder, () => startRun({ location, project, setup, current, host }));
   sendJson(res, 200, { ok: true, result });
 }

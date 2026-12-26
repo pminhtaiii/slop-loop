@@ -5,6 +5,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { ProjectLibrary } from './project-library.ts';
 import { readBody, sendJson } from './workspace-ui-repair-request.ts';
 
+import { recoveryRoute } from './task-recovery-route.ts';
 import { projectChecks } from './project-checks.ts';
 const checksPath = '/api/conversations/projects/checks';
 async function checks(req: IncomingMessage, res: ServerResponse, library: ProjectLibrary) {
@@ -77,6 +78,10 @@ export function studioProjects(
       }
       if (projects && config && path === '/api/conversations/projects/task') {
         void taskRoute(req, res, projects, config).catch(() => sendJson(res, 200, { ok: true, result: { status: 'held' } }));
+        return true;
+      }
+      if (projects && config && (path === '/api/conversations/projects/recover' || path === '/api/conversations/projects/resume')) {
+        void recoveryRoute(req, res, projects, config).catch(() => sendJson(res, 200, { ok: true, result: { status: 'held', reason: 'uncertain' } }));
         return true;
       }
       if (projects && path === checksPath) {

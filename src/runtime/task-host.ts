@@ -8,7 +8,7 @@ export interface Workflow {
   readonly approval: null | { readonly id: string; readonly status: 'pending' | 'rejected' | 'approved'; readonly binding: string };
   readonly budgets: readonly { readonly name: string; readonly limit: number; readonly consumed: number; readonly reserved: number }[];
 }
-export type Boundary = 'admitted' | 'batch' | 'handoff' | 'interval' | 'requested' | 'destructive' | 'retry' | 'approval' | 'verification';
+export type Boundary = 'resume' | 'admitted' | 'batch' | 'handoff' | 'interval' | 'requested' | 'destructive' | 'retry' | 'approval' | 'verification';
 export interface TaskEvents {
   /** Buffer an incomplete delta until the maximum dirty interval or the next event. */
   stage(delta: Delta): Promise<void>;
@@ -30,4 +30,6 @@ export interface TaskHost {
   readonly maxDirtyMs?: number;
   schedule?(milliseconds: number, save: () => Promise<void>): () => void;
   admit(taskId: string, projectId: string): Promise<TaskRun | undefined>;
+  /** Fresh, side-effect-free permission and evidence check. Restore the exact next step only. */
+  resume?(checkpoint: { readonly taskId: string; readonly projectId: string; readonly tree: string; readonly operationId: string; readonly state: Workflow }): Promise<TaskRun | undefined>;
 }

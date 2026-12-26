@@ -62,6 +62,7 @@ export async function readHistory(ctx: TaskContext, finishReceipt = false): Prom
   ensure(run.taskId === taskId && run.binding === intent.binding && Number.isSafeInteger(run.pid) && only(run, ['taskId', 'binding', 'pid']));
   const names = await readdir(folder);
   const records = new Set(names.filter(n => /^\d+\.(?:intent|saved)\.json$/u.test(n)));
+  const claims = new Set(names.filter(n => /^\d+\.claim$/u.test(n)));
   const total = Math.ceil(records.size / 2);
   const operations = new Set<string>();
   const ref = 'refs/studio/' + taskId + '/checkpoint';
@@ -104,6 +105,7 @@ export async function readHistory(ctx: TaskContext, finishReceipt = false): Prom
       commit,
     };
     ensure(JSON.stringify(record) === JSON.stringify(exact));
+    ensure(claims.delete(sequence + '.claim') && (await readRegular(folder, sequence + '.claim', 64))?.toString() === digest(exact));
     const receipt = JSON.stringify({ ...exact, receipt: digest(exact) });
     const saved = sequence + '.saved.json';
     if (records.delete(saved)) {
@@ -116,7 +118,7 @@ export async function readHistory(ctx: TaskContext, finishReceipt = false): Prom
     previous = { sequence, commit, tree: plan.treeId, input, paused: paused(state) };
     result = { progress: previous, state, scope, event, operationId };
   }
-  ensure(result && !records.size);
+  ensure(result && !records.size && !claims.size);
   await checkRef(common, ref, previous.commit);
   if (commits.size) {
     const bytes = await readGit(project.root, ['cat-file', '--batch'], [...commits.keys()].join('\n') + '\n');
