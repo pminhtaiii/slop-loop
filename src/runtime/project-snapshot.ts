@@ -38,13 +38,14 @@ const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 function entries(data: Buffer) {
   return decoder.decode(data).split('\0').filter(Boolean);
 }
-function tracked(data: Buffer) {
+function tracked(data: Buffer, sparse?: Set<string>) {
   const map = new Map<string, string>();
   for (const line of entries(data)) {
-    const match = /^(?:H )?100(?:644|755) (?:blob ([a-f0-9]{40,64})|([a-f0-9]{40,64}) 0)\t(.+)$/u.exec(line);
+    const match = /^(?:[HS] )?100(?:644|755) (?:blob ([a-f0-9]{40,64})|([a-f0-9]{40,64}) 0)\t(.+)$/u.exec(line);
     if (!match?.[3]) throw Error('UNSUPPORTED');
     const id = match[1] ?? match[2];
     if (!id || !safeName(match[3])) throw Error('UNSUPPORTED');
+    if (line.startsWith('S ')) sparse?.add(match[3]);
     if (eligiblePath(match[3])) map.set(match[3], id);
   }
   return map;
@@ -104,7 +105,7 @@ async function inventory(project: Project) {
   return hash.update(index);
 }
 
-export async function snapshot(project: Project): Promise<{ input: ProjectSnapshot; stamp: string }> {
+export async function snapshot(project: Project): Promise<{ input: ProjectSnapshot; stamp: string } | undefined> {
   const hash = await inventory(project);
   let remaining = 8 * 1024 * 1024;
   const { root, head } = project;
@@ -114,8 +115,9 @@ export async function snapshot(project: Project): Promise<{ input: ProjectSnapsh
     readGit(root, ['ls-files', '--others', '--exclude-standard', '-z']),
   ]);
   hash.update(stage).update(other);
+  const sparse = new Set<string>();
   const baseIds = tracked(tree),
-    indexIds = tracked(stage);
+    indexIds = tracked(stage, sparse);
   const blobs = await contents(root, new Set([...baseIds.values(), ...indexIds.values()]));
   const layer = (ids: Map<string, string>) =>
     new Map(
@@ -134,12 +136,13 @@ export async function snapshot(project: Project): Promise<{ input: ProjectSnapsh
     if (!eligiblePath(path)) continue;
     const bytes = await readRegular(root, path);
     if (!bytes) {
-      if (!index.has(path)) throw Error('INCOMPLETE');
+      if (sparse.has(path)) throw Error('INCOMPLETE');
       const info = await lstat(join(root, path)).catch((error: NodeJS.ErrnoException) => {
         if (error.code === 'ENOENT') return;
         throw error;
       });
       if (info) throw Error('INCOMPLETE');
+      if (!index.has(path)) return undefined;
       continue;
     }
     const info = await lstat(join(root, path), { bigint: true });

@@ -1,21 +1,36 @@
 /** Retain private inputs only for this Studio instance. Merge simultaneous replays before reading files. */
+import { sep } from 'node:path';
 import { readiness } from './project-readiness.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { ProjectLibrary, ProjectOptions, Project } from './project-library.ts';
 import { snapshot, type ProjectSnapshot } from './project-snapshot.ts';
 import { idOf, only, readBody, sendJson } from './workspace-ui-repair-request.ts';
 
+async function readPass(project: Project) {
+  try {
+    return await snapshot(project);
+  } catch (error) {
+    // A previously enumerated directory or file disappeared during the read.
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT' && 'path' in error && typeof error.path === 'string' && error.path.startsWith(project.root + sep)) return undefined;
+    throw error;
+  }
+}
+
 async function stableInput(initial: Project, current: () => Promise<Project | undefined>, options: ProjectOptions) {
   let project = initial;
   for (let attempt = 0; attempt < 2; attempt++) {
-    const first = await snapshot(project);
-    options.beforeCompare?.();
+    const first = await readPass(project);
+    if (first) options.beforeCompare?.();
     const next = await current();
     if (!next) throw Error('EXPIRED');
-    const second = await snapshot(next);
+    if (!first) {
+      project = next;
+      continue;
+    }
+    const second = await readPass(next);
     const final = await current();
     if (!final) throw Error('EXPIRED');
-    if (first.stamp === second.stamp && next.head === final.head) {
+    if (first.stamp === second?.stamp && next.head === final.head) {
       options.onCapture?.(first.input);
       return first.input;
     }
