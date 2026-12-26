@@ -41,8 +41,7 @@ export async function verifyRepair(
       last = await execute(ctx, { scope: run.scope, authorize: run.authorize.bind(run), state: run.state.bind(run), run: repair }, retry);
       continue;
     }
-    results.unshift(reproduced);
-    const verification = await propose(ctx, host, inputs, { evidence: results, policy }, { passed, failed, unrelated });
+    const verification = await propose(ctx, host, inputs, { evidence: [reproduced, ...results], policy }, { passed, failed, unrelated });
     return { status: 'saved' as const, sequence: progress.sequence, verification };
   }
 }
