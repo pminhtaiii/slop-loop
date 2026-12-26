@@ -1,7 +1,7 @@
 /** Only host-owned files are materialized. A runner receives savedFiles(input), never a checkout path. */
 import { readdir, mkdir, writeFile, lstat } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
-import { savedFiles, type ProjectSnapshot } from './project-snapshot.ts';
+import { savedMode, savedFiles, type ProjectSnapshot } from './project-snapshot.ts';
 import { readRegular } from './project-source.ts';
 import { directoryId, ensure } from './task-state.ts';
 
@@ -10,7 +10,7 @@ export async function populate(workspace: string, input: ProjectSnapshot): Promi
     const dest = join(workspace, path);
     await mkdir(dirname(dest), { recursive: true, mode: 0o700 });
     await directoryId(dirname(dest), true);
-    const mode = input.modes?.working[path] ?? input.modes?.untracked[path];
+    const mode = savedMode(input, path);
     await writeFile(dest, text, { flag: 'wx', mode: mode === '100755' ? 0o700 : 0o600, flush: true });
   }
 }
@@ -37,7 +37,7 @@ export async function changedFiles(workspace: string, input: ProjectSnapshot): P
       ensure(bytes);
       const prior = expected.get(path);
       const executable = process.platform !== 'win32' && !!((await lstat(join(workspace, path))).mode & 0o100);
-      const mode = input.modes?.working[path] ?? input.modes?.untracked[path];
+      const mode = savedMode(input, path);
       if (prior === undefined || !bytes.equals(Buffer.from(prior)) || (process.platform !== 'win32' && executable !== (mode === '100755'))) changed++;
       expected.delete(path);
     }

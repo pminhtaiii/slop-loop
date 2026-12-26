@@ -1,4 +1,5 @@
 /** Reconstruct progress from admitted layers, never from pending workspace bytes. */
+import { syncDirectory } from './task-durable.ts';
 import { directRef } from './task-refs.ts';
 import { join } from 'node:path';
 import { readdir, writeFile } from 'node:fs/promises';
@@ -118,6 +119,7 @@ export async function readHistory(ctx: TaskContext, finishReceipt = false): Prom
   if (missing) {
     ensure(ctx.host.released);
     await writeFile(join(folder, total + '.saved.json'), missing, { flag: 'wx', mode: 0o600, flush: true });
+    await syncDirectory(folder);
   }
   return result;
 }

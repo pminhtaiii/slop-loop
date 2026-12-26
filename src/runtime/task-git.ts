@@ -1,7 +1,7 @@
 /** Prepare exact Git bytes before recording intent. No path-based filters, user index or commit hooks. */
 import { createHash } from 'node:crypto';
 import { readGit } from './project-source.ts';
-import { savedFiles, type ProjectSnapshot } from './project-snapshot.ts';
+import { savedMode, savedFiles, type ProjectSnapshot } from './project-snapshot.ts';
 
 interface GitObject {
   readonly type: 'blob' | 'tree' | 'commit';
@@ -39,7 +39,7 @@ export function baseline(input: ProjectSnapshot, binding: string, parent?: strin
   for (const [path, text] of Object.entries(savedFiles(input))) {
     const parts = path.split('/');
     const name = parts.pop();
-    const mode = input.modes?.working[path] ?? input.modes?.untracked[path];
+    const mode = savedMode(input, path);
     if (!name || (mode !== '100644' && mode !== '100755')) throw Error('UNSUPPORTED');
     let dir = root;
     for (const part of parts) {

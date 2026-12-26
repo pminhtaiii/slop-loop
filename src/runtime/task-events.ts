@@ -29,12 +29,18 @@ export async function execute(ctx: TaskContext, run: TaskRun, start: Progress): 
     });
     return next;
   }
+  function combined(delta: Delta): Delta {
+    const edits = { ...pending, ...delta };
+    if (!operationId) return edits;
+    const prior = savedFiles(progress.input);
+    return Object.fromEntries(Object.entries(edits).filter(([path, text]) => text !== null || !Object.hasOwn(pending, path) || Object.hasOwn(prior, path)));
+  }
   function flush(event: Boundary, delta: Delta = {}) {
     const batch = structuredClone(delta);
     return enqueue(async () => {
       cancel?.();
       cancel = undefined;
-      progress = await save(ctx, run, progress, event, { ...pending, ...batch });
+      progress = await save(ctx, run, progress, event, combined(batch));
       paused = progress.paused === true;
       if (operationId) await savedBuffer(ctx.location.folder);
       operationId = undefined;
@@ -58,7 +64,7 @@ export async function execute(ctx: TaskContext, run: TaskRun, start: Progress): 
       ensure(!closed);
       const copy = structuredClone(delta);
       return enqueue(async () => {
-        const next = Object.freeze({ ...pending, ...copy });
+        const next = Object.freeze(combined(copy));
         candidate(progress.input, run.scope, next);
         ensure(ctx.host.released === true && run.authorize('batch', next) === true);
         operationId = await buffer(ctx, progress, next, operationId);

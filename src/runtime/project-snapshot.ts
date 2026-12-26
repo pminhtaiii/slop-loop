@@ -19,6 +19,13 @@ export interface ProjectSnapshot {
   readonly working: Delta;
   readonly untracked: Files;
 }
+export function savedMode(input: ProjectSnapshot, path: string): string | undefined {
+  const modes = input.modes;
+  if (!modes) return;
+  if (Object.hasOwn(modes.working, path)) return modes.working[path];
+  return Object.hasOwn(modes.untracked, path) ? modes.untracked[path] : undefined;
+}
+
 export function savedFiles(s: ProjectSnapshot): Files {
   const files = new Map(Object.entries(s.base));
   for (const changes of [s.staged, s.working, s.untracked]) {

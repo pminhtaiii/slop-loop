@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { join } from 'node:path';
 import { writeFile, readdir } from 'node:fs/promises';
 import { digest, ensure } from './task-state.ts';
@@ -62,7 +63,7 @@ export async function resume(ctx: TaskContext, requested: string): Promise<Await
   const { taskId, folder } = ctx.location;
   const run = await ctx.host.resume?.({ taskId, projectId: ctx.project.id, tree: h.progress.tree, operationId: h.operationId, state: structuredClone(h.state) });
   ensure(run && ctx.host.released === true);
-  if (digest(workflow(run.state())) !== digest(h.state) || digest(run.scope) !== digest(h.scope) || run.authorize('resume', {}) !== true) return { status: 'held', reason: 'permission' };
+  if (!isDeepStrictEqual(workflow(run.state()), h.state) || digest(run.scope) !== digest(h.scope) || run.authorize('resume', {}) !== true) return { status: 'held', reason: 'permission' };
   const fresh = await readHistory(ctx);
   ensure(revision(fresh) === requested && !(await hold(ctx, fresh)));
   await writeFile(join(folder, 'resume-' + h.operationId + '.json'), requested, { flag: 'wx', flush: true, mode: 0o600 });

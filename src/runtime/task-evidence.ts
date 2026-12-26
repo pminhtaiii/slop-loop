@@ -4,7 +4,7 @@ import type { TaskContext, Progress } from './task-save.ts';
 import type { Workflow } from './task-host.ts';
 import { isObj, only } from './workspace-ui-repair-request.ts';
 import { containsCredential } from './project-source.ts';
-import { savedFiles } from './project-snapshot.ts';
+import { savedFiles, savedMode } from './project-snapshot.ts';
 import { digest, ensure } from './task-state.ts';
 
 export function id(value: unknown): value is string {
@@ -47,9 +47,7 @@ export function inputsFor(ctx: TaskContext, progress: Progress, state: Workflow)
   const paths = [...new Set([...Object.keys(before), ...Object.keys(after)])].sort();
   for (const path of paths) {
     if (!Object.hasOwn(before, path) || !Object.hasOwn(after, path)) continue;
-    const original = ctx.setup.intent.input.modes,
-      current = progress.input.modes;
-    ensure((original?.working[path] ?? original?.untracked[path]) === (current?.working[path] ?? current?.untracked[path]));
+    ensure(savedMode(ctx.setup.intent.input, path) === savedMode(progress.input, path));
   }
   const delta = Object.fromEntries(paths.filter(path => before[path] !== after[path]).map(path => [path, Object.hasOwn(after, path) ? (after[path] ?? null) : null]));
   return { taskId: ctx.location.taskId, binding: ctx.setup.intent.binding, tree: progress.tree, delta, state: structuredClone(state) };

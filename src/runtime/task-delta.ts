@@ -1,8 +1,9 @@
 import { isObj } from './workspace-ui-repair-request.ts';
 import { randomUUID } from 'node:crypto';
-import { writeFile, rename, unlink, mkdir } from 'node:fs/promises';
+import { lstatSync } from 'node:fs';
+import { rmdir, writeFile, rename, unlink, mkdir } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
-import { savedFiles, type ProjectSnapshot } from './project-snapshot.ts';
+import { savedMode, savedFiles, type ProjectSnapshot } from './project-snapshot.ts';
 import type { Delta } from './task-host.ts';
 import { containsCredential, eligiblePath, readRegular } from './project-source.ts';
 import { directoryId, ensure } from './task-state.ts';
@@ -47,7 +48,12 @@ export async function applyDelta(workspace: string, input: ProjectSnapshot, delt
     }
     await mkdir(dirname(dest), { recursive: true, mode: 0o700 });
     await directoryId(dirname(dest), true);
-    const mode = input.modes?.working[path] ?? input.modes?.untracked[path];
+    // Never recursively remove a directory or follow a replacement link.
+    if (!Object.hasOwn(files, path) && lstatSync(dest, { throwIfNoEntry: false })?.isDirectory()) {
+      await directoryId(dest, true);
+      await rmdir(dest);
+    }
+    const mode = savedMode(input, path);
     const tmp = Object.hasOwn(files, path) ? join(workspace, '.' + randomUUID()) : dest;
     await writeFile(tmp, text, { mode: mode === '100755' ? 0o700 : 0o600, flag: 'wx', flush: true });
     if (tmp !== dest) await rename(tmp, dest);

@@ -31,7 +31,7 @@ export function describe(ctx: TaskContext, host: VerificationHost, inputs: Input
   const elevated =
     changes.length > 5 ||
     changes.some(({ path }) => {
-      const code = changedCode(before[path] ?? '', inputs.delta[path] ?? '');
+      const code = changedCode(Object.hasOwn(before, path) ? (before[path] ?? '') : '', inputs.delta[path] ?? '');
       return /pytest\.ini/iu.test(path) || /\bcan[A-Z]/u.test(code) || sensitive.some(rule => rule.test(path) || rule.test(code));
     });
   const ordinary = host.assess(structuredClone(inputs)) === 'ordinary' && !elevated;

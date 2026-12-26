@@ -2,6 +2,7 @@
  * Under the task lock retain a marker through replacement and until the save receipt exists.
  * Interruption leaves the last durable delta available for inspection and prevents replay.
  */
+import { syncDirectory } from './task-durable.ts';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { rename, unlink, writeFile } from 'node:fs/promises';
@@ -22,10 +23,12 @@ export async function buffer(ctx: TaskContext, progress: Progress, delta: Delta,
   const file = join(folder, 'pending.next');
   await writeFile(file, JSON.stringify({ id, delta }), exclusive);
   await rename(file, join(folder, 'pending.json'));
+  await syncDirectory(folder);
   return id;
 }
 
 export async function savedBuffer(folder: string): Promise<void> {
   await unlink(join(folder, 'pending.json'));
   await unlink(join(folder, 'pending.claim'));
+  await syncDirectory(folder);
 }
