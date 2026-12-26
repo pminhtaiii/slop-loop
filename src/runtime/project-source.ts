@@ -13,6 +13,7 @@ export interface Checkout {
   readonly identity: string;
   readonly head: string;
   readonly admin: string;
+  readonly initializing?: true;
 }
 
 const run = promisify(execFile);
@@ -173,7 +174,7 @@ async function checkoutHead(root: string, admin: string) {
   throw Error('INVALID_HEAD');
 }
 
-export async function inspectCheckout(path: string, opening = false): Promise<Checkout> {
+export async function inspectCheckout(path: string, opening = false, claimed?: string): Promise<Checkout> {
   requireSafe(isAbsolute(path) && !path.startsWith(sep + sep));
   const root = await realpath(path);
   requireSafe(root === resolve(path));
@@ -182,13 +183,17 @@ export async function inspectCheckout(path: string, opening = false): Promise<Ch
   await access(root, constants.R_OK | constants.X_OK);
   const marker = join(root, '.git');
   const meta = lstatSync(marker, { bigint: true, throwIfNoEntry: false });
-  if (!meta) {
+  if (!meta || claimed) {
+    if (claimed) requireSafe(meta !== undefined && meta.isDirectory() && [meta.dev, meta.ino, meta.birthtimeNs].join(':') === claimed);
     for (let dir = root; ; dir = dirname(dir)) {
-      for (const name of ['.git', 'HEAD', 'commondir', 'gitdir']) requireSafe(!lstatSync(join(dir, name), { throwIfNoEntry: false }));
+      for (const name of ['.git', 'HEAD', 'commondir', 'gitdir']) {
+        if (claimed && dir === root && name === '.git') continue;
+        requireSafe(!lstatSync(join(dir, name), { throwIfNoEntry: false }));
+      }
       if (dirname(dir) === dir) break;
     }
     requireSafe((!process.getuid || info.uid === BigInt(process.getuid())) && (!opening || (await pythonHint(root, true))));
-    return { root, head: absentHead, admin: marker, identity: [info.dev, info.ino, info.birthtimeNs, 'absent'].join(':') };
+    return { ...(claimed ? { initializing: true as const } : {}), root, head: absentHead, admin: marker, identity: [info.dev, info.ino, info.birthtimeNs, 'absent'].join(':') };
   }
   let admin = marker;
   const ids = [info, meta];

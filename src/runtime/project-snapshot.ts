@@ -101,7 +101,7 @@ async function inventory(project: Project) {
     for await (const item of await opendir(full)) {
       if (--budget < 0) throw Error('LIMIT');
       const path = dir ? dir + '/' + item.name : item.name;
-      if (path === '.git' && project.head !== absentHead) continue;
+      if (path === '.git' && (project.head !== absentHead || project.initializing)) continue;
       if (!safeName(path)) throw Error('UNSAFE');
       if (item.name === '.gitignore') {
         const policy = await readRegular(root, path);
