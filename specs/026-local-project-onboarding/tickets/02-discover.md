@@ -4,9 +4,9 @@
 
 **Blocked by:** 01
 
-**Status:** in-progress
+**Status:** done
 
 Cover stories 3, 7 in ../spec.md under ../contracts/decisions.md. Exercise Studio browser and authenticated HTTP with temporary Git fixtures and controlled services.
 
-- [ ] Browser shows unvalidated candidates with source paths. HTTP fixtures exercise CI, project configuration, manifests and documentation, deduplication and precedence from the spec.
-- [ ] Conflicting top choices and missing recipes show distinct explanations without setup prompts during exploration. Unsupported shell text, excluded files and malicious instructions cannot create executable recipes or trigger a sentinel. No runner, installs or environment changes.
+- [x] Browser shows unvalidated candidates with source paths. HTTP fixtures exercise CI, project configuration, manifests and documentation, deduplication and precedence from the spec.
+- [x] Conflicting top choices and missing recipes show distinct explanations without setup prompts during exploration. Unsupported shell text, excluded files and malicious instructions cannot create executable recipes or trigger a sentinel. No runner, installs or environment changes.
