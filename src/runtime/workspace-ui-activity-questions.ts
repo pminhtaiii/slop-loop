@@ -1,9 +1,10 @@
+import { SAFE_ID, SAFE_KEY, rec, str, idOr, codeOf, posInt, badStr, decId } from './workspace-ui-question-routing.ts';
 import { recordReceipt, confirmTurn } from './workspace-ui-question-tracker.ts';
 import { logQuestionFailure } from './workspace-ui-question-log.ts';
 import type { StudioExcerpts } from './studio-question-excerpts.ts';
 /** UC-02 HTTP admission and sanitized activity streaming. */
 
-import { type Tracked, type AutoQuestionReservation, sessionExpired, trackerFor, questionEvictions, pendingQuestion, questionDigest } from './studio-question-sessions.ts';
+import { type Tracked, type AutoQuestionReservation, sessionExpired, trackerFor, evictQuestions, questionEvictions, pendingQuestion, questionDigest } from './studio-question-sessions.ts';
 import { requestTargets } from './studio-targets.ts';
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -27,29 +28,10 @@ interface Runner {
   readonly tracker: Map<string, Tracked>;
 }
 
-const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u;
-const SAFE_KEY = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
-const SAFE_CODE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/u;
 const IN_FLIGHT = new Set(['accepted', 'queued', 'running']);
 const completionMs = Math.max(...Object.values(QUESTION_PRODUCT_PROFILES).map(profile => profile.runtime.maxElapsedMsTask)) + 30_000;
 const SESS = '/api/uc02/sessions';
 const enc = encodeURIComponent;
-
-const rec = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
-const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
-const idOr = (v: unknown, fb: string): string => (typeof v === 'string' && SAFE_ID.test(v) ? v : fb);
-const codeOf = (v: unknown, fb: string): string => (typeof v === 'string' && SAFE_CODE.test(v) ? v : fb);
-const posInt = (v: unknown, fb: number): number => (typeof v === 'number' && Number.isSafeInteger(v) && v >= 1 ? v : fb);
-const badStr = (v: unknown, re?: RegExp): boolean => v !== undefined && (typeof v !== 'string' || (re !== undefined && !re.test(v)));
-
-function decId(raw: string): string | null {
-  try {
-    const d = decodeURIComponent(raw);
-    return SAFE_ID.test(d) ? d : null;
-  } catch {
-    return null;
-  }
-}
 
 function err(res: ServerResponse, st: number, code: string): boolean {
   json(res, st, { ok: false, error: { code, message: code } });
@@ -65,7 +47,7 @@ async function uc02(
   onRetrieval?: () => void,
 ): Promise<{ ok: boolean; status: number; code?: string; result?: unknown }> {
   if (!path.startsWith('/api/uc02/')) return { ok: false, status: 403, code: 'FORBIDDEN_ENDPOINT' };
-  const origin = new URL(r.targetUrl).origin;
+  const origin = new URL(r.targetUrl || 'http://studio.invalid').origin;
   const headers: Record<string, string> = {
     'x-operator-token': r.ctx.operatorToken,
     origin,
@@ -112,6 +94,7 @@ async function finishQuestion(r: Runner, actId: string, t: Tracked, sid: string,
   if (!opId || op['sessionId'] !== sid || op['taskId'] !== taskId) return failOp(r, actId, t, 502, 'INVALID_UPSTREAM_RESPONSE', sid, taskId);
   const accepted = posInt(op['sessionVersion'], 0);
   t = recordReceipt(t, accepted, opId, taskId, actId, submissionId);
+  t.recovering = true;
   const retrieving = opRes['stage'] === 'retrieval-started';
   emit(r, actId, 'progress', retrieving ? 'retrieval-started' : 'accepted', retrieving ? 'Retrieving repository evidence.' : 'Question accepted.', {
     optionalFields: { sessionId: t.studioId ?? sid, taskId },
@@ -123,6 +106,7 @@ async function finishQuestion(r: Runner, actId: string, t: Tracked, sid: string,
   op = p.result;
   if (!matches(op, sid, taskId, opId)) return failOp(r, actId, t, 502, 'INVALID_UPSTREAM_RESPONSE', sid, taskId);
   if (IN_FLIGHT.has(str(op['status']) ?? '')) return failOp(r, actId, t, 504, 'OPERATION_TIMEOUT', sid, taskId);
+  t.recovering = false;
   const st = str(op['status']) ?? 'failed';
   const ver = posInt(op['sessionVersion'], t.ver);
   const turnId = str(op['turnId']) ?? t.turnId;
@@ -216,6 +200,7 @@ async function handleGetSession(res: ServerResponse, rawId: string, scope: strin
   const sessionId = decId(rawId);
   if (!sessionId) return err(res, 400, 'INVALID_SESSION_ID');
   const t = r.tracker.get(sessionId);
+  if (!r.targetUrl && !t?.selectedFetch) return err(res, 503, 'UPSTREAM_UNCONFIGURED');
   if (!t || t.ownerScope !== scope) return err(res, 403, 'SESSION_FORBIDDEN');
   const sid = t.uc02Id ?? sessionId;
   if (t.selectedFetch) r = { ...r, fetchFn: t.selectedFetch };
@@ -229,36 +214,41 @@ async function handleGetSession(res: ServerResponse, rawId: string, scope: strin
     return true;
   }
   if (!t.uc02Id && t.unknown) return err(res, 409, 'OUTCOME_UNKNOWN');
-  const session = await uc02(r, `${SESS}/${enc(sid)}`);
-  if (!session.ok && !sessionExpired(session.status, session.code, Boolean(t.selectedFetch && t.unknown))) return err(res, 502, session.code ?? 'UPSTREAM_ERROR');
-  const s = session.result;
-  if (session.ok && (!rec(s) || s['sessionId'] !== sid)) return err(res, 502, 'INVALID_UPSTREAM_RESPONSE');
-  const expired = t.expired || !session.ok || (rec(s) && (s['expired'] === true || s['closed'] === true));
-  let op: Record<string, unknown> = {};
-  if (!expired) {
-    if (t.unknown || !opId || !taskId) return err(res, 409, 'OUTCOME_UNKNOWN');
-    const sub = await uc02(r, `/api/uc02/operations/${enc(opId)}`);
-    if (!sub.ok || !rec(sub.result) || !matches(sub.result, sid, taskId, opId)) return err(res, 502, 'INVALID_UPSTREAM_RESPONSE');
-    op = sub.result;
+  t.readers = (t.readers ?? 0) + 1;
+  try {
+    const session = await uc02(r, `${SESS}/${enc(sid)}`);
+    if (!session.ok && !sessionExpired(session.status, session.code, Boolean(t.selectedFetch && t.unknown))) return err(res, 502, session.code ?? 'UPSTREAM_ERROR');
+    const s = session.result;
+    if (session.ok && (!rec(s) || s['sessionId'] !== sid)) return err(res, 502, 'INVALID_UPSTREAM_RESPONSE');
+    const expired = t.expired || !session.ok || (rec(s) && (s['expired'] === true || s['closed'] === true));
+    let op: Record<string, unknown> = {};
+    if (!expired) {
+      if (t.unknown || !opId || !taskId) return err(res, 409, 'OUTCOME_UNKNOWN');
+      const sub = await uc02(r, `/api/uc02/operations/${enc(opId)}`);
+      if (!sub.ok || !rec(sub.result) || !matches(sub.result, sid, taskId, opId)) return err(res, 502, 'INVALID_UPSTREAM_RESPONSE');
+      op = sub.result;
+    }
+    if (t.active || t.opId !== opId) return err(res, 409, 'SESSION_CHANGED');
+    if (!expired && t.unknown) return err(res, 409, 'OUTCOME_UNKNOWN');
+    const ver = rec(s) ? posInt(s['sessionVersion'], t.ver) : t.ver;
+    const turnId = rec(s) && 'turnId' in s ? (str(s['turnId']) ?? null) : (str(op['turnId']) ?? t.turnId);
+    const snap = buildSnap(
+      sid,
+      ver,
+      expired,
+      taskId,
+      turnId,
+      expired ? 'expired' : (str(op['status']) ?? 'running'),
+      rec(op['result']) ? op['result'] : null,
+      r.ctx.operatorToken,
+      t.selectedFetch && !r.ctx.excerpts?.accepts(t.selectedFetch) ? undefined : r.ctx.excerpts,
+    );
+    Object.assign(t, { ver, turnId, expired, recovering: !expired && IN_FLIGHT.has(str(op['status']) ?? 'running'), clarId: snap.clarification?.clarificationId ?? null });
+    json(res, 200, { ok: true, result: { ...snap, sessionId: t.studioId ?? sid, activityId: t.activityId, submissionId: t.submissionId } });
+    return true;
+  } finally {
+    t.readers--;
   }
-  if (t.active || t.opId !== opId) return err(res, 409, 'SESSION_CHANGED');
-  if (!expired && t.unknown) return err(res, 409, 'OUTCOME_UNKNOWN');
-  const ver = rec(s) ? posInt(s['sessionVersion'], t.ver) : t.ver;
-  const turnId = rec(s) && 'turnId' in s ? (str(s['turnId']) ?? null) : (str(op['turnId']) ?? t.turnId);
-  const snap = buildSnap(
-    sid,
-    ver,
-    expired,
-    taskId,
-    turnId,
-    expired ? 'expired' : (str(op['status']) ?? 'running'),
-    rec(op['result']) ? op['result'] : null,
-    r.ctx.operatorToken,
-    t.selectedFetch && !r.ctx.excerpts?.accepts(t.selectedFetch) ? undefined : r.ctx.excerpts,
-  );
-  Object.assign(t, { ver, turnId, expired, clarId: snap.clarification?.clarificationId ?? null });
-  json(res, 200, { ok: true, result: { ...snap, sessionId: t.studioId ?? sid, activityId: t.activityId, submissionId: t.submissionId } });
-  return true;
 }
 
 export async function handleConversationQuestionsRoute(req: IncomingMessage, res: ServerResponse, urlPath: string, callerScope: string, ctx: ConversationQuestionsContext): Promise<boolean> {
@@ -268,13 +258,12 @@ export async function handleConversationQuestionsRoute(req: IncomingMessage, res
   if (targetUrl && (!URL.canParse(targetUrl) || !['http:', 'https:'].includes(new URL(targetUrl).protocol))) return err(res, 503, 'INVALID_UC02_TARGET_URL');
   const tracker = trackerFor(ctx.activity);
   let runner: Runner = { ctx, fetchFn: ctx.fetch ?? globalThis.fetch, targetUrl: targetUrl ?? '', tracker };
-  if (route.name === 'questionSessionRefresh') return !targetUrl ? err(res, 503, 'UPSTREAM_UNCONFIGURED') : handleGetSession(res, route.params['sessionId'] ?? '', callerScope, runner);
+  if (route.name === 'questionSessionRefresh') return handleGetSession(res, route.params['sessionId'] ?? '', callerScope, runner);
   const parsed = await readActivityBody(req);
   if (!parsed.ok) return err(res, parsed.st, parsed.code);
   const b = parsed.v;
   const q = typeof b['question'] === 'string' ? b['question'].trim() : '';
   if (!q || Buffer.byteLength(q, 'utf8') > 32_768 || badStr(b['idempotencyKey'], SAFE_KEY)) return err(res, 400, 'INVALID_INPUT');
-  if (!targetUrl) return err(res, 503, 'UPSTREAM_UNCONFIGURED');
 
   const isAsk = route.name === 'questionAskAsync';
   if (isAsk && (str(b['idempotencyKey'])?.length ?? 0) > 126) return err(res, 400, 'INVALID_INPUT');
@@ -303,13 +292,14 @@ export async function handleConversationQuestionsRoute(req: IncomingMessage, res
 
   if (isAsk && pendingQuestion(ctx.activity, callerScope, q, str(b['idempotencyKey']))) return err(res, 409, 'ADMISSION_UNKNOWN');
   const existing = rawSid ? tracker.get(rawSid) : undefined;
+  if (!targetUrl && !('selection' in b) && !existing?.selectedFetch) return err(res, 503, 'UPSTREAM_UNCONFIGURED');
   if (rawSid && existing?.ownerScope !== callerScope) return err(res, 403, 'SESSION_FORBIDDEN');
   if (isAsk && existing?.selectedFetch) return err(res, 400, 'TARGET_REQUIRED');
   if (existing?.selectedFetch) runner = { ...runner, fetchFn: existing.selectedFetch };
   const sid = isAsk ? (rawSid ?? `qs_${randomUUID()}`) : (existing?.studioId ?? existing?.uc02Id ?? rawSid ?? '');
   const taskId = rawTask === 'pending' && existing?.taskId ? existing.taskId : rawTask;
   if (existing?.active || existing?.unknown || (existing && !isAsk && taskId !== existing.taskId)) return err(res, 409, 'SESSION_CHANGED');
-  const evictions = questionEvictions(tracker, 'selection' in b, existing);
+  const evictions = questionEvictions(tracker, 'selection' in b, existing, runner.fetchFn);
   if (!evictions) return err(res, 503, 'QUESTION_CAPACITY_EXHAUSTED');
   const slot = ctx.activity.allocate({ ownerScope: callerScope, workflow: 'questions', bindingKey: sid });
   if (!slot.ok) return err(res, slot.status, slot.code);
@@ -336,7 +326,7 @@ export async function handleConversationQuestionsRoute(req: IncomingMessage, res
   }
   t.active = true;
   t.unknown = true;
-  for (const key of evictions) tracker.delete(key);
+  evictQuestions(tracker, evictions);
   if (!existing) tracker.set(sid, t);
   emit(runner, slot.activityId, 'started', 'admitted', isAsk ? 'Question admitted.' : 'Follow-up admitted.', { optionalFields: { sessionId: t.studioId ?? sid, ...(taskId ? { taskId } : {}) } });
   json(res, 202, { ok: true, result: { activityId: slot.activityId, sessionId: sid, taskId: taskId ?? t.taskId ?? 'pending', ...(isAsk ? { repositoryId: repo ?? 'auto' } : { turnId: t.turnId }) } });
