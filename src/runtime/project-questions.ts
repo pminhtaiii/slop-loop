@@ -39,11 +39,17 @@ async function savedSource(project: Project): Promise<QuestionSource> {
   };
 }
 
+export const projectOwnerLimit = 64;
+const disposals = new WeakMap<object, () => void>();
+export function projectDisposal(owner?: typeof fetch): (() => void) | undefined {
+  return owner && disposals.get(owner);
+}
+
 export function projectQuestions(current: () => Promise<Project | undefined>, refresh: RefreshQuestions | undefined): typeof fetch {
   let owner: typeof fetch | undefined;
   let revision: string | undefined;
   let refused = false;
-  return async (url, init) => {
+  const transport: typeof fetch = async (url, init) => {
     const post = init?.method === 'POST';
     if (post) {
       const path = new URL(String(url)).pathname;
@@ -71,6 +77,9 @@ export function projectQuestions(current: () => Promise<Project | undefined>, re
     if (!owner || refused) return Response.json({ error: 'SESSION_EXPIRED' }, { status: 410 });
     return owner(url, init);
   };
+  const dispose = refresh && disposals.get(refresh);
+  if (dispose) disposals.set(transport, dispose);
+  return transport;
 }
 export interface ProjectHosts {
   session(): RefreshQuestions;
@@ -81,28 +90,30 @@ type Owner = Pick<LiveUc02Upstream, 'url' | 'close'> & { openOwner(): Promise<un
 type OwnerOptions = Parameters<typeof createLiveUc02Upstream>[0];
 export function liveProjectQuestions(options: Omit<OwnerOptions, 'repoRoot' | 'storeRoot'>, start: (options: OwnerOptions) => Promise<Owner> = createLiveUc02Upstream): ProjectHosts {
   const sessions = new Set<() => Promise<void>>();
+  const retiring = new Set<Promise<void>>();
   let closed = false;
   return {
     session(): RefreshQuestions {
       let root: string | undefined;
       let owner: Owner | undefined;
       let revision: string | undefined;
+      let retired = false;
       async function close() {
+        sessions.delete(close);
         await owner?.close();
         if (root) await rm(root, { recursive: true, force: true });
-        sessions.delete(close);
         root = undefined;
         revision = undefined;
         owner = undefined;
       }
-      return async source => {
-        if (closed || (!root && sessions.size >= 64)) return;
-        if (!root) {
-          sessions.add(close);
-          root = await mkdtemp(join(tmpdir(), 'studio-question-'));
-        }
-        const repoRoot = join(root, 'source');
+      const refresh: RefreshQuestions = async source => {
+        if (closed || retired || (!root && sessions.size >= projectOwnerLimit)) return;
         try {
+          if (!root) {
+            sessions.add(close);
+            root = await mkdtemp(join(tmpdir(), 'studio-question-'));
+          }
+          const repoRoot = join(root, 'source');
           if (revision !== source.revision) {
             revision = undefined;
             await rm(repoRoot, { recursive: true, force: true });
@@ -113,7 +124,7 @@ export function liveProjectQuestions(options: Omit<OwnerOptions, 'repoRoot' | 's
             }
             revision = source.revision;
           }
-          owner ??= await start({ ...options, repoRoot, storeRoot: join(root, 'store') });
+          owner ??= await start({ ...options, disposableState: true, repoRoot, storeRoot: join(root, 'store') });
           await owner.openOwner();
           if (closed) throw Error('CLOSED');
           const origin = owner.url;
@@ -128,10 +139,18 @@ export function liveProjectQuestions(options: Omit<OwnerOptions, 'repoRoot' | 's
           return;
         }
       };
+      disposals.set(refresh, () => {
+        if (retired) return;
+        retired = true;
+        const cleanup = close().finally(() => retiring.delete(cleanup));
+        retiring.add(cleanup);
+        void cleanup.catch(() => console.warn('Local question cleanup failed'));
+      });
+      return refresh;
     },
     async close() {
       closed = true;
-      await Promise.all([...sessions].map(close => close()));
+      await Promise.all([...retiring, ...[...sessions].map(close => close())]);
     },
   };
 }

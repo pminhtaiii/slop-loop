@@ -1,3 +1,4 @@
+import { projectDisposal, projectOwnerLimit } from './project-questions.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import type { WorkspaceActivityRegistry } from './workspace-ui-activity.ts';
 import { buildSnap } from './workspace-ui-question-snapshot.ts';
@@ -54,6 +55,8 @@ export interface Tracked {
   opId: string | null;
   expired: boolean;
   active?: boolean;
+  recovering?: boolean;
+  readers?: number;
   unknown?: boolean;
   questionDigest?: string;
   admissionKey?: string;
@@ -78,21 +81,38 @@ export function trackerFor(act: WorkspaceActivityRegistry): Map<string, Tracked>
 }
 
 // Apply these evictions synchronously after activity allocation, before any owner call.
-export function questionEvictions(tracker: Map<string, Tracked>, selected: boolean, existing?: Tracked): string[] | undefined {
+export function questionEvictions(tracker: Map<string, Tracked>, selected: boolean, existing?: Tracked, owner?: typeof fetch): string[] | undefined {
   // Legacy sessions also acquire an owner ID alias when the session POST returns.
   if (existing?.uc02Id) return [];
   let needed = tracker.size + (selected || existing ? 1 : 2) - 256;
   for (const t of tracker.values()) if (t.active && !t.selectedFetch && !t.uc02Id) needed++;
   const keys: string[] = [];
+  const idle = (t: Tracked) => t !== existing && !t.active && !t.readers && (t.expired || (!t.unknown && !t.recovering));
+  if (!existing && projectDisposal(owner)) {
+    const local = [...tracker].filter(([, t]) => projectDisposal(t.selectedFetch));
+    if (local.length >= projectOwnerLimit) {
+      const candidate = local.find(([, t]) => idle(t));
+      if (!candidate) return;
+      keys.push(candidate[0]);
+      needed--;
+    }
+  }
   if (needed <= 0) return keys;
   for (const [key, t] of tracker) {
-    if (t === existing || t.active || (t.unknown && !t.expired)) continue;
+    if (!idle(t) || keys.includes(key)) continue;
     keys.push(key);
-    if (keys.length === needed) return keys;
+    if (--needed === 0) return keys;
   }
   return undefined;
 }
 
+export function evictQuestions(tracker: Map<string, Tracked>, keys: string[]): void {
+  for (const key of keys) {
+    const t = tracker.get(key);
+    tracker.delete(key);
+    projectDisposal(t?.selectedFetch)?.();
+  }
+}
 export function questionDigest(text: string): string {
   return createHash('sha256').update(text.normalize('NFKC').trim().replace(/\s+/gu, ' ')).digest('hex');
 }
@@ -122,7 +142,7 @@ export function reserveAutoQuestion(
 ): AutoQuestionReservation | undefined {
   const tracker = trackerFor(activity);
   const ownerKey = 'auto-' + activityId;
-  const evictions = questionEvictions(tracker, true);
+  const evictions = questionEvictions(tracker, true, undefined, owner);
   if (!evictions || pendingQuestion(activity, ownerScope, question, admissionKey, ownerKey) || !activity.bindIntake(activityId, 'questions')) return undefined;
   const sid = 'qs_' + randomUUID();
   const t: Tracked = {
@@ -142,7 +162,7 @@ export function reserveAutoQuestion(
     active: true,
     unknown: true,
   };
-  for (const key of evictions) tracker.delete(key);
+  evictQuestions(tracker, evictions);
   tracker.set(sid, t);
   return { tracker, sid, t, ownerKey, owner };
 }
