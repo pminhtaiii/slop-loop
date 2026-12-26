@@ -14,6 +14,7 @@ import { digest, directoryId, ensure, loadSetup, type TaskLocation } from './tas
 import { readHistory } from './task-history.ts';
 import { readVerified } from './task-commit.ts';
 import { adminName, exists, deletions, removeRefs, type Refs } from './task-cleanup.ts';
+import { inventory, finishRemoval } from './task-retirement.ts';
 import { confirmed } from './task-delivery.ts';
 
 interface Context {
@@ -63,16 +64,20 @@ async function prepare(ctx: Context, key: string, prior: Retirement | undefined,
   const delivery = discard === undefined && verified && owner && (!prior || prior.delivery) ? await confirmed(owner, taskId, verified.commit) : undefined;
   if (!prior && discard === undefined && !delivery) return { status: 'active' as const, revision };
   const verification = verified ? { commit: verified.commit, passed: verified.review.passed, failed: verified.review.failed, unrelated: verified.review.unrelated } : null;
-  const plan = { revision, admin, refs, delivery: delivery ?? null, verification, managed: !!owner };
+  let plan: Retirement = { revision, admin, refs, delivery: delivery ?? null, verification, managed: !!owner };
   if (prior) ensure(digest(prior) === digest(plan));
   allowed(ctx, plan);
   await deletions(common, taskId, refs, false);
   ensure((await ctx.current()) && (await directoryId(folder, true)) === setup.intent.folderId);
   ensure((await admitRepository(project)) === common);
+  const entries = await inventory(workspace, common, admin);
   await reconcile(location, common, setup, 0);
   ensure((await adminName(common, location, setup)) === admin);
   ensure((await changedFiles(workspace, input)) === 0);
-  if (!prior) await journal(folder, key, plan);
+  if (!prior) {
+    plan = { ...plan, inventory: entries.map(entry => entry.fingerprint) };
+    await journal(folder, key, plan);
+  }
   await readGit(project.root, ['worktree', 'remove', '--force', '--', workspace]);
   return { status: 'removed' as const, plan };
 }
@@ -88,7 +93,7 @@ export async function retire(ctx: Context, discard?: string): Promise<Record<str
     if (result) return result;
   } else ensure(!exists(join(folder, 'retired.json')));
   let plan = prior;
-  if (exists(workspace)) {
+  if (exists(workspace) && !prior?.inventory) {
     const result = await prepare(ctx, key, prior, discard);
     if (result.status === 'active') return result;
     plan = result.plan;
@@ -103,6 +108,10 @@ export async function retire(ctx: Context, discard?: string): Promise<Record<str
   allowed(ctx, plan);
   ensure((await ctx.current()) && (await directoryId(folder, true)) === folderId);
   ensure((await admitRepository(project)) === common);
+  if (prior?.inventory && (exists(workspace) || exists(join(common, 'worktrees', plan.admin)))) {
+    await deletions(common, taskId, plan.refs, false);
+    await finishRemoval(workspace, common, plan.admin, prior.inventory);
+  }
   ensure(!exists(workspace) && !exists(join(common, 'worktrees', plan.admin)));
   const commands = await deletions(common, taskId, plan.refs, true);
   await removeRefs(project, commands);
