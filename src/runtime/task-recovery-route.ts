@@ -1,0 +1,58 @@
+import { opendir } from 'node:fs/promises';
+import { lstatSync } from 'node:fs';
+import { join } from 'node:path';
+import { directoryId, digest, ensure } from './task-state.ts';
+import { readRegular } from './project-source.ts';
+import { isObj } from './workspace-ui-repair-request.ts';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { ProjectLibrary, ProjectOptions } from './project-library.ts';
+import { idOf, only, readBody, sendJson } from './workspace-ui-repair-request.ts';
+import { taskLocation, loadSetup } from './task-state.ts';
+import { withTaskLock } from './task-lock.ts';
+import { recover, resume } from './task-resume.ts';
+
+async function visible(directory: string, projectId: string, caller: string) {
+  const root = join(directory, 'tasks');
+  const tasks: string[] = [];
+  const owner = digest([projectId, caller]);
+  if (!lstatSync(root, { throwIfNoEntry: false })) return tasks;
+  await directoryId(root, true);
+  let count = 0;
+  for await (const entry of await opendir(root)) {
+    ensure(++count <= 4096);
+    if (!entry.isDirectory() || !/^[0-9a-f]{64}$/u.test(entry.name)) continue;
+    const folder = join(root, entry.name);
+    await directoryId(folder, true);
+    if (!lstatSync(join(folder, 'run.json'), { throwIfNoEntry: false })) continue;
+    const bytes = await readRegular(folder, 'intent.json', 64 * 1024 * 1024);
+    if (!bytes) continue;
+    const setup: unknown = JSON.parse(bytes.toString());
+    if (isObj(setup) && setup.owner === owner && setup.taskId === entry.name) tasks.push(entry.name);
+  }
+  return tasks.sort();
+}
+
+export async function recoveryRoute(req: IncomingMessage, res: ServerResponse, library: ProjectLibrary, options: ProjectOptions): Promise<void> {
+  const body = await readBody(req);
+  const continuing = req.url === '/api/conversations/projects/resume';
+  const caller = req.headers['x-studio-caller'] ?? '';
+  if (req.method !== 'POST' || Array.isArray(body) || typeof caller !== 'string' || !only(body, continuing ? ['selection', 'taskId', 'revision'] : ['selection', 'taskId']))
+    return sendJson(res, 400, { ok: false, error: 'INVALID_INPUT' });
+  const taskId = idOf(body.taskId);
+  const revision = idOf(body.revision);
+
+  const current = () => library.resolve(req, body.selection);
+  const project = await current();
+  if (!project) return sendJson(res, 409, { ok: false, error: 'TARGET_UNAVAILABLE' });
+  if (!continuing && only(body, ['selection'])) return sendJson(res, 200, { ok: true, result: { tasks: await visible(options.directory, project.id, caller) } });
+  if (!taskId || (continuing && !revision)) return sendJson(res, 400, { ok: false, error: 'INVALID_INPUT' });
+  const host = options.taskHost;
+  if (options.taskSetup === false || !host) return sendJson(res, 200, { ok: true, result: { status: 'held', reason: 'permission' } });
+  const location = await taskLocation(options.directory, project, caller, { taskId });
+  const setup = await loadSetup(location, project);
+  const result = await withTaskLock(location.folder, async () => {
+    const ctx = { location, setup, project, current, host };
+    return continuing && revision ? resume(ctx, revision) : recover(ctx, options);
+  });
+  sendJson(res, 200, { ok: true, result });
+}

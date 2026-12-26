@@ -1,4 +1,5 @@
 import { TASK_VERIFY_UI } from './task-verify-ui.ts';
+import { TASK_RECOVERY_UI } from './task-recovery-ui.ts';
 export const CONVERSATION_TARGETS = String.raw`
   var discover=byId("discover-checks"),report=byId("project-checks-report"),checkTarget;
   routes.projectChecks={method:"POST",path:"/api/conversations/projects/checks"};
@@ -147,6 +148,7 @@ export const CONVERSATION_TARGETS = String.raw`
     var active=state,target=state.target;
     if(!target||active.preparing)return;
     active.preparing=true;
+    if(!refresh&&recoveryPanel){recoveryEpoch++;recoveryPanel.hidden=true;}
     if(!refresh&&!workspaceRequest)workspaceRequest=crypto.randomUUID();
     var key=refresh?{taskId:workspaceId}:{requestId:workspaceRequest};
     renderPreparation(target);
@@ -180,6 +182,7 @@ readinessButton.hidden=!local;
       preparationTarget=target;
       workspaceId=workspaceRequest=null;
       workspaceStatus.textContent=progressStatus.textContent="";
+      if(recoveryPanel)void findRepairs(target,++recoveryEpoch);
       preparation.textContent="";
     }
     syncVerification(target);
@@ -285,4 +288,5 @@ async function checkBaseline(requestId,choice){
       }
     };
   }
+${TASK_RECOVERY_UI}
 `;
