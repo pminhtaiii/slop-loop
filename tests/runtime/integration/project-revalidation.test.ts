@@ -10,15 +10,25 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { readiness } from '../../../src/runtime/project-readiness.ts';
 import { discoverChecks } from '../../../src/runtime/project-checks.ts';
 
-test('a colon inside a standalone quoted description cannot start a command', () => {
-  for (const opening of ['"', "'", '&desc "', '!!str "', '!<tag:yaml.org,2002:str> &desc "']) {
+test('a colon inside a quoted description cannot start a command', () => {
+  const descriptions = [
+    ['name:\n        "checks: here', '"'],
+    ["name:\n        'checks: here", "'"],
+    ['name:\n        &desc "checks: here', '"'],
+    ['name:\n        !!str "checks: here', '"'],
+    ['name:\n        !<tag:yaml.org,2002:str> &desc "checks: here', '"'],
+    ['name:\n        "checks \\": here', '"'],
+    ["name:\n        'checks '': here", "'"],
+    ['"name": "checks \\": here', '"'],
+    ["'name': 'checks '': here", "'"],
+  ] as const;
+  for (const [description, quote] of descriptions) {
     const text = `jobs:
   test:
     steps:
-    - name:
-        ${opening}checks: here
+    - ${description}
       run: pytest
-      end${opening.at(-1)}
+      end${quote}
       run: echo ok
     - run: python -m unittest discover`;
     const path = '.github/workflows/ci.yml';
@@ -28,7 +38,7 @@ test('a colon inside a standalone quoted description cannot start a command', ()
         status: 'preferred',
         candidates: [{ id: 'unittest', status: 'unvalidated', sources: [path] }],
       },
-      opening,
+      description,
     );
   }
 });

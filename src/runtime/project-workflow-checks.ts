@@ -1,13 +1,24 @@
 /** Recognize a limited block-style jobs.<job>.steps subset. Never interpret shell or YAML escapes. */
-function closesQuote(text: string, quote: string) {
-  for (let i = 0; i < text.length; i++) {
+function quoteEnd(text: string, quote: string, start: number) {
+  for (let i = start; i < text.length; i++) {
     if (quote === '"' && text[i] === '\\') i++;
     else if (text[i] === quote) {
       if (quote === "'" && text[i + 1] === "'") i++;
-      else return true;
+      else return i + 1;
     }
   }
-  return false;
+  return 0;
+}
+
+// A scalar can start below its key. Only strip a quoted key when the colon
+// follows its closing quote, never an escaped or doubled quote in the text.
+function fieldValue(field: string) {
+  const quote = field[0];
+  if (quote !== '"' && quote !== "'") return field.replace(/^[\w.-]+\s*:\s*/u, '');
+  const end = quoteEnd(field, quote, 1);
+  if (!end) return field;
+  const rest = field.slice(end).trimStart();
+  return rest.startsWith(':') ? rest.slice(1).trimStart() : field;
 }
 
 export function* workflowCommands(text: string): Generator<string> {
@@ -31,15 +42,14 @@ export function* workflowCommands(text: string): Generator<string> {
       parents.push({ indent: column, key: field.slice(0, field.indexOf(':')) });
       continue;
     }
-    // A scalar can start below its key. Colons inside that text belong to the scalar.
-    const value = field.replace(/^(?:[\w.-]+|"[^"]*"|'[^']*')\s*:\s*/u, '');
+    const value = fieldValue(field);
     // Tags and anchors can precede a quoted description in either order.
     // Use the stripped value only to skip text, never to authorize a recipe.
     const scalar = value.replace(/^(?:[!&]\S*\s+){1,2}/u, '');
     if (/^[!&]/u.test(scalar)) return;
     const quote = scalar[0];
-    if ((quote === '"' || quote === "'") && !closesQuote(scalar.slice(1), quote)) {
-      while (++i < lines.length && !closesQuote(lines[i] ?? '', quote)) {
+    if ((quote === '"' || quote === "'") && !quoteEnd(scalar, quote, 1)) {
+      while (++i < lines.length && !quoteEnd(lines[i] ?? '', quote, 0)) {
         /* Skip quoted continuations regardless of indentation. */
       }
       continue;
