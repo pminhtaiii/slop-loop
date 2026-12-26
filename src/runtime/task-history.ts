@@ -15,6 +15,7 @@ import type { TaskContext, Progress } from './task-save.ts';
 import type { Workflow, Boundary, Delta } from './task-host.ts';
 
 export interface History {
+  readonly verification: boolean;
   readonly progress: Progress;
   readonly state: Workflow;
   readonly scope: readonly string[];
@@ -45,7 +46,7 @@ export async function readHistory(ctx: TaskContext, finishReceipt = false): Prom
   ensure(await readRegular(folder, 'ready.json'));
   await reconcile(location, common, setup, 0);
   const run = await read(folder, 'run.json');
-  ensure(run.taskId === taskId && run.binding === intent.binding && Number.isSafeInteger(run.pid) && only(run, ['taskId', 'binding', 'pid']));
+  ensure(run.taskId === taskId && run.binding === intent.binding && Number.isSafeInteger(run.pid) && typeof run.verification === 'boolean' && only(run, ['taskId', 'binding', 'pid', 'verification']));
   const names = await readdir(folder);
   ensure(!names.some(name => name.startsWith('pending.')));
   const records = new Set(names.filter(n => /^\d+\.(?:intent|saved)\.json$/u.test(n)));
@@ -104,7 +105,7 @@ export async function readHistory(ctx: TaskContext, finishReceipt = false): Prom
       missing = receipt;
     }
     previous = { sequence, commit, tree: plan.treeId, input, budgets: state.budgets, paused: paused(state) };
-    result = { progress: previous, state, scope, event, operationId };
+    result = { verification: run.verification, progress: previous, state, scope, event, operationId };
   }
   ensure(result && !records.size && !claims.size);
   ensure((await directRef(common, ref)) === previous.commit);

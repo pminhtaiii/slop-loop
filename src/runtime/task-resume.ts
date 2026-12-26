@@ -2,6 +2,8 @@ import { join } from 'node:path';
 import { writeFile, readdir } from 'node:fs/promises';
 import { digest, ensure } from './task-state.ts';
 import { readHistory, type History } from './task-history.ts';
+import { checkedPolicy } from './task-evidence.ts';
+import { reproduce } from './task-gates.ts';
 import { runAndVerify } from './task-runtime.ts';
 import type { TaskContext } from './task-save.ts';
 import { workflow, exhausted } from './task-journal.ts';
@@ -16,12 +18,17 @@ async function hold(ctx: TaskContext, h: History) {
   if (!ctx.host.released || !ctx.host.resume) return 'permission';
   const files = await readdir(ctx.location.folder);
   if (files.some(n => ['review.json', 'decision.claim', 'decision.json', 'verified.intent.json', 'verified.json', 'resume-' + h.operationId + '.json'].includes(n))) return 'claimed';
-  if ((ctx.host.verification || files.includes('reproduction.json')) && (h.event === 'verification' || h.event === 'retry')) return 'verification';
+  const host = ctx.host.verification;
+  if (h.verification !== Boolean(host) || h.verification !== files.includes('reproduction.json')) return 'verification';
+  if (host) {
+    if (h.event === 'verification' || h.event === 'retry') return 'verification';
+    await reproduce(ctx, host, checkedPolicy(host), h.progress, false);
+  }
   return undefined;
 }
 
 function revision(h: History) {
-  return digest([h.operationId, h.progress.sequence, h.progress.tree, h.state, h.scope]);
+  return digest([h.verification, h.operationId, h.progress.sequence, h.progress.tree, h.state, h.scope]);
 }
 
 interface Recovery {

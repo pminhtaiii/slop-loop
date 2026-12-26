@@ -1,4 +1,4 @@
-import { exhausted } from './task-journal.ts';
+import { checkBudgets, exhausted, paused, workflow } from './task-journal.ts';
 import { evaluate } from './task-comparison.ts';
 import { execute } from './task-events.ts';
 import { save, type Progress, type TaskContext } from './task-save.ts';
@@ -22,7 +22,10 @@ export async function verifyRepair(
     last = await execute(ctx, run, start);
   for (;;) {
     ensure(!last.paused);
-    const inputs = inputsFor(ctx, last, run.state());
+    const state = workflow(run.state());
+    checkBudgets(last.budgets, state.budgets);
+    ensure(!paused(state) && !exhausted(state.budgets));
+    const inputs = inputsFor(ctx, last, state);
     ensure(Object.keys(inputs.delta).length);
     const outcome = await evaluate(ctx, host, policy, last, inputs);
     const { results, passed, failed, unrelated, regressions } = outcome;

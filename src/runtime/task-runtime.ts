@@ -19,7 +19,7 @@ export async function startRun(ctx: TaskContext): Promise<{ status: 'denied' } |
   ensure((await changedFiles(location.workspace, intent.input)) === 0);
   await reconcile(location, await admitRepository(project), setup, 0);
   ensure((await ctx.current()) && host.released === true);
-  const claim = JSON.stringify({ taskId: location.taskId, binding: intent.binding, pid: process.pid });
+  const claim = JSON.stringify({ taskId: location.taskId, binding: intent.binding, pid: process.pid, verification: Boolean(host.verification) });
   await writeFile(join(location.folder, 'run.json'), claim, { flag: 'wx', mode: 0o600, flush: true });
   const run = await host.admit(location.taskId, project.id);
   // Only a definite refusal leaves the isolated task eligible for a fresh attempt.
