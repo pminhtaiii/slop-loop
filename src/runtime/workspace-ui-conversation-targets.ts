@@ -117,6 +117,34 @@ export const CONVERSATION_TARGETS = String.raw`
     if(!hidden&&(!target||!(wf==="questions"&&auto?.checked?target.questions||target.repair:target[wf])))byId("conv-submit-btn").disabled=true;
   }
   var prepareButton, preparation, preparationTarget,readinessButton;
+  var startWorkspace,refreshWorkspace,workspaceNote,workspaceStatus,workspaceId,workspaceRequest;
+  async function inspectWorkspace(refresh){
+    var active=state,target=state.target;
+    if(!target||active.preparing)return;
+    active.preparing=true;
+    if(!refresh&&!workspaceRequest)workspaceRequest=crypto.randomUUID();
+    var key=refresh?{taskId:workspaceId}:{requestId:workspaceRequest};
+    renderPreparation(target);
+    workspaceStatus.textContent=refresh?"Checking for changes…":"Creating a private repair workspace…";
+    try{
+      var result=await apiCall("workspace",{},{selection:target.selection,...key});
+      if(active!==state||target!==state.target)return;
+      if(result.status==="isolated"){
+        workspaceId=result.taskId;
+        workspaceRequest=null;
+        workspaceStatus.textContent="Isolated workspace ready · "+result.changedFiles+" agent changes."+
+          (result.diverged?" Checkout changed. The task baseline is unchanged.":"");
+      }else if(result.status==="changed"||result.status==="denied"){
+        workspaceRequest=null;
+        workspaceStatus.textContent=result.status==="changed"?"Files changed during setup. Pause edits and retry.":"Workspace creation is disabled by the host.";
+      }else workspaceStatus.textContent="Workspace paused. Check project files and Git configuration before retrying.";
+    }catch(_){
+      if(active===state&&target===state.target)workspaceStatus.textContent="Workspace status unknown. Retry to check the same request.";
+    }finally{
+      active.preparing=false;
+      renderPreparation(state.target);
+    }
+  }
   function renderPreparation(target){
     if(!prepareButton)return;
     var local=Boolean(target?.selection?.startsWith("local."));
@@ -124,9 +152,13 @@ export const CONVERSATION_TARGETS = String.raw`
 readinessButton.hidden=!local;
     if(target!==preparationTarget){
       preparationTarget=target;
+      workspaceId=workspaceRequest=null;
+      workspaceStatus.textContent="";
       preparation.textContent="";
     }
-    readinessButton.disabled=prepareButton.disabled=!local||state.preparing||state.pendingSubmit||state.picking;
+    startWorkspace.hidden=workspaceNote.hidden=!local;
+    refreshWorkspace.hidden=!local||!workspaceId;
+    startWorkspace.disabled=refreshWorkspace.disabled=readinessButton.disabled=prepareButton.disabled=!local||state.preparing||state.pendingSubmit||state.picking;
   }
   if(addProject){
     routes.prepare={method:"POST",path:"/api/conversations/projects/prepare"};
@@ -140,7 +172,17 @@ readinessButton.hidden=!local;
 readinessButton=h("button","","Check repair readiness");
 readinessButton.type="button";
 readinessButton.hidden=true;
-addProject.after(prepareButton,readinessButton,preparation);
+    routes.workspace={method:"POST",path:"/api/conversations/projects/task"};
+    startWorkspace=h("button","","Start isolated repair");
+    refreshWorkspace=h("button","","Refresh workspace");
+    startWorkspace.type=refreshWorkspace.type="button";
+    workspaceNote=h("small","","Task objects are visible in local Git and can remain after cleanup. A mirror push can publish task refs.");
+    workspaceStatus=h("span");
+    workspaceStatus.setAttribute("role","status");
+    startWorkspace.hidden=refreshWorkspace.hidden=workspaceNote.hidden=true;
+    startWorkspace.onclick=function(){void inspectWorkspace(false);};
+    refreshWorkspace.onclick=function(){void inspectWorkspace(true);};
+    addProject.after(prepareButton,readinessButton,preparation,startWorkspace,refreshWorkspace,workspaceNote,workspaceStatus);
 readinessButton.onclick=function(){void checkBaseline(crypto.randomUUID());};
 var captureMessages={
   expired:"This private input expired. Start a new preparation or check.",

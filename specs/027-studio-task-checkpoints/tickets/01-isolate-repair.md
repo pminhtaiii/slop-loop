@@ -4,9 +4,9 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** in-progress
 
-Part of #643. See specs/027-studio-task-checkpoints/spec.md (stories 1–2) and contracts/decisions.md in that feature. Planning only. Verify through Studio browser and authenticated HTTP tests with temporary Git repositories and controlled services.
+Part of #643. See specs/027-studio-task-checkpoints/spec.md (stories 1–2) and contracts/decisions.md in that feature. Implementation released under the Phase 2 decisions. Verify through Studio browser and authenticated HTTP tests with temporary Git repositories and controlled services.
 
 - [ ] With two edits in one file, a deletion and a new test, observe the saved tree in the task and an empty initial agent delta. Verify distinct staging layers after restart and unchanged developer HEAD, index and files.
 - [ ] Edit the original checkout during work. Report divergence without refreshing the task. Verify two tasks cannot access each other or host Git metadata.
