@@ -1,9 +1,8 @@
+import { publishRecord } from './task-durable.ts';
 /** The cleanup intent persists across Git worktree removal. No stored absolute
  * path is used as authority. Retain the outcome independently of task files. */
 import { id as evidenceId } from './task-evidence.ts';
 import { join } from 'node:path';
-import { randomUUID } from 'node:crypto';
-import { writeFile, rename, unlink } from 'node:fs/promises';
 import { isObj, only } from './workspace-ui-repair-request.ts';
 import { readRegular } from './project-source.ts';
 import { ensure, digest } from './task-state.ts';
@@ -45,18 +44,6 @@ function valid(value: unknown): value is Retirement {
     verification.unrelated.every(evidenceId) &&
     (delivery === null || (managed && validDelivery(delivery)))
   );
-}
-// The exclusive task lock serializes publishers. Only complete flushed records become visible.
-export async function publishRecord(folder: string, name: string, bytes: string): Promise<void> {
-  const target = join(folder, name);
-  const tmp = join(folder, name + '.' + randomUUID());
-  try {
-    await writeFile(tmp, bytes, { flag: 'wx', mode: 0o600, flush: true });
-    ensure(!exists(target));
-    await rename(tmp, target);
-  } finally {
-    if (exists(tmp)) await unlink(tmp);
-  }
 }
 export async function journal(folder: string, key: string, plan: Retirement): Promise<void> {
   ensure(valid(plan));

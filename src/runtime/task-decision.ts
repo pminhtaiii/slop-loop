@@ -1,31 +1,10 @@
+import { publishRecord } from './task-durable.ts';
 /** Immutable task records are published under the exclusive task lock. */
-import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { lstatSync } from 'node:fs';
-import { open, rename, rm, writeFile } from 'node:fs/promises';
 import { readRegular } from './project-source.ts';
 import { ensure, digest } from './task-state.ts';
 import { isObj, only } from './workspace-ui-repair-request.ts';
-
-export async function publishRecord(folder: string, name: string, bytes: string): Promise<void> {
-  const tmp = join(folder, '.' + randomUUID());
-  const destination = join(folder, name);
-  try {
-    await writeFile(tmp, bytes, { flag: 'wx', flush: true, mode: 0o600 });
-    ensure(!lstatSync(destination, { throwIfNoEntry: false }));
-    await rename(tmp, destination);
-    if (process.platform !== 'win32') {
-      const dir = await open(folder, 'r');
-      try {
-        await dir.sync();
-      } finally {
-        await dir.close();
-      }
-    }
-  } finally {
-    await rm(tmp, { force: true });
-  }
-}
 
 interface Decision {
   readonly decision: 'approve' | 'reject';

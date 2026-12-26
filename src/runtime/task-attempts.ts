@@ -4,7 +4,7 @@ import type { Evidence } from './task-evidence.ts';
 import type { CheckPolicy, Recipe, Inputs } from './task-verify-host.ts';
 import type { TaskLocation } from './task-state.ts';
 import { digest, ensure } from './task-state.ts';
-import { publishRecord } from './task-decision.ts';
+import { publishRecord } from './task-durable.ts';
 import { readRegular } from './project-source.ts';
 
 function receipt(bytes: string | Buffer): string {

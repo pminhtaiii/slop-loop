@@ -12,7 +12,8 @@ import type { TaskContext } from './task-save.ts';
 import type { Inputs, VerificationHost, CheckPolicy } from './task-verify-host.ts';
 import { inputsFor, checkedPolicy, type Evidence } from './task-evidence.ts';
 import { describe } from './task-risk.ts';
-import { readDecision, recordDecision, publishRecord, interruptedApproval } from './task-decision.ts';
+import { publishRecord } from './task-durable.ts';
+import { readDecision, recordDecision, interruptedApproval } from './task-decision.ts';
 import { isObj } from './workspace-ui-repair-request.ts';
 
 export interface Report {
