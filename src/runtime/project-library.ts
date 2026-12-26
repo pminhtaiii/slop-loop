@@ -1,3 +1,4 @@
+import type { RecipeId } from './project-checks.ts';
 import type { RefreshQuestions, ProjectHosts } from './project-questions.ts';
 import { randomUUID, createHash, randomBytes, createHmac } from 'node:crypto';
 import { mkdir, realpath, rename, writeFile } from 'node:fs/promises';
@@ -11,6 +12,7 @@ import type { ProjectSnapshot } from './project-snapshot.ts';
 export interface ProjectOptions {
   readonly beforeCompare?: () => void;
   readonly onCapture?: (input: ProjectSnapshot) => void;
+  readonly checks?: readonly RecipeId[];
   readonly directory: string;
   readonly refresh?: RefreshQuestions;
   readonly pick?: () => Promise<string | undefined>;
@@ -53,6 +55,7 @@ interface Row {
   readonly selection: string;
 }
 export interface ProjectLibrary {
+  readonly checks: readonly RecipeId[];
   questions(): RefreshQuestions | undefined;
   close(): Promise<void>;
   pick(req: IncomingMessage): Promise<{ projects: Row[]; index: number; selection: string | undefined } | null>;
@@ -87,6 +90,7 @@ export function projectLibrary(options: ProjectOptions, operator: string, live?:
   }
   let picking = false;
   return {
+    checks: options.checks ?? ['pytest'],
     questions: () => options.refresh ?? live?.session(),
     close: async () => live?.close(),
     async pick(req: IncomingMessage) {

@@ -111,7 +111,7 @@ ${TRIAGE_STYLE}</style>
         <button class="primary">Open approval</button>
       </form>
       <form class="conv-composer" id="conv-composer-form">
-        ${prepared ? '<div id="target-controls" class="conv-fields"><label>Python project<select class="conv-input" id="python-target" required disabled></select></label>' + (projects ? '<button id="add-project" type="button" class="primary" disabled>Add local project</button>' : '') + '<span id="target-workflows" role="status">Apply an operator token to load projects.</span></div>' : ''}
+        ${prepared ? '<div id="target-controls" class="conv-fields"><label>Python project<select class="conv-input" id="python-target" required disabled></select></label>' + (projects ? '<button id="discover-checks" type="button" hidden>Discover checks</button><div role="status" id="project-checks-report"></div><button id="add-project" type="button" class="primary" disabled>Add local project</button>' : '') + '<span id="target-workflows" role="status">Apply an operator token to load projects.</span></div>' : ''}
         ${auto ? '<div id="auto-controls" class="hidden"><label><input type="checkbox" id="auto-mode"> Auto</label> <span>Gemini classifies requests through an external service. Groq extracts repair details. Send can start a question or repair immediately.</span></div>' : ''}
         <div class="conv-fields hidden" id="conv-slice-fields"></div>
         <div class="conv-composer-row">
