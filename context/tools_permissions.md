@@ -25,7 +25,13 @@ UC-02 source and HTTP composition expose registered read-only repositories only.
 
 Read-only Git commands such as `git status`, `git diff`, `git log`, and `git show` are `ALLOWED` in the current workspace. `git commit` and `git push` require approval. Before a commit request, show the files, diff summary, verification status, and proposed message; approval applies only to that proposed state. A push request must name its remote and destination branch. Direct push to a protected main branch is `FORBIDDEN`.
 
+Studio task setup is a narrow host-only exception under [Phase 2](../specs/027-studio-task-checkpoints/contracts/decisions.md). An authenticated request to start a repair may create the admitted parentless baseline, a new private baseline ref under `refs/studio/` and one detached linked worktree with its own index. A host denial, uncertain identity, unsupported Git configuration or unsafe input blocks setup. Preparation and inspection alone grant no setup authority. Git objects remain discoverable in the shared local repository and a mirror push may publish private refs. Never send Git metadata, local history or host paths to an agent or runner. All other Git writes retain their existing requirements unless separately implemented and enforced.
+
+The [Phase 2 release](../specs/027-studio-task-checkpoints/contracts/decisions.md) permits the trusted Studio host to remove its own task worktree and exact private task refs after a confirmed receipt for the verified commit and requested destination or an authenticated discard of the current revision. Hold cleanup on uncertain ownership, active writers, changed files or a missing required permission. Preserve task summaries, approval and recovery records, UC-03 resources, developer Git metadata and published refs. This grants no agent Git access, branch deletion, push, PR creation or merge permission.
+
 The UC-03 MVP adds a workflow prerequisite to ordinary patch permission: human approval of the diagnosis and fix plan before production-code edits. Investigation may use permitted reads, searches, and reproduction commands, and may add a regression test demonstrating the failure. A material replan requires renewed approval before edits under the revised strategy. Plan approval does not waive action-specific approvals or forbidden-action rules. If a plan is rejected, wait for user feedback; do not autonomously generate alternatives. A user-requested material revision consumes the same replan allowance. These plan-specific rules supplement the general action rejection behavior below; see [ADR-0004](../docs/adr/0004-uc03-adaptive-workflow-and-replan-limit.md).
+
+With setup enabled, only an authenticated repair start may initialize Git in an existing project with admitted, nonempty Python source. Opening and preparation leave the selected folder unchanged. Recheck absence and ownership under exclusive setup control. Preserve existing metadata and developer staging, keep the original branch unborn and hold ambiguous or partial setup for reconciliation. No agent receives initialization authority.
 
 ## Approval-required actions
 
@@ -51,6 +57,10 @@ Existing tests are behavioral evidence. Do not delete or weaken them to make an 
 | Reviewer | Read-only: may inspect repository, diff, tests, and evidence and produce findings. May not patch, delete, commit, push, install dependencies, or execute arbitrary commands. |
 
 ## Failure and audit rules
+
+A trusted Studio task host with the [Phase 2 release](../specs/027-studio-task-checkpoints/contracts/decisions.md) may save admitted edits on its private checkpoint ref. Each save requires a current task binding, allowed paths, valid state and host permission. A coder may request a save. A checkpoint grants no permission to edit, dispatch the next action, publish or merge. Unreleased or ambiguous writes pause the task.
+
+Only a released Studio verification host may create one local verified repair on the task feature ref under `refs/studio/`. Require reproduction, current check evidence and permission for the exact task delta. Hold uncertain failures. Explicit policy can permit independently proven, unrelated baseline failures. Sensitive or unresolved behavior requires a separate bound commit decision. Rejection pauses work. This exception grants no publication or merge authority.
 
 A failed patch, timeout, rejected command, or missing file is evidence to diagnose within current authority, not permission to escalate. The runtime must validate tool arguments, enforce workspace and secret boundaries, prevent hidden test manipulation, preserve rejected-action decisions, and record tool and approval outcomes. Approval never overrides a `FORBIDDEN` decision.
 

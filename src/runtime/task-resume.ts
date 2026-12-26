@@ -1,0 +1,70 @@
+import { join } from 'node:path';
+import { writeFile, readdir } from 'node:fs/promises';
+import { digest, ensure } from './task-state.ts';
+import { readHistory, type History } from './task-history.ts';
+import { checkedPolicy } from './task-evidence.ts';
+import { reproduce } from './task-gates.ts';
+import { runAndVerify } from './task-runtime.ts';
+import type { TaskContext } from './task-save.ts';
+import { workflow, exhausted } from './task-journal.ts';
+import { stableInput } from './project-capture.ts';
+import type { ProjectOptions } from './project-library.ts';
+
+async function hold(ctx: TaskContext, h: History) {
+  if (h.progress.paused) return h.state.approval?.status;
+  if (h.state.budgets.some(b => b.reserved)) return 'settlement';
+  if (exhausted(h.state.budgets)) return 'exhausted';
+  if (h.event === 'handoff') return 'handoff';
+  if (!ctx.host.released || !ctx.host.resume) return 'permission';
+  const files = await readdir(ctx.location.folder);
+  if (files.some(n => ['review.json', 'decision.claim', 'decision.json', 'verified.intent.json', 'verified.json', 'resume-' + h.operationId + '.json'].includes(n))) return 'claimed';
+  const host = ctx.host.verification;
+  if (h.verification !== Boolean(host) || h.verification !== files.includes('reproduction.json')) return 'verification';
+  if (host) {
+    if (h.event === 'verification' || h.event === 'retry') return 'verification';
+    await reproduce(ctx, host, checkedPolicy(host), h.progress, false);
+  }
+  return undefined;
+}
+
+function revision(h: History) {
+  return digest([h.verification, h.operationId, h.progress.sequence, h.progress.tree, h.state, h.scope]);
+}
+
+interface Recovery {
+  readonly status: 'held' | 'recovered';
+  readonly reason: string | undefined;
+  readonly revision: string;
+  readonly taskId: string;
+  readonly sequence: number;
+  readonly next: string;
+  readonly budgets: History['state']['budgets'];
+  readonly diverged: boolean;
+}
+export async function recover(ctx: TaskContext, options: ProjectOptions): Promise<Recovery> {
+  const h = await readHistory(ctx, true);
+  const reason = await hold(ctx, h);
+  const current = await stableInput(ctx.project, ctx.current, options);
+  return {
+    status: reason ? 'held' : 'recovered',
+    reason,
+    revision: revision(h),
+    taskId: ctx.location.taskId,
+    sequence: h.progress.sequence,
+    next: h.state.next,
+    budgets: h.state.budgets,
+    diverged: digest(current) !== digest(ctx.setup.intent.input),
+  };
+}
+export async function resume(ctx: TaskContext, requested: string): Promise<Awaited<ReturnType<typeof runAndVerify>> | { status: 'held'; reason: 'permission' }> {
+  const h = await readHistory(ctx);
+  ensure(revision(h) === requested && !(await hold(ctx, h)));
+  const { taskId, folder } = ctx.location;
+  const run = await ctx.host.resume?.({ taskId, projectId: ctx.project.id, tree: h.progress.tree, operationId: h.operationId, state: structuredClone(h.state) });
+  ensure(run && ctx.host.released === true);
+  if (digest(workflow(run.state())) !== digest(h.state) || digest(run.scope) !== digest(h.scope) || run.authorize('resume', {}) !== true) return { status: 'held', reason: 'permission' };
+  const fresh = await readHistory(ctx);
+  ensure(revision(fresh) === requested && !(await hold(ctx, fresh)));
+  await writeFile(join(folder, 'resume-' + h.operationId + '.json'), requested, { flag: 'wx', flush: true, mode: 0o600 });
+  return runAndVerify(ctx, run, h.progress);
+}

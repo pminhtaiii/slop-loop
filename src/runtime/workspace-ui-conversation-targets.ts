@@ -1,3 +1,6 @@
+import { TASK_RETIRE_UI } from './task-retire-ui.ts';
+import { TASK_VERIFY_UI } from './task-verify-ui.ts';
+import { TASK_RECOVERY_UI } from './task-recovery-ui.ts';
 export const CONVERSATION_TARGETS = String.raw`
   var discover=byId("discover-checks"),report=byId("project-checks-report"),checkTarget;
   routes.projectChecks={method:"POST",path:"/api/conversations/projects/checks"};
@@ -117,6 +120,64 @@ export const CONVERSATION_TARGETS = String.raw`
     if(!hidden&&(!target||!(wf==="questions"&&auto?.checked?target.questions||target.repair:target[wf])))byId("conv-submit-btn").disabled=true;
   }
   var prepareButton, preparation, preparationTarget,readinessButton;
+  var startWorkspace,refreshWorkspace,workspaceNote,workspaceStatus,workspaceId,workspaceRequest;
+  var runTask,progressStatus,retryTask;
+  ${TASK_VERIFY_UI}
+  async function runAdmittedTask(){
+    var active=state,target=state.target,id=workspaceId;
+    if(!id||!target||active.preparing)return;
+    active.preparing=true;
+    renderPreparation(target);
+    retryTask=null;
+    progressStatus.textContent="Running repair with automatic checkpoints…";
+    var tick=++verificationEpoch;
+    setTimeout(function(){void readVerification(target,id,tick,null,true);},500);
+    try{
+      var result=await apiCall("taskProgress",{},{selection:target.selection,taskId:id});
+      if(active!==state||target!==state.target||id!==workspaceId)return;
+      if(result.status==="denied")retryTask=id;
+      drawVerification(result.verification);
+      if(result.verification?.retirement?.status==="retired")return;
+      progressStatus.textContent=result.verification?"Progress saved · "+result.sequence+" checkpoints.":result.status==="saved"?"Progress saved · "+result.sequence+" checkpoints. Verification is separate.":
+        result.reason==="prerequisite"?"The reported bug did not reproduce. Review the baseline and approve a new scope before changing prerequisites.":
+        result.status==="denied"?"Repair unavailable. Connect a permitted isolated runner.":"Repair paused. Check saved progress before continuing.";
+    }catch(_){
+      if(active===state&&target===state.target&&id===workspaceId)progressStatus.textContent="Progress unknown. Check task recovery before continuing.";
+    }finally{
+      if(verificationEpoch===tick)verificationEpoch++;
+      active.preparing=false;
+      renderPreparation(state.target);
+    }
+  }
+  async function inspectWorkspace(refresh){
+    var active=state,target=state.target;
+    if(!target||active.preparing)return;
+    active.preparing=true;
+    if(!refresh&&recoveryPanel){recoveryEpoch++;recoveryPanel.hidden=true;}
+    if(!refresh&&!workspaceRequest)workspaceRequest=crypto.randomUUID();
+    var key=refresh?{taskId:workspaceId}:{requestId:workspaceRequest};
+    renderPreparation(target);
+    workspaceStatus.textContent=refresh?"Checking for changes…":"Creating a private repair workspace…";
+    try{
+      var result=await apiCall("workspace",{},{selection:target.selection,...key});
+      if(active!==state||target!==state.target)return;
+      if(result.status==="isolated"){
+        if(workspaceId!==result.taskId)progressStatus.textContent="";
+        workspaceId=result.taskId;
+        workspaceRequest=null;
+        workspaceStatus.textContent="Isolated workspace ready · "+result.changedFiles+" agent changes."+
+          (result.diverged?" Checkout changed. The task baseline is unchanged.":"");
+      }else if(result.status==="changed"||result.status==="denied"){
+        workspaceRequest=null;
+        workspaceStatus.textContent=result.status==="changed"?"Files changed during setup. Pause edits and retry.":"Workspace creation is disabled by the host.";
+      }else workspaceStatus.textContent="Workspace paused. Check project files and Git configuration before retrying.";
+    }catch(_){
+      if(active===state&&target===state.target)workspaceStatus.textContent="Workspace status unknown. Retry to check the same request.";
+    }finally{
+      active.preparing=false;
+      renderPreparation(state.target);
+    }
+  }
   function renderPreparation(target){
     if(!prepareButton)return;
     var local=Boolean(target?.selection?.startsWith("local."));
@@ -124,9 +185,16 @@ export const CONVERSATION_TARGETS = String.raw`
 readinessButton.hidden=!local;
     if(target!==preparationTarget){
       preparationTarget=target;
+      workspaceId=workspaceRequest=null;
+      workspaceStatus.textContent=progressStatus.textContent="";
+      if(recoveryPanel)void findRepairs(target,++recoveryEpoch);
       preparation.textContent="";
     }
-    readinessButton.disabled=prepareButton.disabled=!local||state.preparing||state.pendingSubmit||state.picking;
+    syncVerification(target);syncDiscard();
+    startWorkspace.hidden=workspaceNote.hidden=!local;
+    runTask.hidden=!local||!workspaceId||!!progressStatus.textContent&&retryTask!==workspaceId;
+    refreshWorkspace.hidden=!local||!workspaceId;
+    runTask.disabled=startWorkspace.disabled=refreshWorkspace.disabled=readinessButton.disabled=prepareButton.disabled=!local||state.preparing||state.pendingSubmit||state.picking;
   }
   if(addProject){
     routes.prepare={method:"POST",path:"/api/conversations/projects/prepare"};
@@ -140,7 +208,24 @@ readinessButton.hidden=!local;
 readinessButton=h("button","","Check repair readiness");
 readinessButton.type="button";
 readinessButton.hidden=true;
-addProject.after(prepareButton,readinessButton,preparation);
+    routes.workspace={method:"POST",path:"/api/conversations/projects/task"};
+    startWorkspace=h("button","","Start isolated repair");
+    refreshWorkspace=h("button","","Refresh workspace");
+    startWorkspace.type=refreshWorkspace.type="button";
+    workspaceNote=h("small","","Task objects are visible in local Git and can remain after cleanup. A mirror push can publish task refs.");
+    workspaceStatus=h("span");
+    workspaceStatus.setAttribute("role","status");
+    startWorkspace.hidden=refreshWorkspace.hidden=workspaceNote.hidden=true;
+    startWorkspace.onclick=function(){void inspectWorkspace(false);};
+    refreshWorkspace.onclick=function(){void inspectWorkspace(true);};
+    routes.taskProgress={method:"POST",path:"/api/conversations/projects/progress"};
+    runTask=h("button","","Run admitted repair");
+    runTask.type="button";
+    runTask.hidden=true;
+    runTask.onclick=function(){void runAdmittedTask();};
+    progressStatus=h("span");
+    progressStatus.setAttribute("role","status");
+    addProject.after(prepareButton,readinessButton,preparation,startWorkspace,refreshWorkspace,workspaceNote,workspaceStatus,runTask,progressStatus);
 readinessButton.onclick=function(){void checkBaseline(crypto.randomUUID());};
 var captureMessages={
   expired:"This private input expired. Start a new preparation or check.",
@@ -208,4 +293,6 @@ async function checkBaseline(requestId,choice){
       }
     };
   }
+${TASK_RECOVERY_UI}
+${TASK_RETIRE_UI}
 `;

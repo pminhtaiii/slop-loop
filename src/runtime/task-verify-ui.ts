@@ -1,0 +1,58 @@
+/** Poll operator-bound verification while the task is active. Never send files, policy or evidence from the browser. */
+export const TASK_VERIFY_UI = String.raw`
+  var verifyPanel,verificationId,verificationEpoch=0;
+  if(addProject){
+    routes.taskVerify={method:"POST",path:"/api/conversations/projects/verify"};
+    verifyPanel=h("div");
+    verifyPanel.id="task-verification";
+    verifyPanel.setAttribute("role","status");
+    verifyPanel.hidden=true;
+    addProject.after(verifyPanel);
+  }
+  function drawVerification(result){
+    if(!verifyPanel)return;
+    clearEl(verifyPanel);
+    verifyPanel.hidden=!result;
+    if(!result)return;
+    if(result.retirement?.status==="retired"){showRetired(result.retirement);return;}
+    var title={checking:"Verifying repair…",approval:"Approval needed for this commit.",committed:"Verified repair committed.",rejected:"Commit rejected. Task paused.",held:"Evidence or permission changed. Commit paused."}[result.status];
+    verifyPanel.append(h("span","",title||"Verification paused."));
+    if(typeof result.passed==="number"){
+      verifyPanel.append(h("div","",result.passed+" passed · "+result.failed+" failed"));
+      (result.unrelated||[]).forEach(function(test){
+        verifyPanel.append(h("div","","Unrelated baseline failure · "+test+" · left unchanged."));
+      });
+    }
+    if(result.status!=="approval")return;
+    result.changes.forEach(function(change){verifyPanel.append(h("div","",change.kind+" "+change.path));});
+    verifyPanel.append(h("div","","Proposed message: "+result.message));
+    ["approve","reject"].forEach(function(action){
+      var button=h("button","",action==="approve"?"Approve verified commit":"Reject verified commit");
+      button.type="button";
+      button.onclick=function(){
+        clearEl(verifyPanel);
+        verifyPanel.textContent="Checking decision…";
+        void readVerification(state.target,workspaceId,++verificationEpoch,{decision:action,binding:result.binding});
+      };
+      verifyPanel.append(button);
+    });
+  }
+  async function readVerification(target,id,tick,decision,poll){
+    if(!target||!id||tick!==verificationEpoch||state.target!==target||id!==workspaceId)return;
+    try{
+      var value=await apiCall("taskVerify",{},{selection:target.selection,taskId:id,...(poll?{watch:true}:decision)});
+      if(tick!==verificationEpoch||state.target!==target||id!==workspaceId)return;
+      if(poll?value.status==="checking":decision||value.status!=="held")drawVerification(value);
+    }catch(_){
+      if(decision&&tick===verificationEpoch)drawVerification({status:"held"});
+    }
+    if(poll&&tick===verificationEpoch)setTimeout(function(){void readVerification(target,id,tick,null,true);},500);
+  }
+  function syncVerification(target){
+    if(!verifyPanel||verificationId===workspaceId)return;
+    verificationId=workspaceId;
+    verificationEpoch++;
+    drawVerification(null);
+    if(workspaceId&&progressStatus.textContent)void readVerification(target,workspaceId,verificationEpoch);
+  }
+`;
