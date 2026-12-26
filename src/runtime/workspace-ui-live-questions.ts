@@ -169,6 +169,7 @@ export async function createLiveUc02Upstream(options: {
   readonly excerpts?: StudioExcerpts | undefined;
   readonly repoRoot: string;
   readonly storeRoot: string;
+  readonly disposableState?: boolean;
   readonly operatorToken: string;
   readonly allowedOrigins?: readonly string[];
   readonly artifactOverrides?: LiveUc02ArtifactOverrides;
@@ -187,7 +188,7 @@ export async function createLiveUc02Upstream(options: {
   const hostTier = artifactResolution.mode === 'host' ? ('host' as const) : ('controlled' as const);
   const repositoryId = 'workspace';
   const repoDigest = createHash('sha256').update(options.repoRoot).digest('hex').slice(0, 16);
-  const stateDir = join(tmpdir(), 'slop-loop-uc02-live', repoDigest);
+  const stateDir = options.disposableState ? options.storeRoot : join(tmpdir(), 'slop-loop-uc02-live', repoDigest);
 
   let initPromise: Promise<{ readonly service: QuestionService; readonly close: () => Promise<void> } | { readonly error: string }> | undefined;
   let initialized: { readonly service: QuestionService; readonly close: () => Promise<void> } | undefined;

@@ -1,11 +1,56 @@
 export const CONVERSATION_TARGETS = String.raw`
+  var discover=byId("discover-checks"),report=byId("project-checks-report"),checkTarget;
+  routes.projectChecks={method:"POST",path:"/api/conversations/projects/checks"};
+  if(discover)discover.onclick=async function(){
+    var target=state.target;
+    discover.disabled=true;
+    report.textContent="Looking for supported checks…";
+    try{
+      var result=await apiCall("projectChecks",{},{selection:target.selection});
+      if(target!==state.target)return;
+      report.textContent=result.status==="missing"?"No supported check found. For pytest, add a [pytest] section to pytest.ini.":
+        result.status==="conflict"?"Equally ranked checks. A choice is needed only for repair.":"Preferred check: "+result.candidates[0].id;
+      result.candidates.forEach(function(item){
+        report.appendChild(h("div","",item.id+" (unvalidated) · "+item.sources.join(", ")));
+      });
+    }catch(_){
+      if(target===state.target)report.textContent="Checks unavailable. Select the project again and retry.";
+    }finally{
+      discover.disabled=false;
+    }
+  };
+  if(typeof SAFE_CLIENT_MESSAGES_VI!=="undefined"){
+    SAFE_CLIENT_MESSAGES_VI["Question refused. Choose an eligible project and try again."]="Current source or question service unavailable. Try again.";
+    SAFE_CLIENT_MESSAGES_VI["Choose a readable Python Git checkout with a commit."]="Choose a readable Python Git checkout with a commit.";
+    SAFE_CLIENT_MESSAGES_VI["Project selection expired. Choose a project again."]="Project selection expired. Choose a project again.";
+  }
   var picker=byId("python-target");
+  if(byId("add-project")){
+    var unavailable="Project unavailable. Select it again or use Add local project to locate the checkout.";
+    if(typeof SAFE_OWNER_MESSAGES_VI!=="undefined")SAFE_OWNER_MESSAGES_VI.TARGET_UNAVAILABLE=unavailable;
+    if(typeof SAFE_CLIENT_MESSAGES_VI!=="undefined")SAFE_CLIENT_MESSAGES_VI[unavailable]=unavailable;
+  }
   routes.targets={method:"GET",path:"/api/conversations/targets"};
-  var expiryTimer;
-  async function loadTargets(){
+  var expiryTimer,addProject=byId("add-project"),knownTargets=[],loading=0;
+  routes.projects={method:"POST",path:"/api/conversations/projects"};
+  if(addProject)addProject.onclick=async function(){
+    var active=state;
+    active.picking=true;active.error=null;renderAll();
+    try{
+      var picked=await apiCall("projects",{},{});
+      if(picked&&active===state)await loadTargets(picked);
+    }catch(_){
+      active.error="Choose a readable Python Git checkout with a commit.";
+    }finally{
+      active.picking=false;
+      if(active===state)renderAll();
+    }
+  };
+  async function loadTargets(picked){
     clearTimeout(expiryTimer);
     if(!picker)return;
     var active=state;
+    var request=++loading;
     state.target=null;
     picker.disabled=true;
     clearEl(picker);
@@ -13,7 +58,9 @@ export const CONVERSATION_TARGETS = String.raw`
     renderTargets();
     if(!memToken)return;
     try{
-      var rows=await apiCall("targets",{});
+      var rows=picked?knownTargets.filter(function(r){return !r.selection.startsWith("local.");}).concat(picked.projects):await apiCall("targets",{});
+      if(request!==loading)return;
+      knownTargets=rows;
       if(active!==state)return;
       ["Local","Demo"].forEach(function(group){
         var opt=h("optgroup");
@@ -23,6 +70,12 @@ export const CONVERSATION_TARGETS = String.raw`
         });
         if(opt.children.length)picker.appendChild(opt);
       });
+      if(picked){
+        cancelAuto();
+        if(state.workflow==="repair")sliceHandlers.repair.cancelDescription(ctx);
+        state.target=picked.projects[picked.index];
+        picker.value=state.target.selection;
+      }
       picker.disabled=!rows.length;
       if(rows.length)expiryTimer=setTimeout(function(){
         if(active!==state)return;
@@ -46,13 +99,113 @@ export const CONVERSATION_TARGETS = String.raw`
   function renderTargets(){
     if(!picker)return;
     var wf=state.workflow, target=state.target;
+    renderPreparation(target);
     var active=wf==="questions"&&state.questions.sessionId&&!state.questions.expired;
     var hidden=(wf!=="questions"&&wf!=="repair")||Boolean(active);
     byId("target-controls").classList.toggle("hidden",hidden);
+    if(discover){
+      discover.hidden=!target?.selection?.startsWith("local.");
+      if(checkTarget!==target)report.textContent="";
+      checkTarget=target;
+    }
     picker.required=!hidden;
-    picker.disabled=hidden||picker.options.length<2||state.pendingSubmit;
+    picker.disabled=hidden||picker.options.length<2||state.pendingSubmit||state.picking;
+    if(addProject)addProject.disabled=!memToken||state.pendingSubmit||state.picking;
+    if(state.picking)byId("conv-submit-btn").disabled=true;
     byId("target-workflows").textContent=target?"Supports: "+[target.questions&&"Ask codebase",target.repair&&"Fix bug"].filter(Boolean).join(", "):
-      !memToken?"Apply an operator token to load projects.":picker.options.length<2?"No prepared projects are available.":"Choose a project.";
+      !memToken?"Apply an operator token to load projects.":picker.options.length<2?addProject?"Add a Python Git checkout.":"No prepared projects are available.":"Choose a project.";
     if(!hidden&&(!target||!(wf==="questions"&&auto?.checked?target.questions||target.repair:target[wf])))byId("conv-submit-btn").disabled=true;
+  }
+  var prepareButton, preparation, preparationTarget,readinessButton;
+  function renderPreparation(target){
+    if(!prepareButton)return;
+    var local=Boolean(target?.selection?.startsWith("local."));
+    prepareButton.hidden=!local;
+readinessButton.hidden=!local;
+    if(target!==preparationTarget){
+      preparationTarget=target;
+      preparation.textContent="";
+    }
+    readinessButton.disabled=prepareButton.disabled=!local||state.preparing||state.pendingSubmit||state.picking;
+  }
+  if(addProject){
+    routes.prepare={method:"POST",path:"/api/conversations/projects/prepare"};
+    prepareButton=h("button");
+    prepareButton.type="button";
+    prepareButton.hidden=true;
+    prepareButton.textContent="Prepare repair";
+    preparation=h("span");
+    preparation.setAttribute("role","status");
+    routes.readiness={method:"POST",path:"/api/conversations/projects/readiness"};
+readinessButton=h("button","","Check repair readiness");
+readinessButton.type="button";
+readinessButton.hidden=true;
+addProject.after(prepareButton,readinessButton,preparation);
+readinessButton.onclick=function(){void checkBaseline(crypto.randomUUID());};
+var captureMessages={
+  expired:"This private input expired. Start a new preparation or check.",
+  busy:"All capture slots are busy. Wait for an active request to finish and retry.",
+  capacity:"Studio reached its request limit. Ask the operator to reconcile pending runs and restart Studio."
+};
+async function checkBaseline(requestId,choice){
+ var active=state,target=state.target;
+ if(!target||active.preparing)return;
+ active.preparing=true;
+ renderPreparation(target);
+ preparation.textContent="Checking the captured input in isolation…";
+ var messages={
+  unconfigured:"The isolated runner is not configured. Ask the operator to connect one.",
+  docker:"Docker unavailable. Ask the operator to restore isolated checks.",
+  input:"A required input is missing. Provide a safe substitute without credentials.",
+  missing:"No supported check found. Configure a supported test suite.",
+  conflict:"Choose one check for this captured input.",
+  empty:"No tests collected. Check test discovery.",
+  startup:"Check failed to start. Check the isolated test setup.",
+  timeout:"Check timed out. Ask the operator to review the run.",
+  denied:"Check not authorized.",
+  held:"Preparation paused. Check project files and runner access.",
+  changed:"Files changed during preparation. Pause edits and retry.",
+  unknown:"Dispatch uncertain. Ask the operator to reconcile the run before retrying."
+ };
+ try{
+  var result=await apiCall("readiness",{},{selection:target.selection,requestId:requestId,choice:choice});
+  if(active!==state||target!==state.target)return;
+  preparation.textContent=captureMessages[result.status]||messages[result.status]||messages.unknown;
+  if(result.status==="passed"||result.status==="assertions-failed"){
+   preparation.textContent=result.recipe+(result.status==="passed"?" passed":" ran with failing assertions")+" ("+result.collected+" tests). Runnable for this captured input only. No fix attempted.";
+  }
+  if(result.status==="conflict")result.choices.forEach(function(id){
+   var use=h("button","","Use "+id);
+   use.type="button";
+   use.onclick=function(){void checkBaseline(requestId,id);};
+   preparation.appendChild(use);
+  });
+ }catch(_){
+  if(active===state&&target===state.target)preparation.textContent=messages.unknown;
+ }finally{
+  active.preparing=false;
+  renderPreparation(state.target);
+ }
+}
+    prepareButton.onclick=async function(){
+      var active=state,target=state.target;
+      if(!target||active.preparing)return;
+      active.preparing=true;
+      renderPreparation(target);
+      preparation.textContent="Preparing private input…";
+      var message="Preparation paused. Resolve conflicts or provide safe, readable project files and retry.";
+      try{
+        var result=await apiCall("prepare",{},{selection:target.selection,requestId:crypto.randomUUID()});
+        if(captureMessages[result.status])message=captureMessages[result.status];
+        if(result.status==="prepared")message="Private input prepared. No checks have run.";
+        if(result.status==="changed")message="Files changed during preparation. Pause edits and retry.";
+      }catch(_){
+        message="Preparation paused. Select the project again and retry.";
+      }finally{
+        active.preparing=false;
+        if(active===state&&state.target===target)preparation.textContent=message;
+        renderPreparation(state.target);
+      }
+    };
   }
 `;

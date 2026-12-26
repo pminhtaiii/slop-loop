@@ -1,0 +1,40 @@
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { captureFixture } from './project-capture.fixture.ts';
+import { token } from './project-library.fixture.ts';
+const { chromium } = createRequire(import.meta.url)('playwright');
+const browser = await chromium.launch({ channel: 'chrome' });
+const f = await captureFixture();
+try {
+  const page = await browser.newPage({ viewport: { width: 390, height: 850 } });
+  page.setDefaultTimeout(12000);
+  await page.goto(f.url);
+  if (!(await page.isVisible('#conv-token-input'))) await page.click('#conv-operator summary');
+  await page.fill('#conv-token-input', token);
+  await page.click('#conv-btn-token');
+  await page.getByRole('button', { name: 'Add local project' }).click();
+  const prepare = page.getByRole('button', { name: 'Prepare repair' });
+  await prepare.waitFor();
+  f.save('main.py', 'saved');
+  f.save('.env', 'EXCLUDED_CANARY');
+  await prepare.click();
+  await page.getByText(/Private input prepared/).waitFor();
+  assert.equal(f.snapshots[0].working['main.py'], 'saved');
+  assert.equal(await page.locator('#target-controls input[type=checkbox]').count(), 0);
+  f.save('main.py', "password='EXCLUDED_CANARY'");
+  await prepare.click();
+  await page.getByText(/Preparation paused/).waitFor();
+  let count = 0;
+  f.save('main.py', 'safe');
+  f.control.edit = () => f.save('main.py', String(++count));
+  await prepare.click();
+  await page.getByText(/Files changed/).waitFor();
+  assert.equal(count, 2);
+  assert.equal(f.snapshots.length, 1);
+  assert.deepEqual(f.calls, []);
+  assert.doesNotMatch((await page.locator('body').innerText()) + JSON.stringify(f.snapshots), /EXCLUDED_CANARY|studio-capture-/);
+  console.log('Passed private preparation, protected input hold and repeated edit hold without dispatch.');
+} finally {
+  await browser.close();
+  await f.close();
+}
