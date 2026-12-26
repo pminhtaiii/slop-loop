@@ -30,6 +30,7 @@ const maxRepairs = 3;
 const usage = `Usage: node scripts/agents/pr-workflow.mjs <preflight|publish|status|ready|repair|watch|record-app-state|record-review|record-verification|complete|prepare-next> [--root <checkout>]
 preflight fetches origin/main and reports freshness, naming, dirty paths, and diff size; it never publishes.
 publish requires --body-file <file> and --summary <short summary>; defaults to automatic path selection. Documentation and contributor-helper-only changes skip local gates; --mode full forces them. --mode push-only --reason <rationale> explicitly skips local gates; its reason is provenance, not an authorization receipt.
+publish sends no CodeRabbit request unless --request-review is supplied. --skip-review-request remains compatible.
 repair requires --reason <diagnosed finding>. At most three repair rounds per PR.
 record-app-state requires --receipt <app list_thread_pull_requests JSON>.
 record-review requires --receipt <two-axis review JSON naming base, head, two axes and their report files>.
@@ -52,7 +53,7 @@ export async function runWorkflow(args, dependencies = {}) {
   const allowed = {
     preflight: ['root'],
     'prepare-next': ['root', 'branch'],
-    publish: ['root', 'base', 'body-file', 'summary', 'skip-review-request', 'mode', 'reason'],
+    publish: ['root', 'base', 'body-file', 'summary', 'skip-review-request', 'request-review', 'mode', 'reason'],
     status: ['root'],
     'record-app-state': ['root', 'receipt'],
     'record-review': ['root', 'receipt'],
@@ -68,7 +69,7 @@ export async function runWorkflow(args, dependencies = {}) {
     const option = rest[index],
       name = option.slice(2);
     if (!option.startsWith('--') || !allowed[command].includes(name) || Object.hasOwn(values, name)) throw new Error(usage);
-    if (name === 'skip-review-request') {
+    if (name === 'skip-review-request' || name === 'request-review') {
       values[name] = true;
       index += 1;
       continue;
@@ -85,6 +86,7 @@ export async function runWorkflow(args, dependencies = {}) {
   if ((command === 'publish' && !values['body-file']) || (command === 'repair' && !values.reason?.trim())) throw new Error(usage);
   if (command === 'publish' && !validSummary(values.summary)) throw new Error('Provide --summary with 1–80 characters on one line, without surrounding whitespace.');
   if (command === 'publish') {
+    if (values['request-review'] && values['skip-review-request']) throw new Error('Conflicting review request flags.');
     const parsed = publicationMode(values);
     values.publication = { requestedMode: values.mode ?? 'auto', reason: parsed.reason };
   }

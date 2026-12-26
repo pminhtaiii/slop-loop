@@ -45,8 +45,8 @@ test('publication uses the validated body snapshot even if its file changes duri
 
 test('publishing is gated and repeatable; repair count survives new publishes and stops at three', async t => {
   const f = await checkout(t);
-  await f.run('publish', '--body-file', f.body);
-  await f.run('publish', '--body-file', f.body);
+  await f.run('publish', '--body-file', f.body, '--request-review');
+  await f.run('publish', '--body-file', f.body, '--request-review');
   assert.equal(f.calls.filter(call => call[0] === 'gh' && call[1] === 'pr' && call[2] === 'create').length, 1);
   for (const call of f.calls.filter(call => call[0] === 'gh' && call[1] === 'pr' && ['create', 'edit'].includes(call[2]))) {
     assert.equal(call[call.indexOf('--title') + 1], 'feat/010-tooling-example: add the example workflow');
@@ -56,7 +56,7 @@ test('publishing is gated and repeatable; repair count survives new publishes an
   const saved = JSON.parse(await readFile(savedPath, 'utf8'));
   delete saved.requestedReviewHead;
   await writeFile(savedPath, JSON.stringify(saved));
-  await f.run('publish', '--body-file', f.body);
+  await f.run('publish', '--body-file', f.body, '--request-review');
   assert.equal(f.calls.filter(call => call[0] === 'gh' && call[2] === 'comment').length, 1, 'recover a successful comment response without a duplicate request');
   assert.equal((await f.run('ready')).status, 'AWAITING_HUMAN_MERGE');
   assert.equal((await f.run('status')).status, 'AWAITING_HUMAN_MERGE');
@@ -85,7 +85,7 @@ test('publishing is gated and repeatable; repair count survives new publishes an
   assert.equal(new Set(record.repairRounds.map(round => round.head)).size, 3);
 });
 
-test('publish can skip only the automatic review request', async t => {
+test('publish skips review by default and supports explicit opt-in after a skipped request', async t => {
   const f = await checkout(t);
   const published = await f.run('publish', '--body-file', f.body, '--skip-review-request');
 
@@ -108,5 +108,11 @@ test('publish can skip only the automatic review request', async t => {
   assert.equal(JSON.parse(await readFile(recordPath, 'utf8')).requestedReviewHead, undefined);
 
   await f.run('publish', '--body-file', f.body);
-  assert.equal(f.calls.filter(call => call[0] === 'gh' && call[1] === 'pr' && call[2] === 'comment').length, 1, 'the default still requests review on a later publish');
+  assert.equal(f.calls.filter(call => call[2] === 'comment').length, 0);
+  await assert.rejects(f.run('publish', '--body-file', f.body, '--request-review', '--skip-review-request'), /Conflicting/);
+  await f.run('publish', '--body-file', f.body, '--request-review');
+  assert.equal(f.calls.filter(call => call[2] === 'comment').length, 1);
+  await f.advance();
+  await f.run('publish', '--body-file', f.body);
+  assert.equal(f.calls.filter(call => call[2] === 'comment').length, 1);
 });

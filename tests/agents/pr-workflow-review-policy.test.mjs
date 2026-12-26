@@ -70,7 +70,7 @@ test('first completed review is chronological, includes resolved/outdated roots,
   assert.deepEqual({ reviews, threads }, before);
 });
 
-test('one additional review clears the advice only when it adds no new actionable root findings', () => {
+test('a follow-up with findings requires fixes without requesting a third review', () => {
   const reviews = [review('1'), review('2')];
   const threads = Array.from({ length: 6 }, () => thread('1', 'Minor'));
   assert.equal(reviewPolicy({ reviewableLines: 1000, reviews: reviews.slice(0, 1), threads }).decision, 'SECOND_REVIEW');
@@ -78,8 +78,9 @@ test('one additional review clears the advice only when it adds no new actionabl
   assert.equal(reviewPolicy({ reviewableLines: 1000, reviews, threads }).decision, 'MERGE_AFTER_FIXES');
   threads.push(thread('2', 'Minor'));
   const policy = reviewPolicy({ reviewableLines: 1000, reviews: [...reviews, review('3')], threads });
-  assert.equal(policy.decision, 'SECOND_REVIEW');
-  assert.equal(policy.secondReviewNeeded, true);
+  assert.equal(policy.decision, 'MANUAL_REVIEW');
+  assert.equal(policy.secondReviewNeeded, false);
+  assert.equal(policy.suggestedRequests, 0);
   assert.match(policy.reason, /No third review is required/);
 });
 
@@ -135,4 +136,47 @@ test('status and its JSON summary expose advisory policy without changing readin
   const missing = await f.run('status');
   assert.equal(missing.status, 'READY_FOR_HUMAN');
   assert.equal(missing.reviewPolicy.decision, 'MERGE_WITHOUT_REVIEW');
+});
+
+test('current generated headers read the first severity badge only', () => {
+  const threads = ['Minor', 'Trivial', 'Major', 'Unknown'].map(label =>
+    thread('1', '', {
+      body: '<!-- coderabbit-ai-generated:v1 -->\r\n\r\n**<picture><img alt=""></picture> ' + label + '** · **<picture></picture> Minor**\nMinor fix',
+    }),
+  );
+  const policy = reviewPolicy({ reviewableLines: 1100, reviews: [review('1')], threads });
+  assert.equal(policy.firstReview.minor, 2);
+  assert.equal(policy.firstReview.nonMinor, 2);
+  assert.equal(reviewPolicy({ reviewableLines: 1100, reviews: [review('1')], threads: threads.slice(0, 2) }).suggestedRequests, 0);
+});
+
+test('surface summary-only architecture feedback without counting duplicate inline findings', () => {
+  assert.match(query, /submittedAt body/);
+  const body = '## Review comments\n\n#### Architecture Findings\n\nCheck owner identity.';
+  const first = review('1', { body });
+  const threads = [thread('1', 'Major')];
+  const initial = reviewPolicy({ reviewableLines: 1100, reviews: [first], threads });
+  assert.deepEqual(initial.architectureReviews, ['1']);
+  assert.equal(initial.firstReview.findings, 1);
+  assert.equal(initial.suggestedRequests, 1);
+  const policy = reviewPolicy({ reviewableLines: 1100, reviews: [first, review('2', { body })], threads });
+  assert.deepEqual(policy.architectureReviews, ['1', '2']);
+  assert.equal(policy.decision, 'MANUAL_REVIEW');
+  assert.match(policy.reason, /follow-up contains architecture feedback/);
+  const reply = reviewPolicy({ reviewableLines: 1100, reviews: [first, review('2', { body: '' })], threads });
+  assert.equal(reply.reviewRounds, 1);
+  assert.equal(reply.decision, 'SECOND_REVIEW');
+  assert.equal(policy.suggestedRequests, 0);
+});
+
+test('suggest only the next request at each size boundary', () => {
+  for (const [lines, before, afterMajor] of [
+    [250, 0, 0],
+    [251, 1, 0],
+    [1000, 1, 0],
+    [1001, 1, 1],
+  ]) {
+    assert.equal(reviewPolicy({ reviewableLines: lines }).suggestedRequests, before);
+    assert.equal(evaluate(lines, ['Major']).suggestedRequests, afterMajor);
+  }
 });
