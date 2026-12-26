@@ -74,7 +74,7 @@ export function studioProjects(
         void openProject(req, res, projects).catch(() => sendJson(res, 400, { ok: false, error: 'INVALID_PROJECT' }));
         return true;
       }
-      if (!capture || path !== '/api/conversations/projects/prepare') return false;
+      if (!capture || (path !== '/api/conversations/projects/prepare' && path !== '/api/conversations/projects/readiness')) return false;
       void capture(req, res).catch(() => sendJson(res, 200, { ok: true, result: { status: 'held' } }));
       return true;
     },

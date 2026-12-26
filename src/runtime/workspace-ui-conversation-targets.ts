@@ -116,16 +116,17 @@ export const CONVERSATION_TARGETS = String.raw`
       !memToken?"Apply an operator token to load projects.":picker.options.length<2?addProject?"Add a Python Git checkout.":"No prepared projects are available.":"Choose a project.";
     if(!hidden&&(!target||!(wf==="questions"&&auto?.checked?target.questions||target.repair:target[wf])))byId("conv-submit-btn").disabled=true;
   }
-  var prepareButton, preparation, preparationTarget;
+  var prepareButton, preparation, preparationTarget,readinessButton;
   function renderPreparation(target){
     if(!prepareButton)return;
     var local=Boolean(target?.selection?.startsWith("local."));
     prepareButton.hidden=!local;
+readinessButton.hidden=!local;
     if(target!==preparationTarget){
       preparationTarget=target;
       preparation.textContent="";
     }
-    prepareButton.disabled=!local||state.preparing||state.pendingSubmit||state.picking;
+    readinessButton.disabled=prepareButton.disabled=!local||state.preparing||state.pendingSubmit||state.picking;
   }
   if(addProject){
     routes.prepare={method:"POST",path:"/api/conversations/projects/prepare"};
@@ -135,7 +136,51 @@ export const CONVERSATION_TARGETS = String.raw`
     prepareButton.textContent="Prepare repair";
     preparation=h("span");
     preparation.setAttribute("role","status");
-    addProject.after(prepareButton,preparation);
+    routes.readiness={method:"POST",path:"/api/conversations/projects/readiness"};
+readinessButton=h("button","","Check repair readiness");
+readinessButton.type="button";
+readinessButton.hidden=true;
+addProject.after(prepareButton,readinessButton,preparation);
+readinessButton.onclick=function(){void checkBaseline(crypto.randomUUID());};
+async function checkBaseline(requestId,choice){
+ var active=state,target=state.target;
+ if(!target||active.preparing)return;
+ active.preparing=true;
+ renderPreparation(target);
+ preparation.textContent="Checking the captured input in isolation…";
+ var messages={
+  docker:"Docker unavailable. Ask the operator to restore isolated checks.",
+  input:"A required input is missing. Provide a safe substitute without credentials.",
+  missing:"No supported check found. Configure a supported test suite.",
+  conflict:"Choose one check for this captured input.",
+  empty:"No tests collected. Check test discovery.",
+  startup:"Check failed to start. Check the isolated test setup.",
+  timeout:"Check timed out. Ask the operator to review the run.",
+  denied:"Check not authorized.",
+  held:"Preparation paused. Check project files and runner access.",
+  changed:"Files changed during preparation. Pause edits and retry.",
+  unknown:"Dispatch uncertain. Ask the operator to reconcile the run before retrying."
+ };
+ try{
+  var result=await apiCall("readiness",{},{selection:target.selection,requestId:requestId,choice:choice});
+  if(active!==state||target!==state.target)return;
+  preparation.textContent=messages[result.status]||messages.unknown;
+  if(result.status==="passed"||result.status==="assertions-failed"){
+   preparation.textContent=result.recipe+(result.status==="passed"?" passed":" ran with failing assertions")+" ("+result.collected+" tests). Runnable for this captured input only. No fix attempted.";
+  }
+  if(result.status==="conflict")result.choices.forEach(function(id){
+   var use=h("button","","Use "+id);
+   use.type="button";
+   use.onclick=function(){void checkBaseline(requestId,id);};
+   preparation.appendChild(use);
+  });
+ }catch(_){
+  if(active===state&&target===state.target)preparation.textContent=messages.unknown;
+ }finally{
+  active.preparing=false;
+  renderPreparation(state.target);
+ }
+}
     prepareButton.onclick=async function(){
       var active=state,target=state.target;
       if(!target||active.preparing)return;

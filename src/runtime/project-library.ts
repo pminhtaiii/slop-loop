@@ -9,7 +9,9 @@ import { inspectCheckout, readRegular, type Checkout } from './project-source.ts
 import type { IncomingMessage } from 'node:http';
 
 import type { ProjectSnapshot } from './project-snapshot.ts';
+import type { BaselineHost } from './project-readiness.ts';
 export interface ProjectOptions {
+  readonly baseline?: BaselineHost;
   readonly beforeCompare?: () => void;
   readonly onCapture?: (input: ProjectSnapshot) => void;
   readonly checks?: readonly RecipeId[];
