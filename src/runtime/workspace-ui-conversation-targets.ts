@@ -1,11 +1,34 @@
 export const CONVERSATION_TARGETS = String.raw`
+  SAFE_CLIENT_MESSAGES_VI["Question refused. Choose an eligible project and try again."]="Current source or question service unavailable. Try again.";
+  SAFE_CLIENT_MESSAGES_VI["Choose a readable Python Git checkout with a commit."]="Choose a readable Python Git checkout with a commit.";
+  SAFE_CLIENT_MESSAGES_VI["Project selection expired. Choose a project again."]="Project selection expired. Choose a project again.";
   var picker=byId("python-target");
+  if(byId("add-project")){
+    var unavailable="Project unavailable. Select it again or use Add local project to locate the checkout.";
+    SAFE_OWNER_MESSAGES_VI.TARGET_UNAVAILABLE=unavailable;
+    SAFE_CLIENT_MESSAGES_VI[unavailable]=unavailable;
+  }
   routes.targets={method:"GET",path:"/api/conversations/targets"};
-  var expiryTimer;
-  async function loadTargets(){
+  var expiryTimer,addProject=byId("add-project"),knownTargets=[],loading=0;
+  routes.projects={method:"POST",path:"/api/conversations/projects"};
+  if(addProject)addProject.onclick=async function(){
+    var active=state;
+    active.picking=true;active.error=null;renderAll();
+    try{
+      var picked=await apiCall("projects",{},{});
+      if(picked&&active===state)await loadTargets(picked);
+    }catch(_){
+      active.error="Choose a readable Python Git checkout with a commit.";
+    }finally{
+      active.picking=false;
+      if(active===state)renderAll();
+    }
+  };
+  async function loadTargets(picked){
     clearTimeout(expiryTimer);
     if(!picker)return;
     var active=state;
+    var request=++loading;
     state.target=null;
     picker.disabled=true;
     clearEl(picker);
@@ -13,7 +36,9 @@ export const CONVERSATION_TARGETS = String.raw`
     renderTargets();
     if(!memToken)return;
     try{
-      var rows=await apiCall("targets",{});
+      var rows=picked?knownTargets.filter(function(r){return !r.selection.startsWith("local.");}).concat(picked.projects):await apiCall("targets",{});
+      if(request!==loading)return;
+      knownTargets=rows;
       if(active!==state)return;
       ["Local","Demo"].forEach(function(group){
         var opt=h("optgroup");
@@ -23,6 +48,12 @@ export const CONVERSATION_TARGETS = String.raw`
         });
         if(opt.children.length)picker.appendChild(opt);
       });
+      if(picked){
+        cancelAuto();
+        if(state.workflow==="repair")sliceHandlers.repair.cancelDescription(ctx);
+        state.target=picked.projects[picked.index];
+        picker.value=state.target.selection;
+      }
       picker.disabled=!rows.length;
       if(rows.length)expiryTimer=setTimeout(function(){
         if(active!==state)return;
@@ -50,9 +81,11 @@ export const CONVERSATION_TARGETS = String.raw`
     var hidden=(wf!=="questions"&&wf!=="repair")||Boolean(active);
     byId("target-controls").classList.toggle("hidden",hidden);
     picker.required=!hidden;
-    picker.disabled=hidden||picker.options.length<2||state.pendingSubmit;
+    picker.disabled=hidden||picker.options.length<2||state.pendingSubmit||state.picking;
+    if(addProject)addProject.disabled=!memToken||state.pendingSubmit||state.picking;
+    if(state.picking)byId("conv-submit-btn").disabled=true;
     byId("target-workflows").textContent=target?"Supports: "+[target.questions&&"Ask codebase",target.repair&&"Fix bug"].filter(Boolean).join(", "):
-      !memToken?"Apply an operator token to load projects.":picker.options.length<2?"No prepared projects are available.":"Choose a project.";
+      !memToken?"Apply an operator token to load projects.":picker.options.length<2?addProject?"Add a Python Git checkout.":"No prepared projects are available.":"Choose a project.";
     if(!hidden&&(!target||!(wf==="questions"&&auto?.checked?target.questions||target.repair:target[wf])))byId("conv-submit-btn").disabled=true;
   }
 `;

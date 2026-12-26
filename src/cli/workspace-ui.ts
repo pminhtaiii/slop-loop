@@ -1,3 +1,5 @@
+import type { ProjectOptions } from '../runtime/project-library.ts';
+import { studioProjects } from '../runtime/project-routes.ts';
 import { threadPage } from '../runtime/thread-page.ts';
 import { issueThreads } from '../runtime/issue-pilot-thread.ts';
 import { issueActivity } from '../runtime/issue-pilot-activity.ts';
@@ -10,18 +12,18 @@ import { createStudioExcerpts } from '../runtime/studio-question-excerpts.ts';
 /** Loopback Studio documents, authenticated local operations and console proxy. */
 import { createIntake } from '../runtime/studio-intake.ts';
 import type { IntakeProvider } from '../runtime/studio-intake-provider.ts';
-import { createTargetRegistry, type StudioTargets } from '../runtime/studio-targets.ts';
+import type { StudioTargets } from '../runtime/studio-targets.ts';
 import { resolveTriageTarget } from '../runtime/workspace-ui-target.ts';
 import { resolveCanonicalPath } from '../runtime/uc01-http-support.ts';
 import { randomBytes } from 'node:crypto';
 import { statSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { resolve, basename } from 'node:path';
+import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runEvaluateCli } from './evaluate.ts';
 import { createWorkspaceActivityRegistry, type WorkspaceActivityRegistry } from '../runtime/workspace-ui-activity.ts';
 import { createConversationTriageRoutes } from '../runtime/workspace-ui-activity-triage.ts';
-import { renderConversationUiHtml } from '../runtime/workspace-ui-conversation-html.ts';
+
 import { renderWorkspaceUiHtml, sendWorkspacePage } from '../runtime/workspace-ui-html.ts';
 import { selectWorkspaceDestination } from '../runtime/workspace-ui-router.ts';
 import { createLiveConsoleUpstream } from '../runtime/workspace-ui-live-console.ts';
@@ -43,6 +45,7 @@ export interface WorkspaceUiCliArgs {
   readonly studio?: {
     pilot?: PreviewConfig;
     issues?: IssuePilotConfig;
+    projects?: ProjectOptions;
     targets?: StudioTargets;
     intake?: IntakeProvider;
     auto?: IntakeProvider;
@@ -180,7 +183,7 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
   const repairTimeoutMs = options.proxyTimeoutMs ?? 90 * 60_000;
   const excerpts = options.live ? createStudioExcerpts({ root: repoRoot, owner: options.fetch ?? globalThis.fetch }) : undefined;
   const getUc02TargetUrl = () => (options.live ? uc02TargetUrl : (uc02TargetUrl ?? targetUrl));
-  const targets = options.studio?.targets ? createTargetRegistry(options.studio.targets, proxyToken, getUc02TargetUrl, targetUrl, excerpts) : undefined;
+  const { targets, handle, render } = studioProjects(options, proxyToken, generatedToken, liveEnv, getUc02TargetUrl, targetUrl, excerpts);
   const threadHistory = issueThreads(activityRegistry, req => studioScope(req, proxyToken));
   const issueHistory = issueActivity(activityRegistry);
   const issues = options.studio?.issues && createIssuePilot(options.studio.issues, (req, result) => issueHistory.record(studioScope(req, proxyToken), result), threadHistory);
@@ -234,6 +237,7 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
       return;
     }
     if (targets) targets.attach(req);
+    if (handle(req, res, urlPath)) return;
     if (urlPath === '/api/conversations/intake') {
       void intake.handle(req, res).catch(() => sendWorkspaceJsonError(res, 500, 'UNKNOWN', 'Check intake status.'));
       return;
@@ -267,20 +271,7 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
         sendWorkspacePage(req, res, renderWorkspaceUiHtml(target));
         return;
       case 'conversation':
-        sendWorkspacePage(
-          req,
-          res,
-          renderConversationUiHtml(
-            destination.workflow,
-            !!options.studio,
-            target?.id,
-            target?.name,
-            !!targets,
-            !!targets && options.studio?.auto?.allowed === true,
-            options.live && !targets ? basename(repoRoot) : '',
-            options.live && !targets ? resolveLiveGeminiConfig(liveEnv)?.modelId : '',
-          ),
-        );
+        sendWorkspacePage(req, res, render(req, destination.workflow, repoRoot, target));
         return;
       case 'local': {
         if (

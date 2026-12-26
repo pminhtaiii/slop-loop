@@ -1,3 +1,5 @@
+import { projectQuestions } from './project-questions.ts';
+import type { ProjectLibrary } from './project-library.ts';
 import type { StudioExcerpts } from './studio-question-excerpts.ts';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { computeCanonicalSha256 } from '../contracts/foundation/uc03/identity.ts';
@@ -45,7 +47,8 @@ function structuredHistory() {
   };
 }
 
-interface TargetRegistry {
+export interface TargetRegistry {
+  readonly projects: ProjectLibrary | undefined;
   stopExperiment: StudioTargets['stopExperiment'];
   findExperiment: StudioTargets['findExperiment'];
   pendingRepairs: Map<string, { id?: string }>;
@@ -91,7 +94,14 @@ async function snapshot(root: string) {
   return { files, digest: hash.digest('hex') };
 }
 
-export function createTargetRegistry(config: StudioTargets, token: string, questions: () => string | undefined, repairs: string | undefined, excerpts?: StudioExcerpts): TargetRegistry {
+export function createTargetRegistry(
+  config: StudioTargets,
+  token: string,
+  questions: () => string | undefined,
+  repairs: string | undefined,
+  excerpts?: StudioExcerpts,
+  projects?: ProjectLibrary,
+): TargetRegistry {
   const versions = new Map<string, { version: number; evidence?: string }>();
   const owners = new Map<string, typeof fetch | undefined>();
   // Only retry failed discards. A dispatched owner may outlive Studio.
@@ -125,9 +135,10 @@ export function createTargetRegistry(config: StudioTargets, token: string, quest
     if (target.language !== 'python' || !target.revision || !/^[\p{L}\p{N}][\p{L}\p{N} _.-]{0,63}$/u.test(target.name) || (!questionId && !repair)) return false;
     if ((await realpath(root)) !== root || !(await stat(root)).isDirectory()) return false;
     const fetchFn = config.fetchForRoot(root);
-    if (questionId && !includes((await capabilities(questions(), '/api/uc02/capabilities', fetchFn))?.['repositoryIds'], questionId)) return false;
-    if (repair && !(await repairReady(repair, fetchFn))) return false;
-    return target.seed ? await snapshot(root) : { digest: target.revision, files: null };
+    const ask = !!questionId && includes((await capabilities(questions(), '/api/uc02/capabilities', fetchFn).catch(() => undefined))?.['repositoryIds'], questionId);
+    const fix = !!repair && (await repairReady(repair, fetchFn).catch(() => false));
+    if (!ask && !fix) return false;
+    return { ask, fix, ...(target.seed ? await snapshot(root) : { digest: target.revision, files: null }) };
   }
   function sign(req: IncomingMessage, target: Target, expires: number, digest: string) {
     return (
@@ -139,6 +150,7 @@ export function createTargetRegistry(config: StudioTargets, token: string, quest
     );
   }
   const registry = {
+    projects,
     stopExperiment: config.stopExperiment,
     findExperiment: config.findExperiment,
     pendingRepairs: new Map<string, { id?: string }>(),
@@ -167,13 +179,14 @@ export function createTargetRegistry(config: StudioTargets, token: string, quest
       owners.set(key, owners.has(key) && owners.get(key) !== owner ? undefined : owner);
     },
     async close() {
+      await projects?.close();
       await Promise.all([...failedDiscards].map(path => rm(path, { recursive: true, force: true })));
     },
     attach(req: IncomingMessage) {
       requests.set(req, registry);
     },
     async list(req: IncomingMessage) {
-      const rows = [];
+      const rows: { name: string; group: string; questions: boolean; repair: boolean; selection: string }[] = [...((await projects?.list(req)) ?? [])];
       for (const target of structuredClone(config.current())) {
         const checked = await ready(target).catch(() => null);
         if (checked)
@@ -181,8 +194,8 @@ export function createTargetRegistry(config: StudioTargets, token: string, quest
             name: target.name,
             ...(req.headers['x-studio-thread'] === '1' ? { revision: target.revision } : {}),
             group: target.seed ? 'Demo' : 'Local',
-            questions: !!target.questionId,
-            repair: !!target.repair,
+            questions: checked.ask,
+            repair: checked.fix,
             selection: sign(req, target, now() + 900000, checked.digest),
           });
       }
@@ -190,6 +203,21 @@ export function createTargetRegistry(config: StudioTargets, token: string, quest
     },
     async resolve(req: IncomingMessage, selection: unknown) {
       if (typeof selection !== 'string') return;
+      if (selection.startsWith('local.')) {
+        if (!projects) return;
+        const current = () => projects.resolve(req, selection);
+        const project = await current();
+        if (!project) return;
+        const target = { name: project.name, language: project.language, root: project.root, revision: project.id, questionId: 'workspace' };
+        return {
+          target,
+          fetch: projectQuestions(current, projects.questions()),
+          discard: async () => undefined,
+          prepareRepair: async () => {
+            throw Error('TARGET_UNAVAILABLE');
+          },
+        };
+      }
       const expires = Number(selection.split('.')[0]);
       if (!(expires > now())) return;
       for (const target of structuredClone(config.current())) {
@@ -224,7 +252,7 @@ export function createTargetRegistry(config: StudioTargets, token: string, quest
             }
           }
           const owner = config.fetchForRoot(root);
-          if (!target.repair || !(await repairReady(target.repair, owner)) || !current()) throw new Error('TARGET_UNAVAILABLE');
+          if (!checked.fix || !target.repair || !(await repairReady(target.repair, owner)) || !current()) throw new Error('TARGET_UNAVAILABLE');
           bound = owner;
           return bound;
         };
@@ -238,7 +266,9 @@ export function createTargetRegistry(config: StudioTargets, token: string, quest
           return questionOwner(url, init);
         };
         if (target.questionId === 'workspace') excerpts?.bindTarget(target.root, questionOwner, questionFetch);
-        return { target, fetch: questionFetch, discard, prepareRepair };
+        const { questionId, repair, ...base } = target;
+        const available = { ...base, ...(checked.ask && questionId ? { questionId } : {}), ...(checked.fix && repair ? { repair } : {}) };
+        return { target: available, fetch: questionFetch, discard, prepareRepair };
       }
       return undefined;
     },

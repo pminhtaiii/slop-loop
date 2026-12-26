@@ -1,0 +1,139 @@
+/** Only host-selected checkouts enter this module. No shell, repository commands or Git index updates. */
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { constants } from 'node:fs';
+import { access, lstat, open, opendir, realpath } from 'node:fs/promises';
+import { join, resolve, isAbsolute, sep } from 'node:path';
+import { isCanonicalRelativePath, isProtectedPath } from '../contracts/foundation/uc03/identity.ts';
+
+export interface Checkout {
+  readonly root: string;
+  readonly identity: string;
+  readonly head: string;
+}
+
+const run = promisify(execFile);
+export async function readGit(root: string, args: readonly string[]): Promise<Buffer> {
+  const { stdout } = await run(
+    'git',
+    [
+      '--no-optional-locks',
+      '--no-replace-objects',
+      '--git-dir=' + join(root, '.git'),
+      '--work-tree=' + root,
+      '-c',
+      'core.fsmonitor=false',
+      '-c',
+      'core.untrackedCache=false',
+      '-c',
+      'core.hooksPath=/dev/null',
+      '-c',
+      'core.pager=cat',
+      ...args,
+    ],
+    {
+      env: {
+        PATH: process.env['PATH'],
+        SystemRoot: process.env['SystemRoot'],
+        GIT_CONFIG_NOSYSTEM: '1',
+        GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
+        GIT_ALLOW_PROTOCOL: '',
+        GIT_NO_LAZY_FETCH: '1',
+        GIT_TERMINAL_PROMPT: '0',
+      },
+      encoding: 'buffer',
+      windowsHide: true,
+      timeout: 5000,
+      maxBuffer: 4 * 1024 * 1024,
+    },
+  );
+  return stdout;
+}
+
+export function eligiblePath(path: string): boolean {
+  return (
+    isCanonicalRelativePath(path) &&
+    !isProtectedPath(path) &&
+    !/[\\:\x00-\x1f\ufffd]/u.test(path) &&
+    path
+      .split('/')
+      .every(part => !/^(?:\.(?!github$)|node_modules$|venv$|vendor$|__pycache__$|dist$|build$|site-packages$|env$)|(?:secret|credential|password|token|private[_-]?key)|[. ]$/iu.test(part))
+  );
+}
+
+function requireSafe(condition: boolean): asserts condition {
+  if (!condition) throw Error('PROJECT_UNAVAILABLE');
+}
+
+/** Check each component before opening and compare the open handle against the admitted file. */
+export async function readRegular(root: string, path: string, limit = 512 * 1024): Promise<Buffer | undefined> {
+  requireSafe(isCanonicalRelativePath(path) && !/[\\:]/u.test(path));
+  let file = root;
+  for (const segment of path.split('/')) {
+    file = join(file, segment);
+    const info = await lstat(file, { bigint: true }).catch((e: NodeJS.ErrnoException) => {
+      if (e.code === 'ENOENT') return undefined;
+      throw e;
+    });
+    if (!info || info.isSymbolicLink()) return;
+    if (file !== join(root, path)) {
+      if (!info.isDirectory()) return;
+      continue;
+    }
+    if (!info.isFile() || info.nlink !== 1n || info.size > limit) return;
+    requireSafe((await realpath(file)) === file);
+    const fd = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    try {
+      const check = async () => {
+        const current = await fd.stat({ bigint: true });
+        requireSafe(current.ino === info.ino && current.dev === info.dev && current.ctimeNs === info.ctimeNs && current.size === info.size && current.nlink === 1n && (await realpath(file)) === file);
+      };
+      await check();
+      const buffer = Buffer.alloc(Number(info.size) + 1);
+      const { bytesRead } = await fd.read(buffer);
+      requireSafe(bytesRead === Number(info.size));
+      await check();
+      return buffer.subarray(0, bytesRead);
+    } finally {
+      await fd.close();
+    }
+  }
+  return;
+}
+
+async function pythonHint(root: string) {
+  const queue = [''];
+  let remaining = 2048;
+  for (const dir of queue) {
+    const path = join(root, dir);
+    requireSafe((await realpath(path)) === path);
+    for await (const entry of await opendir(path)) {
+      requireSafe(--remaining >= 0);
+      const name = dir ? dir + '/' + entry.name : entry.name;
+      if (!eligiblePath(name)) continue;
+      if (entry.isFile() && /(?:\.py$|^(?:pyproject\.toml|requirements\.txt|Pipfile)$)/u.test(entry.name)) return true;
+      if (entry.isDirectory() && name.split('/').length < 5) queue.push(name);
+    }
+  }
+  return false;
+}
+
+export async function inspectCheckout(path: string, opening = false): Promise<Checkout> {
+  requireSafe(isAbsolute(path) && !path.startsWith(sep + sep));
+  const root = await realpath(path);
+  requireSafe(root === resolve(path));
+  const info = await lstat(root, { bigint: true });
+  requireSafe(info.isDirectory() && info.ino !== 0n);
+  await access(root, constants.R_OK | constants.X_OK);
+  const marker = join(root, '.git');
+  const meta = await lstat(marker, { bigint: true });
+  if (meta.isFile()) {
+    const pointer = (await readRegular(root, '.git', 4096))?.toString().trim();
+    requireSafe(!!pointer && pointer.startsWith('gitdir: ') && !/^[\\/]{2}/u.test(pointer.slice(8)));
+    const admin = resolve(root, pointer.slice(8));
+    requireSafe((await realpath(admin)) === admin && resolve(admin, (await readRegular(admin, 'gitdir', 4096))?.toString().trim() ?? '') === marker);
+  } else requireSafe(meta.isDirectory());
+  const head = (await readGit(root, ['rev-parse', '--verify', 'HEAD^{commit}'])).toString().trim();
+  requireSafe(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(head) && (!opening || (await pythonHint(root))));
+  return { root, head, identity: [info.dev, info.ino, info.birthtimeNs, meta.dev, meta.ino, meta.birthtimeNs].join(':') };
+}

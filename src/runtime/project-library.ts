@@ -1,0 +1,140 @@
+import type { RefreshQuestions, ProjectHosts } from './project-questions.ts';
+import { randomUUID, createHash, randomBytes, createHmac } from 'node:crypto';
+import { mkdir, realpath, rename, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { pickProject } from './project-picker.ts';
+import { inspectCheckout, readRegular, type Checkout } from './project-source.ts';
+import type { IncomingMessage } from 'node:http';
+
+export interface ProjectOptions {
+  readonly directory: string;
+  readonly refresh?: RefreshQuestions;
+  readonly pick?: () => Promise<string | undefined>;
+  readonly now?: () => number;
+}
+interface Profile {
+  readonly id: string;
+  readonly root: string;
+  readonly identity: string;
+  readonly language: 'python';
+  readonly name: string;
+}
+export type Project = Profile & Checkout;
+
+function validProfile(p: unknown): p is Profile {
+  return (
+    !!p &&
+    typeof p === 'object' &&
+    'id' in p &&
+    typeof p.id === 'string' &&
+    /^[a-f0-9-]{36}$/u.test(p.id) &&
+    'root' in p &&
+    typeof p.root === 'string' &&
+    isAbsolute(p.root) &&
+    'identity' in p &&
+    typeof p.identity === 'string' &&
+    'name' in p &&
+    p.name === basename(p.root) &&
+    'language' in p &&
+    p.language === 'python' &&
+    Object.keys(p).length === 5
+  );
+}
+
+interface Row {
+  readonly name: string;
+  readonly group: string;
+  readonly questions: boolean;
+  readonly repair: boolean;
+  readonly selection: string;
+}
+export interface ProjectLibrary {
+  questions(): RefreshQuestions | undefined;
+  close(): Promise<void>;
+  pick(req: IncomingMessage): Promise<{ projects: Row[]; index: number; selection: string | undefined } | null>;
+  list(req: IncomingMessage): Promise<Row[]>;
+  resolve(req: IncomingMessage, selection: unknown): Promise<Project | undefined>;
+}
+export function projectLibrary(options: ProjectOptions, operator: string, live?: ProjectHosts): ProjectLibrary {
+  const directory = resolve(options.directory);
+  const file = createHash('sha256').update(operator).digest('hex') + '.json';
+  const key = randomBytes(32);
+  const now = options.now ?? Date.now;
+  async function profiles(): Promise<Profile[]> {
+    if (!existsSync(join(directory, file))) return [];
+    if ((await realpath(directory)) !== directory) throw Error('INVALID_STORE');
+    const data = await readRegular(directory, file);
+    const value: unknown = JSON.parse(data?.toString() ?? 'null');
+    if (!Array.isArray(value) || value.length > 64 || !value.every(validProfile)) throw Error('INVALID_STORE');
+    return value;
+  }
+  function sign(req: IncomingMessage, p: Profile, expires: number) {
+    return (
+      'local.' +
+      expires +
+      '.' +
+      createHmac('sha256', key)
+        .update(JSON.stringify([req.headers['x-studio-caller'], p, expires]))
+        .digest('base64url')
+    );
+  }
+  function row(req: IncomingMessage, p: Profile) {
+    return { name: p.name, group: 'Local', questions: true, repair: false, selection: sign(req, p, now() + 900000) };
+  }
+  let picking = false;
+  return {
+    questions: () => options.refresh ?? live?.session(),
+    close: async () => live?.close(),
+    async pick(req: IncomingMessage) {
+      if (picking) throw Error('PICKER_BUSY');
+      picking = true;
+      try {
+        const path = await (options.pick ?? pickProject)();
+        if (!path) return null;
+        const { root, identity } = await inspectCheckout(path, true);
+        const rel = relative(root, directory);
+        if (!(isAbsolute(rel) || rel.startsWith('..' + sep)) || !basename(root) || basename(root).length > 128) throw Error('INVALID_STORE');
+        const rows = await profiles();
+        const known = rows.find(p => p.root === root && p.identity === identity);
+        function picked(list: Profile[], p: Profile) {
+          const projects = list.map(item => row(req, item));
+          const index = list.indexOf(p);
+          return { projects, index, selection: projects[index]?.selection };
+        }
+        if (known) return picked(rows, known);
+        const next = rows.filter(p => p.root !== root);
+        if (next.length >= 64) throw Error('LIMIT');
+        const profile: Profile = { id: randomUUID(), root, identity, name: basename(root), language: 'python' };
+        let ancestor = directory;
+        while (!existsSync(ancestor)) {
+          const parent = dirname(ancestor);
+          if (parent === ancestor) throw Error('INVALID_STORE');
+          ancestor = parent;
+        }
+        if ((await realpath(ancestor)) !== ancestor) throw Error('INVALID_STORE');
+        await mkdir(directory, { recursive: true, mode: 0o700 });
+        if ((await realpath(directory)) !== directory) throw Error('INVALID_STORE');
+        const tmp = join(directory, randomUUID());
+        await writeFile(tmp, JSON.stringify([...next, profile]), { mode: 0o600, flag: 'wx' });
+        await rename(tmp, join(directory, file));
+        return picked([...next, profile], profile);
+      } finally {
+        picking = false;
+      }
+    },
+    async list(req: IncomingMessage) {
+      return (await profiles()).map(p => row(req, p));
+    },
+    async resolve(req: IncomingMessage, selection: unknown): Promise<Project | undefined> {
+      if (typeof selection !== 'string' || !selection.startsWith('local.')) return;
+      const expires = Number(selection.split('.')[1]);
+      if (!(expires > now())) return;
+      const profile = (await profiles()).find(p => sign(req, p, expires) === selection);
+      if (!profile) return;
+      const checkout = await inspectCheckout(profile.root).catch(() => undefined);
+      if (checkout?.identity === profile.identity && expires > now()) return { ...profile, ...checkout };
+      return;
+    },
+  };
+}
