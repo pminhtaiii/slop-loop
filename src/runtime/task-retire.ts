@@ -61,7 +61,7 @@ async function prepare(ctx: Context, key: string, prior: Retirement | undefined,
   const { revision, verified, refs, setup, input, common, admin } = await inspect(ctx);
   if (discard !== undefined) ensure(discard === revision);
   const owner = host?.retirement;
-  const delivery = discard === undefined && verified && owner && (!prior || prior.delivery) ? await confirmed(owner, taskId, verified.commit) : undefined;
+  const delivery = prior ? prior.delivery : discard === undefined && verified && owner ? await confirmed(owner, taskId, verified.commit) : undefined;
   if (!prior && discard === undefined && !delivery) return { status: 'active' as const, revision };
   const verification = verified ? { commit: verified.commit, passed: verified.review.passed, failed: verified.review.failed, unrelated: verified.review.unrelated } : null;
   let plan: Retirement = { revision, admin, refs, delivery: delivery ?? null, verification, managed: !!owner };
@@ -94,7 +94,7 @@ async function prepare(ctx: Context, key: string, prior: Retirement | undefined,
 }
 
 export async function retire(ctx: Context, discard?: string): Promise<Record<string, unknown>> {
-  const { location, project, host } = ctx;
+  const { location, project } = ctx;
   const { taskId, folder, owner, workspace } = location;
   const folderId = await directoryId(folder, true);
   const key = digest([owner, folderId, taskId, project.identity, project.root]);
@@ -111,11 +111,9 @@ export async function retire(ctx: Context, discard?: string): Promise<Record<str
   }
   ensure(plan && (discard === undefined || discard === plan.revision));
   const common = await admitRepository(project);
-  if (plan.delivery) {
-    ensure(host?.retirement && plan.verification);
-    const live = await confirmed(host.retirement, taskId, plan.verification.commit);
-    ensure(live && digest(live) === digest(plan.delivery));
-  }
+  // The journal binds the confirmed receipt to this candidate and destination
+  // before removal. Finalization still needs permission, not another network read.
+  if (plan.delivery) ensure(plan.verification);
   allowed(ctx, plan);
   ensure((await ctx.current()) && (await directoryId(folder, true)) === folderId);
   ensure((await admitRepository(project)) === common);

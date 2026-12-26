@@ -24,12 +24,20 @@ export async function readDecision(folder: string, owner: string): Promise<Decis
 
 /** An interrupted claim can only be completed by resubmitting that exact decision.
  * The claim itself never grants permission, even when it matches. */
-export async function interruptedApproval(folder: string, owner: string, binding: string): Promise<boolean> {
-  return !lstatSync(join(folder, 'decision.json'), { throwIfNoEntry: false }) && (await readRegular(folder, 'decision.claim', 64))?.toString() === digest({ decision: 'approve', binding, owner });
+export async function interruptedDecision(folder: string, owner: string, binding: string): Promise<Decision['decision'] | undefined> {
+  if (lstatSync(join(folder, 'decision.json'), { throwIfNoEntry: false })) return;
+  const claim = (await readRegular(folder, 'decision.claim', 64))?.toString();
+  if (!claim) return;
+  for (const decision of ['approve', 'reject'] as const) {
+    if (claim === digest({ decision, binding, owner })) return decision;
+  }
+  throw Error('TASK_HELD');
 }
 
 export async function recordDecision(folder: string, owner: string, requested: { decision: 'approve' | 'reject'; binding: string }): Promise<void> {
-  const value = { ...requested, owner };
-  if (requested.decision !== 'approve' || !(await interruptedApproval(folder, owner, requested.binding))) await publishRecord(folder, 'decision.claim', digest(value));
+  const value = { decision: requested.decision, binding: requested.binding, owner };
+  const interrupted = await interruptedDecision(folder, owner, value.binding);
+  if (interrupted) ensure(interrupted === requested.decision);
+  else await publishRecord(folder, 'decision.claim', digest(value));
   await publishRecord(folder, 'decision.json', JSON.stringify(value));
 }

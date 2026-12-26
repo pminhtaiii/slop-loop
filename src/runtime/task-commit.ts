@@ -13,7 +13,7 @@ import type { Inputs, VerificationHost, CheckPolicy } from './task-verify-host.t
 import { inputsFor, checkedPolicy, type Evidence } from './task-evidence.ts';
 import { describe } from './task-risk.ts';
 import { publishRecord } from './task-durable.ts';
-import { readDecision, recordDecision, interruptedApproval } from './task-decision.ts';
+import { readDecision, recordDecision, interruptedDecision } from './task-decision.ts';
 import { isObj } from './workspace-ui-repair-request.ts';
 
 export interface Report {
@@ -153,8 +153,8 @@ export async function propose(ctx: TaskContext, host: VerificationHost, inputs: 
 
 export async function decide(
   ctx: TaskContext,
-  requested?: { decision: 'approve' | 'reject'; binding: string },
-): Promise<{ status: 'rejected' } | (Review & { status: 'committed' | 'approval' | 'approved' | 'confirm' | 'held' })> {
+  requested?: { decision: 'approve' | 'reject' | 'finish'; binding: string },
+): Promise<{ status: 'rejected' } | (Review & { status: 'committed' | 'approval' | 'approved' | 'confirm' | 'rejecting' | 'unfinished' | 'held' })> {
   const { folder, owner } = ctx.location,
     host = ctx.host.verification;
   ensure(host && host.released === true && ctx.host.released === true);
@@ -171,18 +171,24 @@ export async function decide(
     }
   }
   ensure(!exists(folder, 'verified.json'));
-  const interrupted = !intended && !review.ordinary && (await interruptedApproval(folder, owner, review.binding));
+  if (review.ordinary) {
+    ensure(!exists(folder, 'decision.claim') && !exists(folder, 'decision.json'));
+    if (!requested) return { ...review, status: intended ? 'unfinished' : 'held' };
+    ensure(intended && requested.decision === 'finish' && requested.binding === review.binding);
+    return commit(ctx, history, host, inputs, review);
+  }
+  const interrupted = intended ? undefined : await interruptedDecision(folder, owner, review.binding);
   const prior = interrupted ? undefined : await decision(ctx, review);
   if (prior === 'reject') return { status: 'rejected' };
   ensure(!intended || prior === 'approve');
   if (!requested) {
     if (prior) return { ...review, status: 'approved' };
-    if (interrupted) return { ...review, status: 'confirm' };
-    return { ...review, status: review.ordinary ? 'held' : 'approval' };
+    if (interrupted) return { ...review, status: interrupted === 'reject' ? 'rejecting' : 'confirm' };
+    return { ...review, status: 'approval' };
   }
-  ensure(!review.ordinary && requested.binding === review.binding && (await ctx.current()));
-  if (interrupted || prior) ensure(requested.decision === 'approve');
-  if (!prior) await recordDecision(folder, owner, requested);
+  ensure(requested.decision !== 'finish' && requested.binding === review.binding && (await ctx.current()));
+  if (prior || interrupted) ensure(requested.decision === (prior ?? interrupted));
+  if (!prior) await recordDecision(folder, owner, { decision: requested.decision, binding: requested.binding });
   if (requested.decision === 'reject') return { status: 'rejected' };
   return commit(ctx, history, host, inputs, review);
 }
