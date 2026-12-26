@@ -1,5 +1,5 @@
 import { withProfileLock } from './project-profile-lock.ts';
-import { matchesCheckout } from './task-init.ts';
+import { matchesCheckout, retryCheckout } from './task-init.ts';
 import type { RecipeId } from './project-checks.ts';
 import type { RefreshQuestions, ProjectHosts } from './project-questions.ts';
 import { randomUUID, createHash, randomBytes, createHmac } from 'node:crypto';
@@ -167,7 +167,7 @@ export function projectLibrary(options: ProjectOptions, operator: string, live?:
       if (!(expires > now())) return;
       const profile = (await profiles()).find(p => sign(req, p, expires) === selection);
       if (!profile) return;
-      const checkout = await inspectCheckout(profile.root).catch(() => undefined);
+      const checkout = await (req.method === 'POST' && req.url === '/api/conversations/projects/task' ? retryCheckout(directory, profile) : inspectCheckout(profile.root)).catch(() => undefined);
       if (checkout && separate(checkout.root, checkout.admin) && (await matchesCheckout(directory, profile, checkout)) && expires > now()) return { ...profile, ...checkout };
       return;
     },

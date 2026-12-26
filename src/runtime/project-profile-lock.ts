@@ -1,27 +1,6 @@
-import { mkdir, rmdir } from 'node:fs/promises';
-import { setTimeout as delay } from 'node:timers/promises';
+import { withWriterLock } from './task-lock.ts';
 
-/** Atomic directory creation arbitrates writers across Studio processes.
- * Never steal a slow writer's lock. Readers still see complete files via rename.
- */
+/** Use the same process-lifetime lock for profile and setup writes. A legacy lock directory still blocks access. */
 export async function withProfileLock<T>(file: string, update: () => Promise<T>): Promise<T> {
-  const lock = file + '.lock';
-  for (let attempt = 0; attempt < 100; attempt++) {
-    const acquired = await mkdir(lock, { mode: 0o700 }).then(
-      () => true,
-      (error: NodeJS.ErrnoException) => {
-        if (error.code !== 'EEXIST') throw error;
-        return false;
-      },
-    );
-    if (acquired) {
-      try {
-        return await update();
-      } finally {
-        await rmdir(lock);
-      }
-    }
-    await delay(20);
-  }
-  throw Error('PICKER_BUSY');
+  return withWriterLock(file + '.lock', update, 100);
 }
