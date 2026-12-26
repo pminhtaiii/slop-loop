@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createLiveUc02Upstream, type LiveUc02Upstream } from './workspace-ui-live-questions.ts';
 import { createHash } from 'node:crypto';
-import { containsCredential, eligiblePath, readGit, readRegular } from './project-source.ts';
+import { untrackedBeforeSetup } from './project-init.ts';
+import { absentHead, containsCredential, eligiblePath, readGit, readRegular } from './project-source.ts';
 import type { Project } from './project-library.ts';
 
 export interface QuestionSource {
@@ -16,7 +17,8 @@ export type RefreshQuestions = (source: QuestionSource) => Promise<{ readonly re
 
 async function savedSource(project: Project): Promise<QuestionSource> {
   const { root, head, id } = project;
-  const names = (await readGit(root, ['ls-files', '--cached', '--others', '--exclude-standard', '-z'])).toString().split('\0').filter(Boolean).sort();
+  const listing = head === absentHead ? await untrackedBeforeSetup(root) : await readGit(root, ['ls-files', '--cached', '--others', '--exclude-standard', '-z']);
+  const names = listing.toString().split('\0').filter(Boolean).sort();
   if (names.length > 10000) throw Error('LIMIT');
   const files = [];
   let remaining = 8 * 1024 * 1024;
