@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import type { Project } from './project-library.ts';
 import type { TaskHost } from './task-host.ts';
 import type { TaskContext } from './task-save.ts';
-import { readRegular, readGit } from './project-source.ts';
+import { readRegular } from './project-source.ts';
 import { admitRepository } from './task-admission.ts';
 import { changedFiles } from './task-files.ts';
 import { reconcile } from './task-workspace.ts';
@@ -78,7 +78,13 @@ async function prepare(ctx: Context, key: string, prior: Retirement | undefined,
     plan = { ...plan, inventory: entries.map(entry => entry.fingerprint) };
     await journal(folder, key, plan);
   }
-  await readGit(project.root, ['worktree', 'remove', '--force', '--', workspace]);
+  // The journal write can yield to an external writer. Verify the inventory again
+  // and remove entries individually so a newly created file always survives.
+  ensure((await ctx.current()) && (await directoryId(folder, true)) === setup.intent.folderId);
+  ensure((await admitRepository(project)) === common);
+  allowed(ctx, plan);
+  await deletions(common, taskId, refs, false);
+  await finishRemoval(workspace, common, admin, entries.map(entry => entry.fingerprint));
   return { status: 'removed' as const, plan };
 }
 

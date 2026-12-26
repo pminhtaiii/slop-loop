@@ -11,18 +11,20 @@ import { exists } from './task-cleanup.ts';
 
 interface Entry {
   readonly path: string;
+  readonly root: string;
+  readonly relative: string;
   readonly directory: boolean;
   readonly fingerprint: string;
 }
 
 async function describe(path: string, root: string, relative: string): Promise<Entry> {
   const info = lstatSync(path, { bigint: true });
-  if (info.isDirectory()) return { path, directory: true, fingerprint: digest([path, await directoryId(path)]) };
+  if (info.isDirectory()) return { path, root, relative, directory: true, fingerprint: digest([path, await directoryId(path)]) };
   ensure(info.isFile() && info.ino !== 0n);
   const bytes = await readRegular(root, relative, 8 * 1024 * 1024);
   ensure(bytes);
   const hash = createHash('sha256').update(bytes).digest('hex');
-  return { path, directory: false, fingerprint: digest([path, String(info.dev), String(info.ino), String(info.birthtimeNs), String(info.mode), hash]) };
+  return { path, root, relative, directory: false, fingerprint: digest([path, String(info.dev), String(info.ino), String(info.birthtimeNs), String(info.mode), hash]) };
 }
 
 export async function inventory(workspace: string, common: string, admin: string): Promise<Entry[]> {
@@ -54,6 +56,9 @@ export async function finishRemoval(workspace: string, common: string, admin: st
   const remaining = await inventory(workspace, common, admin);
   for (const entry of remaining) ensure(expected.delete(entry.fingerprint));
   for (const entry of remaining.reverse()) {
+    // Check again immediately before removal. The private task lock excludes
+    // Studio writers but does not lock the filesystem against other processes.
+    ensure((await describe(entry.path, entry.root, entry.relative)).fingerprint === entry.fingerprint);
     if (entry.directory) await rmdir(entry.path);
     else await unlink(entry.path);
   }

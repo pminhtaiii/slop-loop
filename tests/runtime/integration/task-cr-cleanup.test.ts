@@ -78,3 +78,27 @@ for (const missing of ['file', 'workspace']) {
     assert.deepEqual(await f.post('/recover', key), result);
   });
 }
+
+test('initial cleanup holds when an unrecorded file appears during journal publication', async t => {
+  const f = await checkpointFixture(async () => undefined);
+  t.after(f.close);
+  const key = await f.start();
+  const folder = join(f.directory, 'tasks', key.taskId);
+  const foreign = join(folder, 'work', 'extra.py');
+  const { revision } = await f.post('/retire', key);
+  const rename = fs.rename;
+  const fault = t.mock.method(fs, 'rename', async (...args: Parameters<typeof rename>) => {
+    await rename(...args);
+    if (args[1] === join(folder, 'retire.intent.json')) await fs.writeFile(foreign, 'keep this');
+  });
+  syncBuiltinESMExports();
+  try {
+    const result = await f.post('/retire', { ...key, discard: revision });
+    assert.equal(existsSync(foreign), true);
+    assert.equal(result.status, 'held');
+    assert.equal(await fs.readFile(foreign, 'utf8'), 'keep this');
+  } finally {
+    fault.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
