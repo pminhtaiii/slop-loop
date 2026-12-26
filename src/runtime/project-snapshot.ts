@@ -4,7 +4,7 @@ import { opendir, lstat, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isCanonicalRelativePath } from '../contracts/foundation/uc03/identity.ts';
 import type { Project } from './project-library.ts';
-import { eligiblePath, readGit, readRegular } from './project-source.ts';
+import { containsCredential, eligiblePath, readGit, readRegular } from './project-source.ts';
 
 type Files = Readonly<Record<string, string>>;
 type Delta = Readonly<Record<string, string | null>>;
@@ -71,7 +71,7 @@ function safeName(path: string) {
 }
 function admit(bytes: Buffer) {
   const text = decoder.decode(bytes);
-  if (bytes.includes(0) || /-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:password|api[_-]?key|token|secret)["']?\s*[:=]\s*\S|(?:gh[pousr]_|sk-|AKIA)[a-zA-Z0-9_-]{16,}/iu.test(text)) throw Error('PROTECTED');
+  if (bytes.includes(0) || containsCredential(text)) throw Error('PROTECTED');
   return text;
 }
 

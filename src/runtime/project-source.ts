@@ -55,6 +55,10 @@ export async function readGit(root: string, args: readonly string[], input?: str
   return (await pending).stdout;
 }
 
+export function containsCredential(text: string): boolean {
+  return /-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:password|api[_-]?key|token|secret)["']?\s*[:=]\s*\S|(?:gh[pousr]_|sk-|AKIA)[a-zA-Z0-9_-]{16,}/iu.test(text);
+}
+
 export function eligiblePath(path: string): boolean {
   return (
     isCanonicalRelativePath(path) &&
@@ -133,13 +137,17 @@ export async function inspectCheckout(path: string, opening = false): Promise<Ch
   const marker = join(root, '.git');
   const meta = await lstat(marker, { bigint: true });
   let admin = marker;
+  const ids = [info, meta];
   if (meta.isFile()) {
     const pointer = (await readRegular(root, '.git', 4096))?.toString().trim();
     requireSafe(!!pointer && pointer.startsWith('gitdir: ') && !/^[\\/]{2}/u.test(pointer.slice(8)));
     admin = resolve(root, pointer.slice(8));
+    const directory = await lstat(admin, { bigint: true });
+    requireSafe(directory.isDirectory() && directory.ino !== 0n);
+    ids.push(directory);
     requireSafe((await realpath(admin)) === admin && resolve(admin, (await readRegular(admin, 'gitdir', 4096))?.toString().trim() ?? '') === marker);
   } else requireSafe(meta.isDirectory());
   const head = (await readGit(root, ['rev-parse', '--verify', 'HEAD^{commit}'])).toString().trim();
   requireSafe(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(head) && (!opening || (await pythonHint(root))));
-  return { root, head, admin, identity: [info.dev, info.ino, info.birthtimeNs, meta.dev, meta.ino, meta.birthtimeNs].join(':') };
+  return { root, head, admin, identity: ids.flatMap(entry => [entry.dev, entry.ino, entry.birthtimeNs]).join(':') };
 }

@@ -25,8 +25,11 @@ async function stableInput(initial: Project, current: () => Promise<Project | un
 }
 
 export function captureHandler(library: ProjectLibrary, options: ProjectOptions): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
-  const check = readiness(library.checks, options.baseline);
-  const inputs = new Map<string, Promise<ProjectSnapshot | undefined>>();
+  const { check, replay } = readiness(library.checks, options.baseline);
+  const inputs = new Map<string, { pending: Promise<ProjectSnapshot | undefined>; users: number }>();
+  // Retain small receipts for this server lifetime. Evicted inputs can never be
+  // recaptured under their previous operation key.
+  const receipts = new Map<string, 'captured' | 'expired'>();
   return async (req: IncomingMessage, res: ServerResponse) => {
     const body = await readBody(req);
     const checking = req.url === '/api/conversations/projects/readiness';
@@ -43,19 +46,37 @@ export function captureHandler(library: ProjectLibrary, options: ProjectOptions)
     const project = await library.resolve(req, body.selection);
     if (!project) return sendJson(res, 409, { ok: false, error: 'TARGET_UNAVAILABLE' });
     const key = JSON.stringify([req.headers['x-studio-caller'], project.id, body.requestId]);
-    let pending = inputs.get(key);
-    if (!pending) {
-      if (inputs.size >= 16) throw Error('LIMIT');
-      pending = stableInput(project, () => library.resolve(req, body.selection), options);
-      void pending.catch(() => inputs.delete(key));
-      inputs.set(key, pending);
+    if (receipts.get(key) === 'expired') return sendJson(res, 200, { ok: true, result: { status: 'expired' } });
+    const prior = replay(key, choice);
+    if (prior) return sendJson(res, 200, { ok: true, result: checking ? await prior : { status: 'prepared' } });
+    let entry = inputs.get(key);
+    if (!entry) {
+      if (receipts.size >= 4096) return sendJson(res, 200, { ok: true, result: { status: 'capacity' } });
+      if (inputs.size >= 16) {
+        const idle = Array.from(inputs).find(([, item]) => !item.users);
+        if (!idle) return sendJson(res, 200, { ok: true, result: { status: 'busy' } });
+        receipts.set(idle[0], 'expired');
+        inputs.delete(idle[0]);
+      }
+      receipts.set(key, 'captured');
+      const pending = stableInput(project, () => library.resolve(req, body.selection), options);
+      entry = { pending, users: 0 };
+      inputs.set(key, entry);
     }
-    const input = await pending;
-    if (!input) {
-      inputs.delete(key);
-      return sendJson(res, 200, { ok: true, result: { status: 'changed' } });
+    entry.users++;
+    let input: ProjectSnapshot | undefined;
+    try {
+      input = await entry.pending;
+      if (!input) return sendJson(res, 200, { ok: true, result: { status: 'changed' } });
+      const result = checking ? await check(key, input, async () => !!(await library.resolve(req, body.selection)), choice) : { status: 'prepared' };
+      if (checking && result.status !== 'conflict' && replay(key)) inputs.delete(key);
+      sendJson(res, 200, { ok: true, result });
+    } finally {
+      entry.users--;
+      if (!entry.users && !input) {
+        inputs.delete(key);
+        receipts.delete(key);
+      }
     }
-    const result = checking ? await check(key, input, async () => !!(await library.resolve(req, body.selection)), choice) : { status: 'prepared' };
-    sendJson(res, 200, { ok: true, result });
   };
 }

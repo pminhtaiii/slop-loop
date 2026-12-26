@@ -74,7 +74,7 @@ export function projectLibrary(options: ProjectOptions, operator: string, live?:
     if ((await realpath(directory)) !== directory) throw Error('INVALID_STORE');
     const data = await readRegular(directory, file);
     const value: unknown = JSON.parse(data?.toString() ?? 'null');
-    if (!Array.isArray(value) || value.length > 64 || !value.every(validProfile)) throw Error('INVALID_STORE');
+    if (!Array.isArray(value) || value.length > 64 || !value.every(validProfile) || new Set(value.map(p => p.id)).size !== value.length) throw Error('INVALID_STORE');
     return value;
   }
   function sign(req: IncomingMessage, p: Profile, expires: number) {

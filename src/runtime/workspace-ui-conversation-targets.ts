@@ -142,6 +142,11 @@ readinessButton.type="button";
 readinessButton.hidden=true;
 addProject.after(prepareButton,readinessButton,preparation);
 readinessButton.onclick=function(){void checkBaseline(crypto.randomUUID());};
+var captureMessages={
+  expired:"This private input expired. Start a new preparation or check.",
+  busy:"All capture slots are busy. Wait for an active request to finish and retry.",
+  capacity:"Studio reached its request limit. Ask the operator to reconcile pending runs and restart Studio."
+};
 async function checkBaseline(requestId,choice){
  var active=state,target=state.target;
  if(!target||active.preparing)return;
@@ -149,6 +154,7 @@ async function checkBaseline(requestId,choice){
  renderPreparation(target);
  preparation.textContent="Checking the captured input in isolation…";
  var messages={
+  unconfigured:"The isolated runner is not configured. Ask the operator to connect one.",
   docker:"Docker unavailable. Ask the operator to restore isolated checks.",
   input:"A required input is missing. Provide a safe substitute without credentials.",
   missing:"No supported check found. Configure a supported test suite.",
@@ -164,7 +170,7 @@ async function checkBaseline(requestId,choice){
  try{
   var result=await apiCall("readiness",{},{selection:target.selection,requestId:requestId,choice:choice});
   if(active!==state||target!==state.target)return;
-  preparation.textContent=messages[result.status]||messages.unknown;
+  preparation.textContent=captureMessages[result.status]||messages[result.status]||messages.unknown;
   if(result.status==="passed"||result.status==="assertions-failed"){
    preparation.textContent=result.recipe+(result.status==="passed"?" passed":" ran with failing assertions")+" ("+result.collected+" tests). Runnable for this captured input only. No fix attempted.";
   }
@@ -190,6 +196,7 @@ async function checkBaseline(requestId,choice){
       var message="Preparation paused. Resolve conflicts or provide safe, readable project files and retry.";
       try{
         var result=await apiCall("prepare",{},{selection:target.selection,requestId:crypto.randomUUID()});
+        if(captureMessages[result.status])message=captureMessages[result.status];
         if(result.status==="prepared")message="Private input prepared. No checks have run.";
         if(result.status==="changed")message="Files changed during preparation. Pause edits and retry.";
       }catch(_){

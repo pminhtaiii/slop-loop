@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createLiveUc02Upstream, type LiveUc02Upstream } from './workspace-ui-live-questions.ts';
 import { createHash } from 'node:crypto';
-import { eligiblePath, readGit, readRegular } from './project-source.ts';
+import { containsCredential, eligiblePath, readGit, readRegular } from './project-source.ts';
 import type { Project } from './project-library.ts';
 
 export interface QuestionSource {
@@ -26,7 +26,7 @@ async function savedSource(project: Project): Promise<QuestionSource> {
     if (!bytes || bytes.includes(0)) continue;
     if ((remaining -= bytes.length) < 0) throw Error('LIMIT');
     const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-    if (/-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:password|api[_-]?key|token|secret)\s*[:=]\s*["'][^"'\n]+["']/iu.test(text)) continue;
+    if (containsCredential(text)) continue;
     files.push({ path, text });
   }
   if (!files.length) throw Error('NO_SOURCE');
@@ -77,19 +77,22 @@ export interface ProjectHosts {
   close(): Promise<void>;
 }
 /** Each conversation owns a private workspace. Only the existing UC-02 host may run a question. */
-export function liveProjectQuestions(options: Omit<Parameters<typeof createLiveUc02Upstream>[0], 'repoRoot' | 'storeRoot'>): ProjectHosts {
+type Owner = Pick<LiveUc02Upstream, 'url' | 'close'> & { openOwner(): Promise<unknown> };
+type OwnerOptions = Parameters<typeof createLiveUc02Upstream>[0];
+export function liveProjectQuestions(options: Omit<OwnerOptions, 'repoRoot' | 'storeRoot'>, start: (options: OwnerOptions) => Promise<Owner> = createLiveUc02Upstream): ProjectHosts {
   const sessions = new Set<() => Promise<void>>();
   let closed = false;
   return {
     session(): RefreshQuestions {
       let root: string | undefined;
-      let owner: LiveUc02Upstream | undefined;
+      let owner: Owner | undefined;
       let revision: string | undefined;
       async function close() {
         await owner?.close();
         if (root) await rm(root, { recursive: true, force: true });
         sessions.delete(close);
         root = undefined;
+        revision = undefined;
         owner = undefined;
       }
       return async source => {
@@ -110,7 +113,7 @@ export function liveProjectQuestions(options: Omit<Parameters<typeof createLiveU
             }
             revision = source.revision;
           }
-          owner ??= await createLiveUc02Upstream({ ...options, repoRoot, storeRoot: join(root, 'store') });
+          owner ??= await start({ ...options, repoRoot, storeRoot: join(root, 'store') });
           await owner.openOwner();
           if (closed) throw Error('CLOSED');
           const origin = owner.url;

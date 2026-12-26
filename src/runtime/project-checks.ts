@@ -1,4 +1,4 @@
-import { eligiblePath, readGit, readRegular } from './project-source.ts';
+import { containsCredential, eligiblePath, readGit, readRegular } from './project-source.ts';
 
 export type RecipeId = 'pytest' | 'unittest';
 interface Evidence {
@@ -21,17 +21,42 @@ function recipe(line: string): RecipeId | undefined {
   return;
 }
 
+// Recognize only direct run fields of block-style jobs.<job>.steps entries.
+// Treat scalar contents (including multiline descriptions) as opaque.
+function* workflowCommands(text: string) {
+  const parents: { indent: number; key: string }[] = [];
+  let scalar = Infinity;
+  for (const raw of text.split('\n')) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#')) continue;
+    const indent = raw.length - raw.trimStart().length;
+    if (indent > scalar) continue;
+    scalar = Infinity;
+    while ((parents.at(-1)?.indent ?? -1) >= indent) parents.pop();
+    const item = line.startsWith('- ');
+    if (item) parents.push({ indent, key: '-' });
+    const field = item ? line.slice(2).trimStart() : line;
+    const column = indent + line.length - field.length;
+    if (/^[\w.-]+:\s*(?:#.*)?$/u.test(field)) {
+      parents.push({ indent: column, key: field.slice(0, field.indexOf(':')) });
+      continue;
+    }
+    scalar = column;
+    if (parents.length === 4 && parents[0]?.key === 'jobs' && parents[0].indent === 0 && parents[2]?.key === 'steps' && parents[3]?.key === '-' && column === parents[3].indent + 2) yield field;
+  }
+}
+
 /** Inspect only eligible saved Python project inputs. No repository strings become command arguments. */
 export function discoverChecks(files: readonly Evidence[], catalog: readonly RecipeId[]): Discovery {
   const matches = new Map<RecipeId, { rank: number; sources: Set<string> }>();
   for (const { path, text } of files) {
     const priority = rank(path);
     if (priority === undefined || !eligiblePath(path)) continue;
-    if (/-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:password|api[_-]?key|token|secret)\s*[:=]\s*["'][^"'\n]+["']/iu.test(text)) continue;
-    for (const raw of text.split('\n')) {
+    if (containsCredential(text)) continue;
+    for (const raw of priority === 0 ? workflowCommands(text) : text.split('\n')) {
       const line = raw.trim();
       let id: RecipeId | undefined;
-      if (priority === 0) id = recipe(/^(?:- +)?run: +(.+)$/u.exec(line)?.[1] ?? '');
+      if (priority === 0) id = recipe(/^run: +(.+)$/u.exec(line)?.[1] ?? '');
       else if (priority === 2) id = recipe(/^`([^`]+)`$/u.exec(line)?.[1] ?? line);
       else if ((path.startsWith('requirements') && /^pytest(?:==\d+(?:\.\d+)*)?$/u.test(line)) || (path === 'pytest.ini' && line === '[pytest]')) id = 'pytest';
       else if ((path === 'pyproject.toml' && line === '[tool.pytest.ini_options]') || (path === 'setup.cfg' && line === '[tool:pytest]') || (path === 'tox.ini' && line === '[pytest]')) id = 'pytest';

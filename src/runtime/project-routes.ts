@@ -47,9 +47,12 @@ export function studioProjects(
 ): ProjectRoutes {
   const live = options.live && !options.studio;
   const config = options.studio?.projects ?? (live ? { directory: join(homedir(), '.slop-loop', 'projects') } : undefined);
-  const owners = live
-    ? liveProjectQuestions({ operatorToken, env, ...(options.uc02Artifacts ? { artifactOverrides: options.uc02Artifacts } : {}), ...(options.fetch ? { fetch: options.fetch } : {}) })
-    : undefined;
+  // A trusted host can supply studio.projects.baseline in live mode while
+  // keeping the default question service. Never derive a runner from user input.
+  const owners =
+    options.live && config && !options.studio?.projects?.refresh
+      ? liveProjectQuestions({ operatorToken, env, ...(options.uc02Artifacts ? { artifactOverrides: options.uc02Artifacts } : {}), ...(options.fetch ? { fetch: options.fetch } : {}) })
+      : undefined;
   const projects = config && projectLibrary(config, generated ? 'local operating system operator' : operatorToken, owners);
   const capture = projects && config && captureHandler(projects, config);
   const prepared =
