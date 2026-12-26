@@ -1,3 +1,4 @@
+import { retireRoute } from './task-retire-route.ts';
 import { progressRoute } from './task-actions.ts';
 import { verifyRoute } from './task-verify-route.ts';
 import { taskRoute } from './task-routes.ts';
@@ -73,6 +74,10 @@ export function studioProjects(
   return {
     targets,
     handle(req: IncomingMessage, res: ServerResponse, path: string) {
+      if (projects && config && path === '/api/conversations/projects/retire') {
+        void retireRoute(req, res, projects, config).catch(() => sendJson(res, 200, { ok: true, result: { status: 'held' } }));
+        return true;
+      }
       if (projects && config && path === '/api/conversations/projects/progress') {
         void progressRoute(req, res, projects, config).catch(error =>
           sendJson(res, 200, { ok: true, result: { status: 'held', reason: error instanceof Error && error.message === 'PREREQUISITE_SCOPE' ? 'prerequisite' : 'uncertain' } }),

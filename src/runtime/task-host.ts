@@ -25,7 +25,9 @@ export interface TaskRun {
   authorize(event: Boundary, delta: Delta): boolean;
   run(task: { readonly files: TaskFiles; readonly events: TaskEvents }): Promise<void>;
 }
+import type { RetirementHost } from './task-delivery.ts';
 export interface TaskHost {
+  readonly retirement?: RetirementHost;
   readonly verification?: VerificationHost;
   readonly released: boolean;
   readonly maxDirtyMs?: number;

@@ -2,12 +2,12 @@
  * A crashed process releases it without a timeout, PID guess or stale-lock deletion.
  * The database has no tables or rows. Keep its empty file outside the worktree. */
 import { lstatSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
 import { writeFile } from 'node:fs/promises';
 
 import { directoryId, ensure } from './task-state.ts';
 
-export async function withTaskLock<T>(folder: string, action: () => Promise<T>): Promise<T> {
+export async function withTaskLock<T>(folder: string, action: () => Promise<T>, retiring = false): Promise<T> {
   const parent = dirname(folder);
   await directoryId(parent, true);
   const path = folder + '.writer';
@@ -21,6 +21,7 @@ export async function withTaskLock<T>(folder: string, action: () => Promise<T>):
   const db = new DatabaseSync(path);
   try {
     db.exec('BEGIN EXCLUSIVE');
+    if (!retiring) ensure(!lstatSync(join(folder, 'retire.intent.json'), { throwIfNoEntry: false }));
     return await action();
   } finally {
     db.close();

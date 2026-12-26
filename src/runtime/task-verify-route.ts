@@ -6,6 +6,7 @@ import { readBody, only, idOf, sendJson } from './workspace-ui-repair-request.ts
 import { taskLocation, loadSetup, ensure } from './task-state.ts';
 import { withTaskLock } from './task-lock.ts';
 import { progressReport } from './task-results.ts';
+import { afterCommit } from './task-retire.ts';
 import { decide } from './task-commit.ts';
 
 export async function verifyRoute(req: IncomingMessage, res: ServerResponse, library: ProjectLibrary, options: ProjectOptions): Promise<void> {
@@ -29,6 +30,7 @@ export async function verifyRoute(req: IncomingMessage, res: ServerResponse, lib
   if (body.watch === true && !progress) return sendJson(res, 200, { ok: true, result: { status: 'finished' } });
   if (progress && !request) return sendJson(res, 200, { ok: true, result: { ...progress, status: 'checking' } });
   ensure(lstatSync(join(location.folder, 'review.json'), { throwIfNoEntry: false }));
-  const result = await withTaskLock(location.folder, () => decide({ location, project, setup, current, host }, request));
+  const ctx = { location, project, setup, current, host };
+  const result = await withTaskLock(location.folder, async () => afterCommit(ctx, await decide(ctx, request)));
   sendJson(res, 200, { ok: true, result });
 }

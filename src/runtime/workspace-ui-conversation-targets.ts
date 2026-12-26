@@ -1,3 +1,4 @@
+import { TASK_RETIRE_UI } from './task-retire-ui.ts';
 import { TASK_VERIFY_UI } from './task-verify-ui.ts';
 import { TASK_RECOVERY_UI } from './task-recovery-ui.ts';
 export const CONVERSATION_TARGETS = String.raw`
@@ -134,6 +135,7 @@ export const CONVERSATION_TARGETS = String.raw`
       var result=await apiCall("taskProgress",{},{selection:target.selection,taskId:id});
       if(active!==state||target!==state.target||id!==workspaceId)return;
       drawVerification(result.verification);
+      if(result.verification?.retirement?.status==="retired")return;
       progressStatus.textContent=result.verification?"Progress saved · "+result.sequence+" checkpoints.":result.status==="saved"?"Progress saved · "+result.sequence+" checkpoints. Verification is separate.":
         result.reason==="prerequisite"?"The reported bug did not reproduce. Review the baseline and approve a new scope before changing prerequisites.":
         result.status==="denied"?"Repair unavailable. Connect a permitted isolated runner.":"Repair paused. Check saved progress before continuing.";
@@ -186,7 +188,7 @@ readinessButton.hidden=!local;
       if(recoveryPanel)void findRepairs(target,++recoveryEpoch);
       preparation.textContent="";
     }
-    syncVerification(target);
+    syncVerification(target);syncDiscard();
     startWorkspace.hidden=workspaceNote.hidden=!local;
     runTask.hidden=!local||!workspaceId||!!progressStatus.textContent;
     refreshWorkspace.hidden=!local||!workspaceId;
@@ -290,4 +292,5 @@ async function checkBaseline(requestId,choice){
     };
   }
 ${TASK_RECOVERY_UI}
+${TASK_RETIRE_UI}
 `;

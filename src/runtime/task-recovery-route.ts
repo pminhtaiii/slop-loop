@@ -1,3 +1,5 @@
+import { retire } from './task-retire.ts';
+import { exists } from './task-cleanup.ts';
 import { opendir } from 'node:fs/promises';
 import { lstatSync } from 'node:fs';
 import { join } from 'node:path';
@@ -23,7 +25,7 @@ async function visible(directory: string, projectId: string, caller: string) {
     if (!entry.isDirectory() || !/^[0-9a-f]{64}$/u.test(entry.name)) continue;
     const folder = join(root, entry.name);
     await directoryId(folder, true);
-    if (!lstatSync(join(folder, 'run.json'), { throwIfNoEntry: false })) continue;
+    if (!exists(join(folder, 'run.json')) && !exists(join(folder, 'ready.json')) && !exists(join(folder, 'retired.json'))) continue;
     const bytes = await readRegular(folder, 'intent.json', 64 * 1024 * 1024);
     if (!bytes) continue;
     const setup: unknown = JSON.parse(bytes.toString());
@@ -47,9 +49,16 @@ export async function recoveryRoute(req: IncomingMessage, res: ServerResponse, l
   if (!continuing && only(body, ['selection'])) return sendJson(res, 200, { ok: true, result: { tasks: await visible(options.directory, project.id, caller) } });
   if (!taskId || (continuing && !revision)) return sendJson(res, 400, { ok: false, error: 'INVALID_INPUT' });
   const host = options.taskHost;
-  if (options.taskSetup === false || !host) return sendJson(res, 200, { ok: true, result: { status: 'held', reason: 'permission' } });
+  if (options.taskSetup === false) return sendJson(res, 200, { ok: true, result: { status: 'held', reason: 'permission' } });
   const location = await taskLocation(options.directory, project, caller, { taskId });
+  await directoryId(location.folder, true);
+  if (!continuing && (exists(join(location.folder, 'retire.intent.json')) || (host?.retirement && exists(join(location.folder, 'verified.json'))))) {
+    const result = await withTaskLock(location.folder, () => retire({ location, project, current, host }), true);
+    if (result.status === 'retired') return sendJson(res, 200, { ok: true, result });
+  }
   const setup = await loadSetup(location, project);
+  if (!continuing && !exists(join(location.folder, 'run.json')) && (await readRegular(location.folder, 'ready.json'))) return sendJson(res, 200, { ok: true, result: { status: 'isolated', taskId } });
+  if (!host) return sendJson(res, 200, { ok: true, result: { status: 'held', reason: 'permission' } });
   const result = await withTaskLock(location.folder, async () => {
     const ctx = { location, setup, project, current, host };
     return continuing && revision ? resume(ctx, revision) : recover(ctx, options);

@@ -14,6 +14,7 @@ export const TASK_VERIFY_UI = String.raw`
     clearEl(verifyPanel);
     verifyPanel.hidden=!result;
     if(!result)return;
+    if(result.retirement?.status==="retired"){showRetired(result.retirement);return;}
     var title={checking:"Verifying repair…",approval:"Approval needed for this commit.",committed:"Verified repair committed.",rejected:"Commit rejected. Task paused.",held:"Evidence or permission changed. Commit paused."}[result.status];
     verifyPanel.append(h("span","",title||"Verification paused."));
     if(typeof result.passed==="number"){

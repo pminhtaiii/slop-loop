@@ -30,7 +30,9 @@ export async function runAndVerify(ctx: TaskContext, run: TaskRun, progress: Pro
   if (ctx.host.verification) {
     report(ctx.location, { passed: 0, failed: 0, unrelated: [] });
     try {
-      return await verifyRepair(ctx, run, progress, ctx.host.verification, initial);
+      const result = await verifyRepair(ctx, run, progress, ctx.host.verification, initial);
+      result.verification = await afterCommit(ctx, result.verification);
+      return result;
     } finally {
       finishReport(ctx.location);
     }
@@ -38,5 +40,6 @@ export async function runAndVerify(ctx: TaskContext, run: TaskRun, progress: Pro
   const last = await execute(ctx, run, progress);
   return { status: 'saved', sequence: last.sequence };
 }
+import { afterCommit } from './task-retire.ts';
 import { verifyRepair } from './task-verify.ts';
 import { report, finishReport } from './task-results.ts';
