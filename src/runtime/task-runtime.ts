@@ -1,3 +1,4 @@
+import type { TaskRun } from './task-host.ts';
 import { readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { execute } from './task-events.ts';
@@ -22,6 +23,10 @@ export async function startRun(ctx: TaskContext): Promise<{ status: 'saved'; seq
   const baseline: Progress = { sequence: 0, commit: intent.commit, tree: intent.tree, input: intent.input };
   const progress = await save(ctx, run, baseline, 'admitted', {});
   ensure(!progress.paused);
+  return runAndVerify(ctx, run, progress);
+}
+
+export async function runAndVerify(ctx: TaskContext, run: TaskRun, progress: Progress): Promise<{ status: 'saved'; sequence: number }> {
   const last = await execute(ctx, run, progress);
   return { status: 'saved', sequence: last.sequence };
 }
