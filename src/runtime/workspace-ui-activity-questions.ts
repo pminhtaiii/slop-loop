@@ -243,7 +243,7 @@ async function handleGetSession(res: ServerResponse, rawId: string, scope: strin
       r.ctx.operatorToken,
       t.selectedFetch && !r.ctx.excerpts?.accepts(t.selectedFetch) ? undefined : r.ctx.excerpts,
     );
-    Object.assign(t, { ver, turnId, expired, recovering: !expired && IN_FLIGHT.has(snap.status), clarId: snap.clarification?.clarificationId ?? null });
+    Object.assign(t, { ver, turnId, expired, recovering: !expired && IN_FLIGHT.has(str(op['status']) ?? 'running'), clarId: snap.clarification?.clarificationId ?? null });
     json(res, 200, { ok: true, result: { ...snap, sessionId: t.studioId ?? sid, activityId: t.activityId, submissionId: t.submissionId } });
     return true;
   } finally {

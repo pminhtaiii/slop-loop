@@ -41,7 +41,7 @@ test('local transport alone handles selected questions, reads and follow-ups', a
   const path = 'conversations/questions';
   const question = 'Which limit?';
   assert.equal((await request(path, { question })).status, 503);
-  assert.deepEqual(calls, []);
+  assert.equal(calls.length, 0);
   async function submit(route: string, body: unknown) {
     const response = await request(route, body);
     assert.equal(response.status, 202);
