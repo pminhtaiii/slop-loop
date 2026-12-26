@@ -8,7 +8,7 @@ import { savedFiles, savedMode } from './project-snapshot.ts';
 import { digest, ensure } from './task-state.ts';
 
 export function id(value: unknown): value is string {
-  return typeof value === 'string' && /^[a-z0-9_.:/-]{1,160}$/iu.test(value) && !containsCredential(value);
+  return typeof value === 'string' && /^[A-Za-z0-9_.:/-]{1,160}$/u.test(value) && !containsCredential(value);
 }
 export function checkedPolicy(host: VerificationHost): CheckPolicy {
   const policy = structuredClone(host.policy);

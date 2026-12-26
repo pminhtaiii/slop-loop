@@ -15,7 +15,7 @@ export const TASK_VERIFY_UI = String.raw`
     verifyPanel.hidden=!result;
     if(!result)return;
     if(result.retirement?.status==="retired"){showRetired(result.retirement);return;}
-    var title={checking:"Verifying repair…",approval:"Approval needed for this commit.",committed:"Verified repair committed.",rejected:"Commit rejected. Task paused.",held:"Evidence or permission changed. Commit paused."}[result.status];
+    var title={checking:"Verifying repair…",approval:"Approval needed for this commit.",approved:"Approved commit interrupted.",confirm:"Approval interrupted. Confirm the exact proposal again.",committed:"Verified repair committed.",rejected:"Commit rejected. Task paused.",held:"Evidence or permission changed. Commit paused."}[result.status];
     verifyPanel.append(h("span","",title||"Verification paused."));
     if(typeof result.passed==="number"){
       verifyPanel.append(h("div","",result.passed+" passed · "+result.failed+" failed"));
@@ -23,11 +23,12 @@ export const TASK_VERIFY_UI = String.raw`
         verifyPanel.append(h("div","","Unrelated baseline failure · "+test+" · left unchanged."));
       });
     }
-    if(result.status!=="approval")return;
+    if(!["approval","approved","confirm"].includes(result.status))return;
     result.changes.forEach(function(change){verifyPanel.append(h("div","",change.kind+" "+change.path));});
     verifyPanel.append(h("div","","Proposed message: "+result.message));
-    ["approve","reject"].forEach(function(action){
-      var button=h("button","",action==="approve"?"Approve verified commit":"Reject verified commit");
+    var actions=result.status==="approval"?["approve","reject"]:["approve"];
+    actions.forEach(function(action){
+      var button=h("button","",result.status==="approved"?"Finish approved commit":action==="approve"?"Approve verified commit":"Reject verified commit");
       button.type="button";
       button.onclick=function(){
         clearEl(verifyPanel);
