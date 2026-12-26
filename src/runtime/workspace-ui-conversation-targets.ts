@@ -142,7 +142,10 @@ export const CONVERSATION_TARGETS = String.raw`
         result.reason==="prerequisite"?"The reported bug did not reproduce. Review the baseline and approve a new scope before changing prerequisites.":
         result.status==="denied"?"Repair unavailable. Connect a permitted isolated runner.":"Repair paused. Check saved progress before continuing.";
     }catch(_){
-      if(active===state&&target===state.target&&id===workspaceId)progressStatus.textContent="Progress unknown. Check task recovery before continuing.";
+      if(active===state&&target===state.target&&id===workspaceId&&verificationEpoch===tick){
+        drawVerification(null);
+        progressStatus.textContent="Progress unknown. Check task recovery before continuing.";
+      }
     }finally{
       if(verificationEpoch===tick)verificationEpoch++;
       active.preparing=false;
@@ -160,7 +163,7 @@ export const CONVERSATION_TARGETS = String.raw`
     workspaceStatus.textContent=refresh?"Checking for changes…":"Creating a private repair workspace…";
     try{
       var result=await apiCall("workspace",{},{selection:target.selection,...key});
-      if(active!==state||target!==state.target)return;
+      if(active!==state||target!==state.target||(refresh&&workspaceId!==key.taskId))return;
       if(result.status==="isolated"){
         if(workspaceId!==result.taskId)progressStatus.textContent="";
         workspaceId=result.taskId;
@@ -172,7 +175,7 @@ export const CONVERSATION_TARGETS = String.raw`
         workspaceStatus.textContent=result.status==="changed"?"Files changed during setup. Pause edits and retry.":"Workspace creation is disabled by the host.";
       }else workspaceStatus.textContent="Workspace paused. Check project files and Git configuration before retrying.";
     }catch(_){
-      if(active===state&&target===state.target)workspaceStatus.textContent="Workspace status unknown. Retry to check the same request.";
+      if(active===state&&target===state.target&&(!refresh||workspaceId===key.taskId))workspaceStatus.textContent="Workspace status unknown. Retry to check the same request.";
     }finally{
       active.preparing=false;
       renderPreparation(state.target);

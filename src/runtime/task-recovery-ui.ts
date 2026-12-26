@@ -15,15 +15,32 @@ export const TASK_RECOVERY_UI = String.raw`
     try{
       var list=await apiCall("recoverTask",{},{selection:target.selection});
       if(epoch!==recoveryEpoch||state.target!==target||workspaceId||workspaceRequest)return;
-      if(!list.tasks?.length)return;
+      if(!list.tasks)throw Error("Task discovery unavailable");
+      if(!list.tasks.length&&!list.cursor)return;
       var select=h("select");
       select.setAttribute("aria-label","Saved repairs");
       select.appendChild(new Option("Choose a saved repair",""));
-      list.tasks.forEach(function(id){select.appendChild(new Option("Repair "+id.slice(0,8),id));});
+      var more=h("button","","Load more repairs"),cursor;
+      more.type="button";
+      function appendPage(page){
+        page.tasks.forEach(function(id){select.appendChild(new Option("Repair "+id.slice(0,8),id));});
+        cursor=page.cursor;
+        more.hidden=!cursor;
+      }
+      appendPage(list);
+      more.onclick=async function(){
+        more.disabled=true;
+        try{
+          var page=await apiCall("recoverTask",{},{selection:target.selection,cursor:cursor});
+          if(epoch!==recoveryEpoch||state.target!==target||workspaceRequest)return;
+          appendPage(page);
+        }catch(_){more.textContent="Retry loading more repairs";}
+        finally{more.disabled=false;}
+      };
       var label=h("span"),resume=h("button","","Resume saved repair");
       label.setAttribute("role","status");
       resume.type="button";resume.hidden=true;
-      recoveryPanel.append(select,label,resume);
+      recoveryPanel.append(select,more,label,resume);
       recoveryPanel.hidden=false;
       var generation=0;
       select.onchange=async function(){
@@ -64,12 +81,12 @@ export const TASK_RECOVERY_UI = String.raw`
               if(epoch!==recoveryEpoch||active!==state||state.target!==target)return;
               drawVerification(result.verification);
               label.textContent=result.status==="saved"?"Progress saved · "+result.sequence+" checkpoints.":taskHold(result.reason);
-            }catch(_){label.textContent="Continuation uncertain. Reopen the project to check.";}
+            }catch(_){if(verificationEpoch===tick)drawVerification(null);label.textContent="Continuation uncertain. Reopen the project to check.";}
             finally{if(verificationEpoch===tick)verificationEpoch++;active.preparing=false;select.disabled=false;renderPreparation(state.target);}
           };
         }catch(_){if(attempt===generation)label.textContent=taskHold();}
       };
-      if(list.tasks.length===1){select.selectedIndex=1;void select.onchange();}
+      if(!cursor&&list.tasks.length===1){select.selectedIndex=1;void select.onchange();}
     }catch(_){if(epoch===recoveryEpoch){recoveryPanel.hidden=false;recoveryPanel.textContent=taskHold();}}
   }
   if(addProject){

@@ -1,4 +1,5 @@
 /** Bind each authorized repair start to a single private worktree. Replay is observation only. */
+import { indexTask } from './task-discovery.ts';
 import { directRef } from './task-refs.ts';
 import { lstatSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
@@ -58,6 +59,7 @@ export async function isolatedTask(
   const { taskId, workspace, folder } = location;
   const fresh = 'requestId' in key && !lstatSync(folder, { throwIfNoEntry: false });
   const setup = fresh ? await beginSetup(location, project, input) : await loadSetup(location, project);
+  await indexTask(location);
   const { intent, plan } = setup;
   const common = await admitRepository(project);
   if (fresh) {
