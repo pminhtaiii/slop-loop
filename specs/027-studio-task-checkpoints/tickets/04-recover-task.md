@@ -6,7 +6,7 @@
 
 **Status:** pending-dependencies
 
-Part of #643. See specs/027-studio-task-checkpoints/spec.md (stories 5–6) and contracts/decisions.md in that feature. Planning only. Verify through Studio browser and authenticated HTTP tests with temporary Git repositories and controlled services.
+Part of #643. See specs/027-studio-task-checkpoints/spec.md (stories 5–6) and contracts/decisions.md in that feature. Implementation released under the Phase 2 decisions. Verify through Studio browser and authenticated HTTP tests with temporary Git repositories and controlled services.
 
 - [ ] Interrupt before Git write, after commit before state persistence and after acknowledgement. Reconcile exact effects once. Verify no automatic execution, duplicate save or replay after Resume.
 - [ ] Change workspace bytes, remove a record or supply conflicting identities. Preserve uncertain work on hold. Original checkout drift alone permits explicit continuation against the same baseline.
