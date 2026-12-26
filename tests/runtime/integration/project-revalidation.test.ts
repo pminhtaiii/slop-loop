@@ -8,6 +8,30 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { checksFixture } from './project-checks.fixture.ts';
 import { setTimeout as delay } from 'node:timers/promises';
 import { readiness } from '../../../src/runtime/project-readiness.ts';
+import { discoverChecks } from '../../../src/runtime/project-checks.ts';
+
+test('a colon inside a standalone quoted description cannot start a command', () => {
+  for (const opening of ['"', "'", '&desc "', '!!str "', '!<tag:yaml.org,2002:str> &desc "']) {
+    const text = `jobs:
+  test:
+    steps:
+    - name:
+        ${opening}checks: here
+      run: pytest
+      end${opening.at(-1)}
+      run: echo ok
+    - run: python -m unittest discover`;
+    const path = '.github/workflows/ci.yml';
+    assert.deepEqual(
+      discoverChecks([{ path, text }], ['pytest', 'unittest']),
+      {
+        status: 'preferred',
+        candidates: [{ id: 'unittest', status: 'unvalidated', sources: [path] }],
+      },
+      opening,
+    );
+  }
+});
 
 test('an admission expiring during identity revalidation never dispatches and retains the hold until settlement', async () => {
   const input = { projectId: 'p', head: 'h', base: { 'pytest.ini': '[pytest]' }, staged: {}, working: {}, untracked: {} };

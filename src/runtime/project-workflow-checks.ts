@@ -31,7 +31,8 @@ export function* workflowCommands(text: string): Generator<string> {
       parents.push({ indent: column, key: field.slice(0, field.indexOf(':')) });
       continue;
     }
-    const value = field.slice(field.indexOf(':') + 1).trimStart();
+    // A scalar can start below its key. Colons inside that text belong to the scalar.
+    const value = field.replace(/^(?:[\w.-]+|"[^"]*"|'[^']*')\s*:\s*/u, '');
     // Tags and anchors can precede a quoted description in either order.
     // Use the stripped value only to skip text, never to authorize a recipe.
     const scalar = value.replace(/^(?:[!&]\S*\s+){1,2}/u, '');
