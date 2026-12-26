@@ -5,9 +5,9 @@ reviews:
   request_changes_workflow: false
   allow_author_approval: false
   auto_review:
-    enabled: true
-    drafts: true
-    auto_incremental_review: true
+    enabled: false
+    drafts: false
+    auto_incremental_review: false
     base_branches:
       - '^main$'
 knowledge_base:

@@ -135,7 +135,7 @@ export async function publishCommand({ values, record, branch, repo, remote, git
   });
   Object.assign(record, { pr: pr.number, url: pr.url, head, publishedHead: head, size, status: 'PUBLISHED' });
   await save();
-  if (!values['skip-review-request'] && record.requestedReviewHead !== head) {
+  if (values['request-review'] && record.requestedReviewHead !== head) {
     const request = `@coderabbitai review\n\n<!-- slop-loop-review:${head} -->`;
     const pages = json('api', '--paginate', '--slurp', `repos/${remote}/issues/${pr.number}/comments?per_page=100`);
     if (!pages.flat().some(comment => comment.body === request)) gh('pr', 'comment', String(pr.number), '--repo', remote, '--body', request);
