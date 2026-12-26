@@ -1,6 +1,7 @@
 /** Only host-selected checkouts enter this module. No shell, repository commands or Git index updates. */
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { anchoredRead } from './project-read-anchor.ts';
 import { constants } from 'node:fs';
 import { access, lstat, open, opendir, realpath } from 'node:fs/promises';
 import { join, resolve, isAbsolute, sep } from 'node:path';
@@ -100,7 +101,7 @@ export async function readRegular(root: string, path: string, limit = 512 * 1024
       };
       await check();
       const buffer = Buffer.alloc(Number(info.size) + 1);
-      const { bytesRead } = await fd.read(buffer);
+      const bytesRead = await anchoredRead(fd, file, info, buffer);
       requireSafe(bytesRead === Number(info.size));
       await check();
       return buffer.subarray(0, bytesRead);
