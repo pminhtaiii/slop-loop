@@ -5,6 +5,7 @@ import { constants } from 'node:fs';
 import { access, lstat, open, opendir, realpath } from 'node:fs/promises';
 import { join, resolve, isAbsolute, sep } from 'node:path';
 import { isCanonicalRelativePath, isProtectedPath } from '../contracts/foundation/uc03/identity.ts';
+import { sanitizeText } from '../foundation/telemetry.ts';
 
 export interface Checkout {
   readonly root: string;
@@ -56,7 +57,7 @@ export async function readGit(root: string, args: readonly string[], input?: str
 }
 
 export function containsCredential(text: string): boolean {
-  return /-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:password|api[_-]?key|token|secret)["']?\s*[:=]\s*\S|(?:gh[pousr]_|sk-|AKIA)[a-zA-Z0-9_-]{16,}/iu.test(text);
+  return sanitizeText(text) !== text || /(?:authorization|password|api[_-]?key|token|secret)["']?\s*[:=]\s*\S|(?:gh[pousr]_|github_pat_|sk-|AKIA)[a-zA-Z0-9_-]{16,}|:\/\/[^\s/@]+@/iu.test(text);
 }
 
 export function eligiblePath(path: string): boolean {

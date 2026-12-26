@@ -69,12 +69,20 @@ export function projectLibrary(options: ProjectOptions, operator: string, live?:
   const file = createHash('sha256').update(operator).digest('hex') + '.json';
   const key = randomBytes(32);
   const now = options.now ?? Date.now;
+  // IDs outlive individual handles in the capture and readiness caches.
+  const bindings = new Map<string, Profile>();
+  function bind(profile: Profile) {
+    const prior = bindings.get(profile.id);
+    if (prior && (prior.root !== profile.root || prior.identity !== profile.identity)) throw Error('INVALID_STORE');
+    bindings.set(profile.id, profile);
+  }
   async function profiles(): Promise<Profile[]> {
     if (!existsSync(join(directory, file))) return [];
     if ((await realpath(directory)) !== directory) throw Error('INVALID_STORE');
     const data = await readRegular(directory, file);
     const value: unknown = JSON.parse(data?.toString() ?? 'null');
     if (!Array.isArray(value) || value.length > 64 || !value.every(validProfile) || new Set(value.map(p => p.id)).size !== value.length) throw Error('INVALID_STORE');
+    value.forEach(bind);
     return value;
   }
   function sign(req: IncomingMessage, p: Profile, expires: number) {
@@ -127,6 +135,7 @@ export function projectLibrary(options: ProjectOptions, operator: string, live?:
         const tmp = join(directory, randomUUID());
         await writeFile(tmp, JSON.stringify([...next, profile]), { mode: 0o600, flag: 'wx' });
         await rename(tmp, join(directory, file));
+        bind(profile);
         return picked([...next, profile], profile);
       } finally {
         picking = false;

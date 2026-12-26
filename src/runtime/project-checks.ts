@@ -32,8 +32,12 @@ function* workflowCommands(text: string) {
     const indent = raw.length - raw.trimStart().length;
     if (indent > scalar) continue;
     scalar = Infinity;
-    while ((parents.at(-1)?.indent ?? -1) >= indent) parents.pop();
     const item = line.startsWith('- ');
+    while ((parents.at(-1)?.indent ?? -1) >= indent) {
+      const parent = parents.at(-1);
+      if (item && parent?.key === 'steps' && parent.indent === indent) break;
+      parents.pop();
+    }
     if (item) parents.push({ indent, key: '-' });
     const field = item ? line.slice(2).trimStart() : line;
     const column = indent + line.length - field.length;
