@@ -2,9 +2,9 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { anchoredRead } from './project-read-anchor.ts';
-import { constants } from 'node:fs';
+import { constants, lstatSync } from 'node:fs';
 import { access, lstat, open, opendir, realpath } from 'node:fs/promises';
-import { join, resolve, isAbsolute, sep } from 'node:path';
+import { dirname, join, resolve, isAbsolute, sep } from 'node:path';
 import { isCanonicalRelativePath, isProtectedPath } from '../contracts/foundation/uc03/identity.ts';
 import { sanitizeText } from '../foundation/telemetry.ts';
 
@@ -16,13 +16,13 @@ export interface Checkout {
 }
 
 const run = promisify(execFile);
-export async function readGit(root: string, args: readonly string[], input?: string | Buffer): Promise<Buffer> {
+export async function readGit(root: string, args: readonly string[], input?: string | Buffer, gitDir = join(root, '.git')): Promise<Buffer> {
   const pending = run(
     'git',
     [
       '--no-optional-locks',
       '--no-replace-objects',
-      '--git-dir=' + join(root, '.git'),
+      '--git-dir=' + gitDir,
       '--work-tree=' + root,
       '-c',
       'core.fsmonitor=false',
@@ -116,11 +116,12 @@ export async function readRegular(root: string, path: string, limit = 512 * 1024
   return;
 }
 
-async function pythonHint(root: string) {
+async function pythonHint(root: string, absent = false) {
   const queue = [''];
   let remaining = 2048;
   for (const dir of queue) {
     const path = join(root, dir);
+    if (absent && dir) requireSafe(!lstatSync(join(path, '.git'), { throwIfNoEntry: false }));
     requireSafe((await realpath(path)) === path);
     for await (const entry of await opendir(path)) {
       requireSafe(--remaining >= 0);
@@ -133,6 +134,45 @@ async function pythonHint(root: string) {
   return false;
 }
 
+export const absentHead = 'absent';
+export function unborn(head: string): boolean {
+  return /^(?:0{40}|0{64})$/u.test(head);
+}
+
+/** A missing target is distinct from a present ref whose commit cannot be read. */
+async function checkoutHead(root: string, admin: string) {
+  const resolved = await readGit(root, ['rev-parse', '--quiet', '--verify', 'HEAD^{commit}']).catch((error: NodeJS.ErrnoException) => {
+    if (Number(error.code) === 1) return;
+    throw error;
+  });
+  if (resolved) {
+    const head = resolved.toString().trim();
+    requireSafe(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(head) && !unborn(head));
+    return head;
+  }
+  const raw = await readRegular(admin, 'HEAD', 4096);
+  requireSafe(raw !== undefined);
+  const symbolic = /^ref: (refs\/heads\/[^\r\n]+)\r?\n?$/u.exec(raw.toString())?.[1];
+  if (symbolic) {
+    const target = (await readGit(root, ['symbolic-ref', '--no-recurse', 'HEAD'])).toString().trim();
+    requireSafe(target === symbolic);
+    const missing = await readGit(root, ['show-ref', '--exists', target]).then(
+      () => false,
+      (error: NodeJS.ErrnoException) => {
+        if (Number(error.code) === 2) return true;
+        throw error;
+      },
+    );
+    if (missing) {
+      requireSafe(admin === join(root, '.git') && !lstatSync(join(admin, target), { throwIfNoEntry: false }));
+      const format = (await readGit(root, ['rev-parse', '--show-object-format'])).toString().trim();
+      requireSafe(format === 'sha1' || format === 'sha256');
+      return '0'.repeat(format === 'sha1' ? 40 : 64);
+    }
+  }
+  throw Error('INVALID_HEAD');
+}
+
 export async function inspectCheckout(path: string, opening = false): Promise<Checkout> {
   requireSafe(isAbsolute(path) && !path.startsWith(sep + sep));
   const root = await realpath(path);
@@ -141,7 +181,15 @@ export async function inspectCheckout(path: string, opening = false): Promise<Ch
   requireSafe(info.isDirectory() && info.ino !== 0n);
   await access(root, constants.R_OK | constants.X_OK);
   const marker = join(root, '.git');
-  const meta = await lstat(marker, { bigint: true });
+  const meta = lstatSync(marker, { bigint: true, throwIfNoEntry: false });
+  if (!meta) {
+    for (let dir = root; ; dir = dirname(dir)) {
+      for (const name of ['.git', 'HEAD', 'commondir', 'gitdir']) requireSafe(!lstatSync(join(dir, name), { throwIfNoEntry: false }));
+      if (dirname(dir) === dir) break;
+    }
+    requireSafe((!process.getuid || info.uid === BigInt(process.getuid())) && (!opening || (await pythonHint(root, true))));
+    return { root, head: absentHead, admin: marker, identity: [info.dev, info.ino, info.birthtimeNs, 'absent'].join(':') };
+  }
   let admin = marker;
   const ids = [info, meta];
   if (meta.isFile()) {
@@ -153,7 +201,7 @@ export async function inspectCheckout(path: string, opening = false): Promise<Ch
     ids.push(directory);
     requireSafe((await realpath(admin)) === admin && resolve(admin, (await readRegular(admin, 'gitdir', 4096))?.toString().trim() ?? '') === marker);
   } else requireSafe(meta.isDirectory());
-  const head = (await readGit(root, ['rev-parse', '--verify', 'HEAD^{commit}'])).toString().trim();
-  requireSafe(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(head) && (!opening || (await pythonHint(root))));
+  const head = await checkoutHead(root, admin);
+  requireSafe(!opening || (await pythonHint(root)));
   return { root, head, admin, identity: ids.flatMap(entry => [entry.dev, entry.ino, entry.birthtimeNs]).join(':') };
 }

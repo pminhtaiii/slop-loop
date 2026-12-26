@@ -29,6 +29,8 @@ Studio task setup is a narrow host-only exception under [Phase 2](../specs/027-s
 
 The UC-03 MVP adds a workflow prerequisite to ordinary patch permission: human approval of the diagnosis and fix plan before production-code edits. Investigation may use permitted reads, searches, and reproduction commands, and may add a regression test demonstrating the failure. A material replan requires renewed approval before edits under the revised strategy. Plan approval does not waive action-specific approvals or forbidden-action rules. If a plan is rejected, wait for user feedback; do not autonomously generate alternatives. A user-requested material revision consumes the same replan allowance. These plan-specific rules supplement the general action rejection behavior below; see [ADR-0004](../docs/adr/0004-uc03-adaptive-workflow-and-replan-limit.md).
 
+With setup enabled, only an authenticated repair start may initialize Git in an existing project with admitted, nonempty Python source. Opening and preparation leave the selected folder unchanged. Recheck absence and ownership under exclusive setup control. Preserve existing metadata and developer staging, keep the original branch unborn and hold ambiguous or partial setup for reconciliation. No agent receives initialization authority.
+
 ## Approval-required actions
 
 Obtain approval before dependency installation or declaration changes, file deletion, structure-changing renames or moves, sensitive configuration changes, unusually broad patches, or commands outside the allowlist. Sensitive configuration includes CI, dependency and requirements files, security, workflow, and `pyproject.toml` files. Exact breadth thresholds belong to deterministic runtime policy. Show the exact command or action before asking.

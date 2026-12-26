@@ -1,4 +1,5 @@
 import { withProfileLock } from './project-profile-lock.ts';
+import { matchesCheckout } from './task-init.ts';
 import type { RecipeId } from './project-checks.ts';
 import type { RefreshQuestions, ProjectHosts } from './project-questions.ts';
 import { randomUUID, createHash, randomBytes, createHmac } from 'node:crypto';
@@ -74,8 +75,13 @@ export function projectLibrary(options: ProjectOptions, operator: string, live?:
   const now = options.now ?? Date.now;
   // IDs outlive individual handles in the capture and readiness caches.
   const bindings = new Map<string, Profile>();
-  function separate(root: string) {
-    return [relative(root, directory), relative(directory, root)].every(rel => isAbsolute(rel) || rel === '..' || rel.startsWith('..' + sep));
+  function outside(parent: string, child: string) {
+    const rel = relative(parent, child);
+    return isAbsolute(rel) || rel === '..' || rel.startsWith('..' + sep);
+  }
+  function separate(root: string, admin?: string) {
+    // A profile may live beside a normal checkout. Its task store and nested linked worktrees remain private.
+    return outside(root, directory) && outside(join(directory, 'tasks'), root) && (!admin || admin === join(root, '.git') || outside(directory, root));
   }
   function bind(profile: Profile) {
     if (!separate(profile.root)) throw Error('INVALID_STORE');
@@ -116,8 +122,9 @@ export function projectLibrary(options: ProjectOptions, operator: string, live?:
       try {
         const path = await (options.pick ?? pickProject)();
         if (!path) return null;
-        const { root, identity } = await inspectCheckout(path, true);
-        if (!separate(root) || !basename(root) || basename(root).length > 128) throw Error('INVALID_STORE');
+        const checkout = await inspectCheckout(path, true);
+        const { root, identity } = checkout;
+        if (!separate(root, checkout.admin) || !basename(root) || basename(root).length > 128) throw Error('INVALID_STORE');
         let ancestor = directory;
         while (!existsSync(ancestor)) {
           const parent = dirname(ancestor);
@@ -129,13 +136,13 @@ export function projectLibrary(options: ProjectOptions, operator: string, live?:
         if ((await realpath(directory)) !== directory) throw Error('INVALID_STORE');
         return await withProfileLock(join(directory, file), async () => {
           const rows = await profiles();
-          const known = rows.find(p => p.root === root && p.identity === identity);
+          const known = rows.find(p => p.root === root);
           function picked(list: Profile[], p: Profile) {
             const projects = list.map(item => row(req, item));
             const index = list.indexOf(p);
             return { projects, index, selection: projects[index]?.selection };
           }
-          if (known) return picked(rows, known);
+          if (known && (await matchesCheckout(directory, known, checkout))) return picked(rows, known);
           const next = rows.filter(p => p.root !== root);
           if (next.length >= 64) throw Error('LIMIT');
           const profile: Profile = { id: randomUUID(), root, identity, name: basename(root), language: 'python' };
@@ -159,7 +166,7 @@ export function projectLibrary(options: ProjectOptions, operator: string, live?:
       const profile = (await profiles()).find(p => sign(req, p, expires) === selection);
       if (!profile) return;
       const checkout = await inspectCheckout(profile.root).catch(() => undefined);
-      if (checkout?.identity === profile.identity && expires > now()) return { ...profile, ...checkout };
+      if (checkout && separate(checkout.root, checkout.admin) && (await matchesCheckout(directory, profile, checkout)) && expires > now()) return { ...profile, ...checkout };
       return;
     },
   };

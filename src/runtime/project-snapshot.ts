@@ -4,7 +4,9 @@ import { opendir, lstat, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isCanonicalRelativePath } from '../contracts/foundation/uc03/identity.ts';
 import type { Project } from './project-library.ts';
-import { containsCredential, eligiblePath, readGit, readRegular } from './project-source.ts';
+import { absentHead, containsCredential, eligiblePath, readGit, readRegular, unborn } from './project-source.ts';
+import { lstatSync } from 'node:fs';
+import { untrackedBeforeSetup } from './project-init.ts';
 
 type Files = Readonly<Record<string, string>>;
 type Delta = Readonly<Record<string, string | null>>;
@@ -92,7 +94,7 @@ async function inventory(project: Project) {
     for await (const item of await opendir(full)) {
       if (--budget < 0) throw Error('LIMIT');
       const path = dir ? dir + '/' + item.name : item.name;
-      if (path === '.git') continue;
+      if (path === '.git' && project.head !== absentHead) continue;
       if (!safeName(path)) throw Error('UNSAFE');
       if (item.name === '.gitignore') {
         const policy = await readRegular(root, path);
@@ -104,6 +106,7 @@ async function inventory(project: Project) {
       else if (!item.isFile()) throw Error('UNSAFE');
     }
   }
+  if (project.head === absentHead || (unborn(project.head) && !lstatSync(join(admin, 'index'), { throwIfNoEntry: false }))) return hash.update('no-index');
   const index = await readRegular(admin, 'index', 4 * 1024 * 1024);
   if (!index) throw Error('INDEX');
   return hash.update(index);
@@ -113,11 +116,14 @@ export async function snapshot(project: Project): Promise<{ input: ProjectSnapsh
   const hash = await inventory(project);
   let remaining = 8 * 1024 * 1024;
   const { root, head } = project;
-  const [tree, stage, other] = await Promise.all([
-    readGit(root, ['ls-tree', '-rz', head]),
-    readGit(root, ['ls-files', '--stage', '-t', '-z']),
-    readGit(root, ['ls-files', '--others', '--exclude-standard', '-z']),
-  ]);
+  const [tree, stage, other] =
+    head === absentHead
+      ? ([Buffer.alloc(0), Buffer.alloc(0), await untrackedBeforeSetup(root)] as const)
+      : await Promise.all([
+          unborn(head) ? Buffer.alloc(0) : readGit(root, ['ls-tree', '-rz', head]),
+          readGit(root, ['ls-files', '--stage', '-t', '-z']),
+          readGit(root, ['ls-files', '--others', '--exclude-standard', '-z']),
+        ]);
   hash.update(stage).update(other);
   const sparse = new Set<string>();
   const modes = { base: new Map<string, string>(), staged: new Map<string, string>(), working: new Map<string, string>(), untracked: new Map<string, string>() };
