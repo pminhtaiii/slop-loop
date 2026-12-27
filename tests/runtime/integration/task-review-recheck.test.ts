@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { assignmentFixture } from './task-review-assign.fixture.ts';
+import { recheckFixture } from './task-review-recheck.fixture.ts';
 
 test('restart after a saved correction requires explicit fresh checks, with no duplicate assignment or reviews after failure', async t => {
-  const f = await assignmentFixture();
+  const f = await recheckFixture();
   t.after(f.close);
   const resolve = f.repairOwners.resolve;
   let checks = 0;
@@ -40,8 +40,8 @@ test('restart after a saved correction requires explicit fresh checks, with no d
   assert.equal(result.reason, 'checks-failed');
   assert.equal(f.attempts.length, 1);
   assert.equal(f.reviews.length, 2);
+  assert.equal(f.turns.length, 0);
 });
-import { recheckFixture } from './task-review-recheck.fixture.ts';
 
 test('return each correction to the original sessions and approve only after explicit resolution', async t => {
   const f = await recheckFixture();
