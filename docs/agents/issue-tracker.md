@@ -19,7 +19,7 @@ Use the stable key on retry. Optional project assignment applies only to the pub
 - **Apply / remove labels**: `gh issue edit <number> --add-label "..."` / `--remove-label "..."`
 - **Close**: `gh issue close <number> --comment "..."`
 
-For PR work, follow [ticket completion](paired-publication.md#complete-paired-tickets). Preview during review and apply after the resolving PR merges into main with verified evidence.
+For PR work, follow [ticket completion](paired-publication.md#complete-public-tickets). Preview during review and apply after the resolving PR merges into main with verified evidence.
 
 Use the URL returned by the helper or pass the origin repository explicitly with `--repo`.
 

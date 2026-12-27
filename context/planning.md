@@ -28,7 +28,7 @@ The legacy pipeline for features 001–009 remains `/speckit-specify` -> `/speck
 
 ## Artifact Standards
 
-New features use these repository artifacts; paired GitHub issue publication is mandatory and repository files remain the source of truth:
+New features use these repository artifacts; GitHub issue publication on origin only is mandatory and repository files remain the source of truth:
 
 | Artifact | Path | Purpose | Critical Requirements |
 |---|---|---|---|
