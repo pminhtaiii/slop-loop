@@ -9,7 +9,7 @@ export async function pauseFixture(
   const f = await reviewFixture();
   const resolve = f.repairOwners.resolve;
   const grants: Parameters<TaskReviewHost['admit']>[0][] = [];
-  const control = { paused: true, permitted: true, changed: false };
+  const control = Object.assign(f.control, { paused: true, permitted: true, changed: false });
   f.repairOwners.resolve = identity => {
     const owner = resolve(identity);
     assert.ok(owner?.review);
