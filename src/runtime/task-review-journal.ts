@@ -8,11 +8,12 @@ import { publishRecord, syncDirectory } from './task-durable.ts';
 import { digest, ensure } from './task-state.ts';
 import { isObj } from './workspace-ui-repair-request.ts';
 import type { Report } from './task-commit.ts';
-import type { ReviewRole, RoleReport } from './task-review-host.ts';
+import type { ReviewCandidate, ReviewRole, RoleReport } from './task-review-host.ts';
 import type { Checks } from './task-review.ts';
 
 export const roles = ['standards', 'spec'] as const;
 export interface ReviewStart {
+  readonly candidate?: ReviewCandidate;
   readonly binding: string;
   readonly contexts: readonly string[];
   readonly details: Checks;

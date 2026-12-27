@@ -4,6 +4,7 @@ import type { ReviewEvidenceV1 } from '../contracts/review.ts';
 import type { PreparedReviewContext } from '../uc06/context.ts';
 import { validateReviewContextAdmission } from '../uc06/validation.ts';
 import type { ReviewCandidate, ReviewPolicy, ReviewRole } from './task-review-host.ts';
+import type { PriorTurn } from './task-review-continuity.ts';
 import type { TaskFiles } from './task-host.ts';
 import { eligiblePath, containsCredential } from './project-source.ts';
 import { ensure } from './task-state.ts';
@@ -13,7 +14,7 @@ const instructions = {
   spec: 'Review requirements, preserved behavior, coverage and scope. Report missed acceptance criteria and regressions.',
 };
 
-export function prepare(candidate: ReviewCandidate, policy: ReviewPolicy, role: ReviewRole, files: TaskFiles, diff: string, deadline: number): PreparedReviewContext {
+export function prepare(candidate: ReviewCandidate, policy: ReviewPolicy, role: ReviewRole, files: TaskFiles, diff: string, deadline: number, prior?: PriorTurn): PreparedReviewContext {
   const { task, profile, authority, runId } = policy;
   const revisionDigest = hash([candidate.checkedTree, candidate.revision]);
   const evidence: SourceEvidence[] = [];
@@ -37,8 +38,18 @@ export function prepare(candidate: ReviewCandidate, policy: ReviewPolicy, role: 
     }),
   );
   add('review/history.json', 'verification', 'history', JSON.stringify(candidate));
+  if (prior)
+    add(
+      'review/previous.json',
+      'verification',
+      'previous',
+      JSON.stringify({
+        ...prior,
+        rules: 'Check regressions on this delta. Return dispositions for earlier errors by role, ID, current revision and current evidenceRef. Silence keeps a blocker open.',
+      }),
+    );
   const selected = [...profile.requiredConventionPaths, ...policy.paths];
-  ensure(new Set(selected).size === selected.length && selected.length + 2 <= profile.maxEvidenceItems);
+  ensure(new Set(selected).size === selected.length && selected.length + refs.length <= profile.maxEvidenceItems);
   for (const [i, path] of selected.entries()) {
     ensure(Date.now() <= deadline && eligiblePath(path) && !path.startsWith('review/') && Object.hasOwn(files, path));
     const text = files[path];

@@ -1,4 +1,5 @@
 /** Run the two read-only reviews on checked task trees, under the task writer fence. */
+import { lineage, sessionFor } from './task-review-continuity.ts';
 import { reviewProgress, reviewerProgress, savedReview, startReview } from './task-review-journal.ts';
 import type { Report } from './task-commit.ts';
 import { reportFor } from './task-review-results.ts';
@@ -74,28 +75,23 @@ export async function assess(ctx: TaskContext, history: History, details: Checks
     ensure((await ctx.current()) && reviewBinding(ctx, history, details).binding === binding);
   }
   await current();
+  const chain = await lineage(ctx, history, policy);
   const deadline = Date.now() + policy.readMs;
-  const diff = (
-    await readGit(ctx.project.root, [
-      'diff',
-      '--no-ext-diff',
-      '--no-textconv',
-      '--no-renames',
-      '--no-color',
-      '--unified=0',
-      '--src-prefix=a/',
-      '--dst-prefix=b/',
-      candidate.tree,
-      candidate.checkedTree,
-      '--',
-    ])
-  ).toString();
-  const parsed = validateReviewDiff(diff, profile.maxDiffBytes);
+  const changes = async (from: string) =>
+    (
+      await readGit(ctx.project.root, ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--no-color', '--unified=0', '--src-prefix=a/', '--dst-prefix=b/', from, candidate.checkedTree, '--'])
+    ).toString();
+  const fullDiff = await changes(candidate.tree);
+  const parsed = validateReviewDiff(fullDiff, profile.maxDiffBytes);
   const delta = inputsFor(ctx, history.progress, history.state).delta;
   ensure(Date.now() <= deadline && parsed.ok && digest(Object.keys(parsed.value).sort()) === digest(Object.keys(delta).sort()));
+  const priorPoint = history.verifications.at(-2);
+  const diff = priorPoint ? await changes(priorPoint.tree) : fullDiff;
+  ensure(Date.now() <= deadline && validateReviewDiff(diff, profile.maxDiffBytes).ok);
   const files = savedFiles(history.progress.input);
   const roles = (['standards', 'spec'] as const).map(role => {
-    const prepared = prepare(candidate, policy, role, files, diff, deadline);
+    const prior = chain.previous.get(role);
+    const prepared = prepare(candidate, policy, role, files, diff, deadline, prior);
     const { context, evidence } = prepared;
     const revision = context.binding.headRevisionDigest;
     const contextDigest = reviewerContextDigest(task, diff, evidence, revision, { runId: policy.runId, expectedTaskStateVersion: policy.authority.taskStateVersion }, context);
@@ -106,21 +102,38 @@ export async function assess(ctx: TaskContext, history: History, details: Checks
 
   const { folder } = ctx.location;
   const { sequence } = candidate;
-  const start = { binding, contexts: roles.map(r => r.contextDigest), details, report };
+  const start = { candidate, binding, contexts: roles.map(r => r.contextDigest), details, report };
   if (resume === undefined) await startReview(folder, sequence, start);
   else ensure(digest(await savedReview(folder, sequence)) === digest(start));
   const { requests, results, revision: savedRevision } = await reviewProgress(folder, sequence, start);
   ensure(resume === undefined ? results.length === 0 : savedRevision === resume);
-  const previousUsage = results.map(r => r.usage);
+  for (const request of chain.requests) {
+    ensure(!requests.has(request));
+    requests.add(request);
+  }
+  const previousUsage = [...chain.usage, ...results.map(r => r.usage)];
   for (const item of results) reports.push(item.report);
   const pending = roles.filter(item => !reports.some(r => r.role === item.role));
   if (host.firstRole === 'spec') pending.reverse();
-  for (const { role, prepared, revision, contextDigest } of pending) {
+  const sessions = pending.map(item =>
+    sessionFor(
+      host,
+      candidate,
+      item.role,
+      chain.previous.get(item.role),
+      fullDiff,
+      new Set(item.prepared.context.evidence.filter(r => r.evidenceRef !== 'previous' && r.evidenceRef !== 'criteria').map(r => r.evidenceRef)),
+    ),
+  );
+  for (const [index, { role, prepared, revision, contextDigest }] of pending.entries()) {
+    const session = sessions[index];
+    ensure(session && session.current());
     await current();
 
     const progress = reviewerProgress(folder, sequence, start, role);
     await progress.begin();
     await current();
+    ensure(session.current());
     const grant = await host.admit({ candidate: structuredClone(candidate), role, contextDigest, operation: progress.operation, previousUsage: structuredClone(previousUsage) });
     if (!grant) await progress.declined();
     ensure(grant);
@@ -131,8 +144,9 @@ export async function assess(ctx: TaskContext, history: History, details: Checks
     ensure(admission.runnableNode === 'Review' && admission.planApplicability === 'approved-plan' && req.contextDigest === contextDigest && !requests.has(req.providerRequestId));
     requests.add(req.providerRequestId);
     await progress.grant(req.providerRequestId, req.reservationRef);
-    const reviewer = createRuntimeReviewer({ model: host.model, resolveRepoDigest: () => revision, resolveReviewContext: () => prepared });
+    const reviewer = createRuntimeReviewer({ model: session.model, resolveRepoDigest: () => revision, resolveReviewContext: () => prepared });
     await current();
+    ensure(session.current());
     const result = await reviewer.review(task, diff, prepared.evidence, req, admission);
     const usage = validateProviderUsage(reviewer.lastObservedUsage);
     if (usage.ok) await progress.charge(usage.value);
@@ -144,7 +158,8 @@ export async function assess(ctx: TaskContext, history: History, details: Checks
         usage.value.outputTokens <= req.maxOutputTokens &&
         (usage.value.billableTokens ?? usage.value.inputTokens + usage.value.outputTokens) <= req.maxBillableTokens,
     );
-    const validatedReport = reportFor(role, result, candidate.revision);
+    ensure(session.current());
+    const validatedReport = session.finish(reportFor(role, result, candidate.revision));
     await progress.finish(validatedReport);
     reports.push(validatedReport);
     previousUsage.push(usage.value);

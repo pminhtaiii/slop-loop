@@ -1,6 +1,7 @@
 /** Server-selected review authority for a checked task. No paths or grants arrive from the browser. */
 import type { BugTask, ProviderUsage, ModelPortV02, ProviderAdmissionContextV02, ProviderAdmissionTrustedContextV02, ReviewFinding } from '../contracts/foundation/uc03.ts';
 import type { ReviewAuthorityV1, ReviewProfileV1 } from '../contracts/review.ts';
+import type { PriorTurn } from './task-review-continuity.ts';
 import type { TaskIdentity } from './task-instruction.ts';
 import type { CheckPolicy } from './task-verify-host.ts';
 
@@ -31,6 +32,10 @@ export interface ReviewPolicy {
 
 export interface TaskReviewHost {
   readonly model: ModelPortV02;
+  /** Lookup only. Bind the same role's saved context before dispatch. Keep the full diff available to that session within the approved limits. */
+  restoreSession?(
+    turn: PriorTurn & { readonly role: ReviewRole; readonly candidate: ReviewCandidate; readonly fullDiff: string },
+  ): { readonly role: ReviewRole; readonly requestId: string; readonly contextDigest: string; readonly model: ModelPortV02; current(): boolean } | undefined;
   /** Scheduling preference only. Each role keeps its own evidence and outcome. */
   readonly firstRole?: ReviewRole;
   /** Look up a pre-existing external revision. Missing identity holds the comparison. */
@@ -51,6 +56,7 @@ export interface TaskReviewHost {
 }
 
 export interface RoleReport {
+  readonly dispositions?: readonly { readonly role: ReviewRole; readonly id: string; readonly resolution: 'resolved' | 'open'; readonly revision: string; readonly evidenceRef: string }[];
   readonly role: ReviewRole;
   readonly status: 'pass' | 'blocked';
   readonly findings: readonly (ReviewFinding & { readonly id: string; readonly evidenceRef: string; readonly revision: string })[];

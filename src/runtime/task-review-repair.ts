@@ -18,6 +18,8 @@ interface RepairStatus {
 }
 export interface Corrected {
   readonly status: 'corrected';
+  readonly canRecheck: boolean;
+  readonly binding: string;
   readonly repair: RepairStatus;
 }
 interface ExecuteRepair {
@@ -30,7 +32,12 @@ export async function savedCorrection(ctx: TaskContext, h: History, binding?: st
   const { used, limit, previous } = await rounds(ctx, h);
   ensure(previous && (binding === undefined || binding === previous.binding) && h.state.next === 'checks' && !h.progress.paused);
   ensure((h.event === 'batch' && h.progress.sequence === previous.sequence + 1) || (h.event === 'handoff' && h.progress.sequence === previous.sequence + 2));
-  return { status: 'corrected', repair: { used, limit, actions: previous.actions, excluded: previous.excluded, status: 'checks' } };
+  return {
+    status: 'corrected',
+    canRecheck: Boolean(ctx.host.review?.restoreSession && ctx.host.resume),
+    binding: previous.binding,
+    repair: { used, limit, actions: previous.actions, excluded: previous.excluded, status: 'checks' },
+  };
 }
 
 export async function changes(ctx: TaskContext, h: History, review: Review, request?: ExecuteRepair): Promise<(Review & { status: 'changes'; repair?: RepairStatus }) | Corrected> {
@@ -80,5 +87,5 @@ export async function changes(ctx: TaskContext, h: History, review: Review, requ
     h.progress,
   );
   ensure(!saved.paused);
-  return { status: 'corrected', repair: { ...counts, used: used + 1, status: 'checks' } };
+  return { status: 'corrected', canRecheck: Boolean(ctx.host.review?.restoreSession && ctx.host.resume), binding: assignment.binding, repair: { ...counts, used: used + 1, status: 'checks' } };
 }

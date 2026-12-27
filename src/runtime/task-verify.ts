@@ -16,11 +16,12 @@ export async function verifyRepair(
   start: Progress,
   host: VerificationHost,
   initial: boolean,
+  handoff = false,
 ): Promise<{ status: 'saved'; sequence: number; verification: Awaited<ReturnType<typeof propose>> }> {
   const policy = checkedPolicy(host);
   const { result: reproduced, retries } = await reproduce(ctx, host, policy, start, initial);
   let attempt = retries,
-    last = await execute(ctx, run, start);
+    last = handoff ? start : await execute(ctx, run, start);
   for (;;) {
     ensure(!last.paused);
     const state = workflow(run.state());

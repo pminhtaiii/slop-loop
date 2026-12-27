@@ -10,6 +10,7 @@ import type { History } from './task-history.ts';
 
 export interface Rounds {
   readonly used: number;
+  readonly sequences: readonly number[];
   readonly limit: number;
   readonly previous?: { binding: string; sequence: number; actions: number; excluded: number };
 }
@@ -21,6 +22,7 @@ export async function rounds(ctx: TaskContext, h: History): Promise<Rounds> {
   limit = Math.min(limit, 3);
   const names = (await readdir(folder)).filter(name => name.startsWith('repair-round-'));
   ensure(names.length <= 3);
+  const sequences: number[] = [];
   let previous: Rounds['previous'];
   for (let i = 1; i <= names.length; i++) {
     const bytes = await readRegular(folder, 'repair-round-' + i + '.json', 128 * 1024);
@@ -34,9 +36,10 @@ export async function rounds(ctx: TaskContext, h: History): Promise<Rounds> {
     ensure(typeof sequence === 'number' && Number.isSafeInteger(sequence) && sequence > (previous?.sequence ?? 0) && sequence <= h.progress.sequence);
     ensure(typeof binding === 'string' && Array.isArray(actions) && actions.length && Array.isArray(excluded));
     limit = Math.min(limit, record.limit);
+    sequences.push(sequence);
     previous = { binding, sequence, actions: actions.length, excluded: excluded.length };
   }
-  return { used: names.length, limit, ...(previous ? { previous } : {}) };
+  return { used: names.length, sequences, limit, ...(previous ? { previous } : {}) };
 }
 
 export async function claimRound(ctx: TaskContext, h: History, budget: Rounds, assignment: RepairAssignment): Promise<void> {

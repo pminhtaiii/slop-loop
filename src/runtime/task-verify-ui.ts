@@ -34,7 +34,22 @@ export const TASK_VERIFY_UI = String.raw`
       verifyPanel.append(resumeReview);
       return;
     }
-    var title={equivalent:"Review evidence still applies. No commit approved.",corrected:"Correction saved. Checks pending.",changes:"Review requested changes.",checking:"Verifying repair…",approval:"Approval needed for this commit.",approved:"Approved commit interrupted.",unfinished:"Verified commit interrupted.",rejecting:"Rejection interrupted. Confirm rejection to finish.",confirm:"Approval interrupted. Confirm the exact proposal again.",committed:"Verified repair committed.",rejected:"Commit rejected. Task paused.",held:"Evidence or permission changed. Commit paused."}[result.status];
+    if(result.status==="corrected"&&result.canRecheck){
+ var check=h("button","","Check correction and resume reviewers"),checkTask=workspaceId,checkTarget=state.target;
+ check.type="button";
+ check.onclick=function(){
+ if(state.target!==checkTarget||workspaceId!==checkTask||state.preparing)return;
+ check.disabled=true;
+ check.textContent="Checking correction…";
+ void readVerification(checkTarget,checkTask,++verificationEpoch,{decision:"recheck",binding:result.binding});
+ };
+ verifyPanel.append(check);
+ }
+ if(result.status==="held"&&result.reason){
+ var cause={"checks-failed":"Correction failed a required check. Review paused.","runner-unavailable":"Checks unavailable. Review paused.",continuity:"Original reviewer context unavailable. Review paused."}[result.reason];
+ if(cause){verifyPanel.textContent=cause;return;}
+ }
+ var title={equivalent:"Review evidence still applies. No commit approved.",corrected:"Correction saved. Checks pending.",changes:"Review requested changes.",checking:"Verifying repair…",approval:"Approval needed for this commit.",approved:"Approved commit interrupted.",unfinished:"Verified commit interrupted.",rejecting:"Rejection interrupted. Confirm rejection to finish.",confirm:"Approval interrupted. Confirm the exact proposal again.",committed:"Verified repair committed.",rejected:"Commit rejected. Task paused.",held:"Evidence or permission changed. Commit paused."}[result.status];
     verifyPanel.append(h("span","",title||"Verification paused."));
     if(result.status==="equivalent"){
       var proof=result.equivalence;

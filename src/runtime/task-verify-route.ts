@@ -9,7 +9,9 @@ import { restoreTask } from './task-instruction.ts';
 import { progressReport } from './task-results.ts';
 import { afterCommit } from './task-retire.ts';
 import { pendingReview } from './task-review-resume.ts';
-import { decide } from './task-commit.ts';
+import { recheck } from './task-review-recheck.ts';
+import { readHistory } from './task-history.ts';
+import { decide, proposalFile } from './task-commit.ts';
 
 export async function verifyRoute(req: IncomingMessage, res: ServerResponse, library: ProjectLibrary, options: ProjectOptions): Promise<void> {
   const body = await readBody(req);
@@ -17,13 +19,17 @@ export async function verifyRoute(req: IncomingMessage, res: ServerResponse, lib
   const taskId = idOf(body.taskId),
     caller = req.headers['x-studio-caller'] ?? '';
   const { binding, decision } = body;
+  const check = decision === 'recheck' && typeof binding === 'string' ? binding : undefined;
   const resume = decision === 'resume-review' && typeof binding === 'string' ? binding : undefined;
   const request: { decision: 'approve' | 'reject' | 'finish' | 'repair'; binding: string } | undefined =
     (decision === 'approve' || decision === 'reject' || decision === 'finish' || decision === 'repair') && typeof binding === 'string' ? { decision, binding } : undefined;
   ensure(
     taskId &&
       typeof caller === 'string' &&
-      only(body, request || resume !== undefined ? ['selection', 'taskId', 'decision', 'binding'] : body.watch === true ? ['selection', 'taskId', 'watch'] : ['selection', 'taskId']),
+      only(
+        body,
+        request || check !== undefined || resume !== undefined ? ['selection', 'taskId', 'decision', 'binding'] : body.watch === true ? ['selection', 'taskId', 'watch'] : ['selection', 'taskId'],
+      ),
   );
   const current = () => library.resolve(req, body.selection);
   const project = await current();
@@ -37,15 +43,18 @@ export async function verifyRoute(req: IncomingMessage, res: ServerResponse, lib
   if (body.watch === true && !progress) return sendJson(res, 200, { ok: true, result: { status: 'finished' } });
   if (progress && !request) return sendJson(res, 200, { ok: true, result: { ...progress, status: 'checking' } });
   const ctx = { location, project, setup, current, host };
-  if (!lstatSync(join(location.folder, 'review.json'), { throwIfNoEntry: false })) {
-    ensure(!request && host.review);
-    const result = await withTaskLock(location.folder, async () => {
-      ensure(!lstatSync(join(location.folder, 'review.json'), { throwIfNoEntry: false }));
-      return afterCommit(ctx, await pendingReview(ctx, resume));
-    }).catch(() => ({ status: 'held', reason: 'review' }));
-    return sendJson(res, 200, { ok: true, result });
-  }
-  ensure(resume === undefined);
-  const result = await withTaskLock(location.folder, async () => afterCommit(ctx, await decide(ctx, request)));
+
+  const result = await withTaskLock(location.folder, async () => {
+    if (check !== undefined) return afterCommit(ctx, await recheck(ctx, check));
+    const history = await readHistory(ctx);
+    if (history.event === 'verification' && !lstatSync(join(location.folder, proposalFile(ctx, history)), { throwIfNoEntry: false })) {
+      ensure(!request && host.review);
+      return pendingReview(ctx, resume)
+        .then(result => afterCommit(ctx, result))
+        .catch(() => ({ status: 'held', reason: 'review' }));
+    }
+    ensure(resume === undefined);
+    return afterCommit(ctx, await decide(ctx, history, request));
+  });
   sendJson(res, 200, { ok: true, result });
 }

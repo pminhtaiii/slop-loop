@@ -1,3 +1,4 @@
+import { lineage } from './task-review-continuity.ts';
 import { confirmReview } from './task-review-journal.ts';
 import { changes, savedCorrection, type Corrected } from './task-review-repair.ts';
 import { squashEvidence } from './task-review-squash.ts';
@@ -57,8 +58,11 @@ function proposal(ctx: TaskContext, history: History, host: VerificationHost, in
   return { review: { ...report, changes, ordinary, binding, message, ...(assessment ? { assessment } : {}) }, details };
 }
 
+export function proposalFile(ctx: TaskContext, history: History): string {
+  return ctx.host.review && history.verifications.length > 1 ? 'review-' + history.progress.sequence + '.proposal.json' : 'review.json';
+}
 async function stored(ctx: TaskContext, history: History, host: VerificationHost, inputs: Inputs) {
-  const value = await read(ctx.location.folder, 'review.json');
+  const value = await read(ctx.location.folder, proposalFile(ctx, history));
   const { review, details } = value;
   ensure(isObj(review) && isObj(details) && Array.isArray(details.evidence) && details.evidence.length > 1);
   const { passed, failed, unrelated } = review;
@@ -69,6 +73,7 @@ async function stored(ctx: TaskContext, history: History, host: VerificationHost
   const bound = ctx.host.review || assessment !== undefined ? reviewBinding(ctx, history, checked) : undefined;
   if (bound) {
     ensure(isObj(assessment) && typeof assessment.binding === 'string' && assessment.binding === bound.binding && Array.isArray(assessment.reports));
+    await lineage(ctx, history, bound.policy);
     await confirmReview(ctx.location.folder, history.progress.sequence, assessment.binding, assessment.reports);
   }
   const current = proposal(ctx, history, host, inputs, checked, { passed, failed, unrelated }, assessment as Assessment | undefined);
@@ -172,7 +177,7 @@ export async function propose(
   // At most 160,000 ASCII failure IDs and one inline reproduction fit below the reader limit.
   const bytes = JSON.stringify(value);
   ensure(Buffer.byteLength(bytes) <= 32 * 1024 * 1024);
-  await publishRecord(ctx.location.folder, 'review.json', bytes);
+  await publishRecord(ctx.location.folder, proposalFile(ctx, history), bytes);
   if (!ready(assessment)) {
     const result = await changes(ctx, history, value.review);
     ensure(result.status === 'changes');
@@ -185,12 +190,12 @@ export async function propose(
 
 export async function decide(
   ctx: TaskContext,
+  history: History,
   requested?: { decision: 'approve' | 'reject' | 'finish' | 'repair'; binding: string },
 ): Promise<Corrected | { status: 'rejected' } | (Review & { status: 'changes' | 'committed' | 'approval' | 'approved' | 'confirm' | 'rejecting' | 'unfinished' | 'held' | 'equivalent' })> {
   const { folder, owner } = ctx.location,
     host = ctx.host.verification;
   ensure(host && host.released === true && ctx.host.released === true);
-  const history = await readHistory(ctx);
   if (history.event !== 'verification' && (!requested || requested.decision === 'repair')) return savedCorrection(ctx, history, requested?.binding);
   const inputs = inputsFor(ctx, history.progress, history.state);
   const { review, goal, details } = await stored(ctx, history, host, inputs);
