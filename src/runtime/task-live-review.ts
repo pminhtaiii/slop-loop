@@ -1,3 +1,4 @@
+import { restore } from './task-live-sessions.ts';
 import { approved } from './task-live-plan.ts';
 import { admitProvider } from './task-live-admission.ts';
 import { provider, reviewPrompt } from './task-live-provider.ts';
@@ -21,6 +22,13 @@ export function review(host: Authority, key: string, send: typeof fetch): TaskRe
   }
   return {
     model: provider(host, key, send),
+    restoreSession(turn) {
+      if (!permitted(turn.candidate)) return;
+      const session = restore(host, turn);
+      if (!session) return;
+      const { role, requestId, contextDigest } = turn;
+      return { role, requestId, contextDigest, model: provider(host, key, send, session), current: () => permitted(turn.candidate) && digest(restore(host, turn) ?? null) === digest(session) };
+    },
     policy(candidate) {
       if (!permitted(candidate)) return;
       const { task, state, binding, decision } = approved(host, candidate.baseRevisionDigest, 'Review');

@@ -1,8 +1,10 @@
+import { hasSavedCoderTurn } from './task-live-ledger.ts';
 import type { RepairOwners } from './task-pipeline.ts';
 import type { TaskFiles } from './task-host.ts';
 import type { Phase } from './task-verify-host.ts';
 import { configuration, authorized, admittedFiles } from './task-live-config.ts';
 import { coderPlan } from './task-live-coder.ts';
+import { canCorrect } from './task-live-sessions.ts';
 import { review } from './task-live-review.ts';
 import { isolated } from './task-live-runner.ts';
 import { ensure } from './task-state.ts';
@@ -25,6 +27,24 @@ export function liveOwners(directory: string, env: Record<string, string | undef
       return {
         released: true,
         review: review(host, key, send),
+        correction: {
+          limit: Math.max(0, Math.floor(scope.calls / 3) - 1),
+          permitted: a =>
+            host.current() &&
+            a.taskId === id.taskId &&
+            a.projectId === id.projectId &&
+            a.scope.length === 1 &&
+            a.scope[0] === scope.source &&
+            a.reviewFindings.reviewId === a.binding &&
+            canCorrect(host, a.revision),
+          async admit(assignment) {
+            return this.permitted(assignment) ? coderPlan(host, key, send, assignment.reviewFindings) : undefined;
+          },
+        },
+        async resumeChecks(checkpoint) {
+          if (!host.current() || checkpoint.taskId !== id.taskId || checkpoint.projectId !== id.projectId || !checkpoint.state.evidence.includes(host.approval) || !hasSavedCoderTurn(host)) return;
+          return { scope: [scope.source], state: () => checkpoint.state, authorize: (_, delta) => host.current() && !Object.keys(delta).length };
+        },
         async admit(request) {
           if (request.instruction !== scope.instruction || !host.current()) return;
           return coderPlan(host, key, send);
