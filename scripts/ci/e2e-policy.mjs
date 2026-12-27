@@ -16,7 +16,9 @@ const enforcement = new Set([
   'scripts/agents/pr-workflow.mjs',
   'scripts/agents/merge-pr.mjs',
 ]);
-const protectedPath = path => guarded.test(path) || enforcement.has(path);
+const assurance =
+  /^(?:config\/assurance-inventory\.json$|scripts\/ci\/assurance-|tests\/(?:assurance\/|ci\/assurance-)|\.github\/workflows\/(?:assurance-|studio-(?:intake|review)\.yml$)|.*browser(?:[-._][\w.-]+)?\.[cm]?[jt]sx?$)/i;
+const protectedPath = path => guarded.test(path) || enforcement.has(path) || assurance.test(path);
 export function relevant(paths) {
   return paths.some(
     path =>
