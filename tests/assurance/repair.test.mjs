@@ -97,3 +97,12 @@ test('save10 follows PR relevance and covers changes to its own inputs', async (
   for (const file of ['src/runtime/issue-pilot.ts', 'scripts/pilot/store.py', 'tests/assurance/repair-host.mjs', '.github/workflows/assurance-repair.yml']) assert.equal(selected([file]), true);
   assert.equal(selected(['docs/studio-e2e.md']), false);
 });
+
+test('SAVE10 failure diagnostics suppress raw strings and unknown values', async () => {
+  const { failureCategory } = await import('./repair.mjs');
+  assert.equal(failureCategory({ code: 'ETIMEDOUT', message: 'private' }), 'timeout');
+  assert.equal(failureCategory({ code: 'ERR_ASSERTION', actual: 'private' }), 'assertion');
+  assert.equal(failureCategory({ name: 'TimeoutError' }), 'timeout');
+  assert.equal(failureCategory({ code: 'private', message: 'private' }), 'unexpected');
+  assert.equal(failureCategory('private'), 'unexpected');
+});

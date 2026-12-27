@@ -42,6 +42,12 @@ jobs:
         run: |
           work=$(mktemp -d)
           trap 'rm -rf -- "$work"' EXIT
+          echo 'SAVE10 stage image-export'
+          docker image inspect uc03-pytest:real-tier --format '{{.Id}}' > "$work/image-id"
+          timeout 180s docker image save --output "$work/prepared.tar" "$(cat "$work/image-id")" 2>/dev/null || {
+            echo 'SAVE10 image export failed'
+            exit 1
+          }
           env -i HOME="$work" TMPDIR="$work" PATH="$PATH" CI=true \
             ASSURANCE_HEAD="$ASSURANCE_HEAD" GITHUB_SHA="$GITHUB_SHA" GITHUB_RUN_ID="$GITHUB_RUN_ID" \
             GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" RUNNER_TEMP="$RUNNER_TEMP" \

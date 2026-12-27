@@ -7,6 +7,17 @@ import { randomUUID } from 'node:crypto';
 import { relevant } from '../../scripts/ci/e2e-policy.mjs';
 import { openProvider, credential, model } from './repair-provider.mjs';
 
+const reasons = ['startup', 'isolation', 'images', 'provision', 'lifecycle', 'registration', 'baseline', 'studio', 'chrome', 'import', 'plan', 'patch', 'delivery', 'receipt'];
+export function failureCategory(error) {
+  if (error?.code === 'ETIMEDOUT' || error?.name === 'TimeoutError') return 'timeout';
+  if (error?.code === 'ERR_ASSERTION') return 'assertion';
+  if (error?.code === 'ENOENT') return 'missing-input';
+  if (error?.code === 'EACCES') return 'permissions';
+  if (error?.code === 'ERR_MODULE_NOT_FOUND') return 'dependency';
+  if (Number.isInteger(error?.status)) return 'process-failed';
+  return 'unexpected';
+}
+
 const identity = { job: 'assurance-repair', path: 'tests/assurance/repair.mjs', scenario: 'SAVE10' };
 
 export function verifyReport(report, current) {
@@ -34,6 +45,7 @@ async function exercise(host, provider, replay, stage) {
   const permitsText = text => !text.includes(credential) && !text.includes(token);
   const stages = [];
   const onStage = event => {
+    if (['start', 'admitted', 'bind', 'bound', 'bind-refused', 'start-refused', 'decision', 'resume', 'unknown', 'evidence', 'groq-http'].includes(event)) console.log('SAVE10 owner', event);
     if (['start', 'decision', 'resume'].includes(event)) stages.push(event);
   };
   stage('baseline');
@@ -53,6 +65,7 @@ async function exercise(host, provider, replay, stage) {
   });
   let browser;
   try {
+    stage('chrome');
     browser = await chromium.launch({ channel: 'chrome', args: ['--disable-background-networking', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'] });
     const page = await browser.newPage({ serviceWorkers: 'block' });
     page.setDefaultTimeout(240000);
@@ -141,7 +154,7 @@ async function run(stage) {
     globalThis.fetch = provider.transport;
     const { isolatedHost } = await import('./repair-host.mjs');
     stage('isolation');
-    await isolatedHost(root, (host, replay) => exercise(host, provider, replay, stage));
+    await isolatedHost(root, stage, (host, replay) => exercise(host, provider, replay, stage));
   } finally {
     globalThis.fetch = native;
     await provider?.close();
@@ -183,10 +196,13 @@ async function main(mode) {
     let reason = 'startup';
     try {
       await run(value => {
+        assert.ok(reasons.includes(value));
         reason = value;
+        console.log('SAVE10 stage', reason);
       });
       writeFileSync(file, JSON.stringify(report('passed', 'verified')), { flag: 'wx' });
-    } catch {
+    } catch (error) {
+      console.error('SAVE10 failure', reason, failureCategory(error));
       writeFileSync(file, JSON.stringify(report('failed', reason)), { flag: 'wx' });
       process.exitCode = 1;
     }
@@ -198,7 +214,7 @@ async function main(mode) {
     if (existsSync(file)) {
       failure = 'invalid';
       const row = JSON.parse(readFileSync(file, 'utf8'));
-      if (['startup', 'isolation', 'baseline', 'studio', 'import', 'plan', 'patch', 'delivery', 'receipt'].includes(row.reason)) failure = row.reason;
+      if (reasons.includes(row.reason)) failure = row.reason;
       verifyReport(row, current);
       publish(report('passed', 'verified'));
       return;
@@ -206,6 +222,7 @@ async function main(mode) {
   } catch {
     // Only fixed diagnostic categories cross the CI boundary.
   }
+  console.error('SAVE10 report rejected', failure);
   publish(report('failed', failure));
   process.exitCode = 1;
 }

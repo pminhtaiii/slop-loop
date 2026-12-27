@@ -141,11 +141,12 @@ async function port() {
   return number;
 }
 
-export async function isolatedHost(root, run) {
+export async function isolatedHost(root, stage, run) {
+  stage('images');
   const base = docker('image', 'inspect', 'python:3.12-alpine', '--format', '{{index .RepoDigests 0}}');
   const imageId = docker('image', 'inspect', 'uc03-pytest:real-tier', '--format', '{{.Id}}');
-  const preparedArchive = join(root, 'prepared.tar');
-  docker('image', 'save', '--output', preparedArchive, imageId);
+  const preparedArchive = join(process.env.HOME, 'prepared.tar');
+  assert.equal(readFileSync(join(process.env.HOME, 'image-id'), 'utf8').trim(), imageId);
   const custody = join(root, 'custody');
   mkdirSync(custody, { mode: 0o700 });
   const config = {
@@ -161,14 +162,28 @@ export async function isolatedHost(root, run) {
     limits: { memoryBytes: 2147483648, cpus: 2, pids: 512 },
   };
   mkdirSync(config.selectedStore, { recursive: true });
-  const capability = await provisionWorkspace(createWorkspaceProvisioner(config));
-  assert.ok('kind' in capability, 'Docker isolation required');
+  stage('provision');
+  // OpenSSL also writes public certificates. The production custody check requires every file to be private.
+  const mask = process.umask(0o077);
+  let capability;
+  try {
+    capability = await provisionWorkspace(createWorkspaceProvisioner(config));
+  } finally {
+    process.umask(mask);
+  }
+  if (!('kind' in capability)) {
+    const steps = readdirSync(config.authorityRoot).filter(name => /^0[0-5]-.*\.json$/.test(name));
+    console.error('SAVE10 provision refused', capability.reason === 'custody-platform-unsupported' ? 'unsupported' : 'unverified', 'record count', steps.length);
+    assert.fail('Docker isolation required');
+  }
+  stage('lifecycle');
   const issued = await originalWorkspaceProvisioning(capability);
   assert.equal(issued.store, config.selectedStore);
   assert.match(issued.containerId, /^[0-9a-f]{64}$/);
   try {
     const lifecycle = await lifecycleSectionOf(capability, config);
     assert.equal(lifecycle.provisioning.containerId, issued.containerId);
+    stage('registration');
     const host = await prepare(root, { base, imageId }, lifecycle);
     host.registration.workspaceProvisioning = capability;
     return await run(host, (path, expected) => replay(imageId, path, expected));
