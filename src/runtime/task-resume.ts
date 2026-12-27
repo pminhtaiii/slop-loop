@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { join } from 'node:path';
 import { writeFile, readdir } from 'node:fs/promises';
 import { digest, ensure } from './task-state.ts';
-import { readHistory, type History } from './task-history.ts';
+import { inspectHistory, type History } from './task-history.ts';
 import { checkedPolicy } from './task-evidence.ts';
 import { reproduce } from './task-gates.ts';
 import { runAndVerify } from './task-runtime.ts';
@@ -33,7 +33,7 @@ async function hold(ctx: TaskContext, h: History) {
   if (h.verification !== Boolean(host) || h.verification !== files.includes('reproduction.json')) return 'verification';
   if (host) {
     if (h.event === 'verification' || h.event === 'retry') return 'verification';
-    await reproduce(ctx, host, checkedPolicy(host), h.progress, false);
+    await reproduce(ctx, host, checkedPolicy(host), h.progress, false, h);
   }
   return undefined;
 }
@@ -55,7 +55,8 @@ interface Recovery {
 }
 /** Thread inspection reads only the saved task. Classic Studio also compares current developer files. */
 export async function recover(ctx: TaskContext, compareCheckout?: ProjectOptions): Promise<Recovery> {
-  const h = await readHistory(ctx, Boolean(compareCheckout));
+  const { history: h, acknowledge } = await inspectHistory(ctx);
+  if (compareCheckout) await acknowledge?.();
   const reason = await hold(ctx, h);
   const current = compareCheckout && (await stableInput(ctx.project, ctx.current, compareCheckout));
   return {
@@ -71,14 +72,15 @@ export async function recover(ctx: TaskContext, compareCheckout?: ProjectOptions
   };
 }
 export async function resume(ctx: TaskContext, requested: string): Promise<Awaited<ReturnType<typeof runAndVerify>> | { status: 'held'; reason: 'permission' }> {
-  const h = await readHistory(ctx);
+  const { history: h } = await inspectHistory(ctx);
   ensure(revision(h) === requested && !(await hold(ctx, h)));
   const { taskId, folder } = ctx.location;
   const run = await ctx.host.resume?.({ taskId, projectId: ctx.project.id, tree: h.progress.tree, operationId: h.operationId, state: structuredClone(h.state) });
   ensure(run && ctx.host.released === true);
   if (!isDeepStrictEqual(workflow(run.state()), h.state) || digest(run.scope) !== digest(h.scope) || run.authorize('resume', {}) !== true) return { status: 'held', reason: 'permission' };
-  const fresh = await readHistory(ctx);
+  const { history: fresh, acknowledge } = await inspectHistory(ctx);
   ensure(revision(fresh) === requested && !(await hold(ctx, fresh)));
+  await acknowledge?.();
   await writeFile(join(folder, 'resume-' + h.operationId + '.json'), requested, { flag: 'wx', flush: true, mode: 0o600 });
   return runAndVerify(ctx, run, h.progress);
 }

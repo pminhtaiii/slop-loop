@@ -38,8 +38,15 @@ async function read(folder: string, file: string) {
   return value;
 }
 
-/** Call under withTaskLock. Only the recovery route may complete an interrupted acknowledgement. */
-export async function readHistory(ctx: TaskContext, finishReceipt = false): Promise<History> {
+/** Ordinary consumers require a complete journal. */
+export async function readHistory(ctx: TaskContext): Promise<History> {
+  const { history, acknowledge } = await inspectHistory(ctx);
+  ensure(!acknowledge);
+  return history;
+}
+
+/** Under withTaskLock, reconstruct the unique final effect without acknowledging it. */
+export async function inspectHistory(ctx: TaskContext): Promise<{ history: History; acknowledge?: () => Promise<void> }> {
   const { location, setup, project } = ctx;
   const { folder, workspace, taskId } = location;
   const { intent } = setup;
@@ -102,7 +109,7 @@ export async function readHistory(ctx: TaskContext, finishReceipt = false): Prom
       ensure((await readRegular(folder, saved, 64 * 1024 * 1024))?.toString() === receipt);
     } else {
       // A reused commit cannot prove that this operation ran.
-      ensure(finishReceipt && sequence === total && commit !== previous.commit);
+      ensure(sequence === total && commit !== previous.commit);
       missing = receipt;
     }
     previous = { sequence, commit, tree: plan.treeId, input, budgets: state.budgets, paused: paused(state) };
@@ -116,10 +123,14 @@ export async function readHistory(ctx: TaskContext, finishReceipt = false): Prom
     ensure(bytes.equals(expected));
   }
   ensure((await changedFiles(workspace, previous.input)) === 0 && (await ctx.current()));
-  if (missing) {
-    ensure(ctx.host.released);
-    await writeFile(join(folder, total + '.saved.json'), missing, { flag: 'wx', mode: 0o600, flush: true });
-    await syncDirectory(folder);
-  }
-  return result;
+  if (!missing) return { history: result };
+  const receipt = missing;
+  return {
+    history: result,
+    async acknowledge() {
+      ensure(ctx.host.released);
+      await writeFile(join(folder, total + '.saved.json'), receipt, { flag: 'wx', mode: 0o600, flush: true });
+      await syncDirectory(folder);
+    },
+  };
 }
