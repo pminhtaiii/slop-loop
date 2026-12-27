@@ -57,13 +57,20 @@ export function openIssueCheckpoints(storeRoot: string, mode: 'create' | 'read' 
   const stat = lstatSync(file, { throwIfNoEntry: false });
   if (stat && (!stat.isFile() || stat.nlink !== 1)) throw Error('Indirect repair checkpoint file');
   if (!stat && mode !== 'create') throw Error('Missing repair checkpoint');
-  const db = new DatabaseSync(file, { readOnly: mode === 'read' });
-  if (mode === 'create')
-    db.exec(`PRAGMA synchronous=FULL;
-    CREATE TABLE IF NOT EXISTS issue_checkpoint_v1 (
-      report TEXT PRIMARY KEY, proof TEXT NOT NULL, status TEXT NOT NULL,
-      facts TEXT NOT NULL, checksum TEXT NOT NULL
-    ) STRICT;`);
+  // The winning host can briefly hold an exclusive lock while a peer opens the same store.
+  // Wait inside SQLite so a contending claim still evaluates the original atomic predicate.
+  const db = new DatabaseSync(file, { readOnly: mode === 'read', timeout: 5000 });
+  try {
+    if (mode === 'create')
+      db.exec(`PRAGMA synchronous=FULL;
+      CREATE TABLE IF NOT EXISTS issue_checkpoint_v1 (
+        report TEXT PRIMARY KEY, proof TEXT NOT NULL, status TEXT NOT NULL,
+        facts TEXT NOT NULL, checksum TEXT NOT NULL
+      ) STRICT;`);
+  } catch (error) {
+    db.close();
+    throw error;
+  }
   return {
     close: () => db.close(),
     pause(proof: IssueCheckpoint, facts = '') {
