@@ -157,6 +157,8 @@ export const CONVERSATION_TARGETS = String.raw`
       if(result.verification?.retirement?.status==="retired")return;
       progressStatus.textContent=result.verification?"Progress saved · "+result.sequence+" checkpoints.":result.status==="saved"?"Progress saved · "+result.sequence+" checkpoints. Verification is separate.":
         result.reason==="prerequisite"?"The reported bug did not reproduce. Review the baseline and approve a new scope before changing prerequisites.":
+        result.reason==="checks-failed"?"Candidate checks failed. The isolated changes are saved.":
+        result.reason==="runner-unavailable"?"The isolated runner is unavailable. Verification is incomplete.":
         result.status==="denied"?"Repair unavailable. Connect a permitted isolated runner.":"Repair paused. Check saved progress before continuing.";
     }catch(_){
       if(active===state&&target===state.target&&id===workspaceId&&verificationEpoch===tick){

@@ -10,7 +10,11 @@ export interface TaskInstruction {
   readonly tree: string;
 }
 
+export type TaskIdentity = Omit<TaskInstruction, 'instruction'>;
+
 export interface TaskPipeline {
   /** Side-effect-free construction only. The exclusive run claim must precede admission and execution. */
   bind(request: TaskInstruction): TaskHost | undefined;
+  /** Read trusted task authority without re-admitting a repair. */
+  restore?(identity: TaskIdentity): TaskHost | undefined;
 }

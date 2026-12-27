@@ -14,7 +14,9 @@ import type { ProjectSnapshot } from './project-snapshot.ts';
 import type { BaselineHost } from './project-readiness.ts';
 import type { TaskHost } from './task-host.ts';
 import type { TaskPipeline } from './task-instruction.ts';
+import type { RepairOwners } from './task-pipeline.ts';
 export interface ProjectOptions {
+  readonly repairOwners?: RepairOwners;
   readonly taskHost?: TaskHost;
   readonly taskPipeline?: TaskPipeline;
   /** Trusted host opt-out of the released Studio workspace setup permission. */

@@ -1,4 +1,6 @@
 import { retireRoute } from './task-retire-route.ts';
+import { composeProjects } from './task-pipeline.ts';
+import { CheckHold } from './task-runner.ts';
 import { progressRoute } from './task-actions.ts';
 import { verifyRoute } from './task-verify-route.ts';
 import { taskRoute } from './task-routes.ts';
@@ -51,7 +53,7 @@ export function studioProjects(
   excerpts?: StudioExcerpts,
 ): ProjectRoutes {
   const live = options.live && !options.studio;
-  const config = options.studio?.projects ?? (live ? { directory: join(homedir(), '.slop-loop', 'projects') } : undefined);
+  const config = composeProjects(options.studio?.projects ?? (live ? { directory: join(homedir(), '.slop-loop', 'projects') } : undefined));
   // A trusted host can supply studio.projects.baseline in live mode while
   // keeping the default question service. Never derive a runner from user input.
   const owners =
@@ -80,7 +82,10 @@ export function studioProjects(
       }
       if (projects && config && path === '/api/conversations/projects/progress') {
         void progressRoute(req, res, projects, config).catch(error =>
-          sendJson(res, 200, { ok: true, result: { status: 'held', reason: error instanceof Error && error.message === 'PREREQUISITE_SCOPE' ? 'prerequisite' : 'uncertain' } }),
+          sendJson(res, 200, {
+            ok: true,
+            result: { status: 'held', reason: error instanceof CheckHold ? error.reason : error instanceof Error && error.message === 'PREREQUISITE_SCOPE' ? 'prerequisite' : 'uncertain' },
+          }),
         );
         return true;
       }
