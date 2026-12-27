@@ -1,6 +1,6 @@
 # Coding Agent Studio
 
-[Threads](../src/runtime/thread-page.ts) at /conversation/thread cite files and revisions. Tabs retain 20 threads per operator and project, evicting only resolved ones. [Issue](../src/runtime/thread-issue.ts) changes void grants. Combined approval requires confirmed resume. [Local repair](../src/runtime/thread-local.ts) requires a picked project, isolated workspace and explicit instruction. Reopen reads saved work without recapture. Resume checks permission.
+[Threads](../src/runtime/thread-page.ts) at /conversation/thread cite files and revisions. Tabs retain 20 threads per operator and project, evicting only resolved ones. [Issue](../src/runtime/thread-issue.ts) changes void grants. Combined approval requires confirmed resume. [Local repair](../src/runtime/thread-local.ts) requires a picked project, isolated workspace and explicit instruction. Task switches clear drafts. Reopen reads approvals. Resume rechecks access.
 
 [Recovery](../src/runtime/thread-recovery.ts) reopens saved IDs on the same server and project unless issues changed. Pause preauthorized assessment or admission. Retry only reads. Resume after settlement within deadlines and approvals.
 

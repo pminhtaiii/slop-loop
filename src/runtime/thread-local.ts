@@ -106,7 +106,10 @@ function localProject(target, signal) {
   saved.append(new Option(tr('New repair', 'Tác vụ mới'), ''));
   actions.append(saved);
   saved.hidden = true;
-  let cursor, requestId;
+  let cursor, requestId, draft;
+  $('prompt').addEventListener('input', () => {
+    draft = { taskId: saved.value, text: $('prompt').value };
+  }, { signal });
   const more = action('Load more repairs', 'Xem thêm tác vụ', () => inspect(false));
   more.hidden = true;
   const start = action('Start isolated repair', 'Tạo môi trường cô lập', () => perform(tr('Preparing workspace…', 'Đang chuẩn bị…'), async () => {
@@ -151,10 +154,11 @@ function localProject(target, signal) {
     status.textContent = tr('Isolated workspace ready. Enter an instruction below and choose Run admitted repair.', 'Đã sẵn sàng. Nhập yêu cầu và chọn Chạy sửa lỗi.');
     next = action('Run admitted repair', 'Chạy sửa lỗi', () => {
       const instruction = $('prompt').value;
-      if ($('prompt').disabled || !instruction.trim() || new TextEncoder().encode(instruction).length > 4096 || /(?:https?:\/\/|github\.com\/)/i.test(instruction)) {
+      if ($('prompt').disabled || draft?.taskId !== taskId || draft.text !== instruction || !instruction.trim() || new TextEncoder().encode(instruction).length > 4096 || /(?:https?:\/\/|github\.com\/)/i.test(instruction)) {
         status.textContent = tr('Enter a repair instruction without links (up to 4096 bytes).', 'Nhập yêu cầu không có liên kết (tối đa 4096 byte).');
         return;
       }
+      draft = null;
       $('prompt').value = '';
       render();
       run('progress', { taskId, receipt, instruction });
@@ -187,7 +191,12 @@ function localProject(target, signal) {
       next = action('Resume saved repair', 'Tiếp tục tác vụ', () => run('resume', { taskId, revision: result.revision }));
     } else status.textContent = localOutcome(result);
   }
-  saved.onchange = () => perform(tr('Opening saved repair…', 'Đang mở tác vụ…'), reopen);
+  saved.onchange = () => {
+    draft = null;
+    $('prompt').value = '';
+    render();
+    perform(tr('Opening saved repair…', 'Đang mở tác vụ…'), reopen);
+  };
   function inspect(first) {
     perform(tr('Checking saved repairs…', 'Đang tìm tác vụ…'), async () => {
       const list = await post('recover', { cursor });

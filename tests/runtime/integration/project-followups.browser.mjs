@@ -35,7 +35,11 @@ try {
     assert.match(text, /test_store\.py/);
     assert.match(text, /tests\/payments_test\.py/);
     await button('Start isolated repair').click();
-    await page.getByText(/shallow/i).filter({ hasText: /history/i }).first().waitFor();
+    await page
+      .getByText(/shallow/i)
+      .filter({ hasText: /history/i })
+      .first()
+      .waitFor();
     assert.equal(git('rev-parse', '--is-shallow-repository'), 'true');
     assert.equal(git('for-each-ref', 'refs/studio'), '');
     assert.equal(await page.locator('#conv-prompt-input').isEnabled(), true);

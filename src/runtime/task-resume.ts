@@ -66,7 +66,7 @@ export async function recover(ctx: TaskContext, compareCheckout?: ProjectOptions
     sequence: h.progress.sequence,
     next: h.state.next,
     budgets: h.state.budgets,
-    ...(!compareCheckout && reason === 'claimed' && { verification: await pendingApproval(ctx, h) }),
+    ...(!compareCheckout && reason && { verification: await pendingApproval(ctx, h) }),
     ...(compareCheckout && { diverged: digest(current) !== digest(ctx.setup.intent.input) }),
   };
 }
