@@ -94,7 +94,7 @@ export function studioProjects(
         return true;
       }
       if (projects && config && (path === '/api/conversations/projects/recover' || path === '/api/conversations/projects/resume')) {
-        void recoveryRoute(req, res, projects, config).catch(() => sendJson(res, 200, { ok: true, result: { status: 'held', reason: 'uncertain' } }));
+        void recoveryRoute(req, res, projects, config).catch(error => sendJson(res, 200, { ok: true, result: { status: 'held', reason: error instanceof CheckHold ? error.reason : 'uncertain' } }));
         return true;
       }
       if (projects && path === checksPath) {

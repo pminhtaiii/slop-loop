@@ -10,6 +10,7 @@ import type { TaskContext } from './task-save.ts';
 import { workflow, exhausted } from './task-journal.ts';
 import { stableInput } from './project-capture.ts';
 import type { ProjectOptions } from './project-library.ts';
+import { IsolatedChecks } from './task-runner.ts';
 
 async function hold(ctx: TaskContext, h: History) {
   if (h.progress.paused) return h.state.approval?.status;
@@ -20,6 +21,7 @@ async function hold(ctx: TaskContext, h: History) {
   const files = await readdir(ctx.location.folder);
   if (files.some(n => ['review.json', 'decision.claim', 'decision.json', 'verified.intent.json', 'verified.json', 'resume-' + h.operationId + '.json'].includes(n))) return 'claimed';
   const host = ctx.host.verification;
+  if (host instanceof IsolatedChecks && (h.event !== 'batch' || h.state.next !== 'checks')) return 'verification';
   if (h.verification !== Boolean(host) || h.verification !== files.includes('reproduction.json')) return 'verification';
   if (host) {
     if (h.event === 'verification' || h.event === 'retry') return 'verification';

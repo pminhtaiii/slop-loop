@@ -37,9 +37,10 @@ export async function recoveryRoute(req: IncomingMessage, res: ServerResponse, l
   }
   const setup = await loadSetup(location, project);
   if (!continuing && !exists(join(location.folder, 'run.json')) && (await readRegular(location.folder, 'ready.json'))) return sendJson(res, 200, { ok: true, result: { status: 'isolated', taskId } });
-  if (!host) return sendJson(res, 200, { ok: true, result: { status: 'held', reason: 'permission' } });
   const result = await withTaskLock(location.folder, async () => {
-    const ctx = { location, setup, project, current, host };
+    const restored = options.taskPipeline ? options.taskPipeline.restore?.({ taskId, projectId: project.id, owner: location.owner, binding: setup.intent.binding, tree: setup.intent.tree }) : host;
+    if (!restored) return { status: 'held', reason: 'permission' };
+    const ctx = { location, setup, project, current, host: restored };
     return continuing && revision ? resume(ctx, revision) : recover(ctx, options);
   });
   sendJson(res, 200, { ok: true, result });

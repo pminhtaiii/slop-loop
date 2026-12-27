@@ -11,12 +11,15 @@ import { IsolatedChecks } from './task-runner.ts';
 export interface RepairPlan extends TaskCoder, Pick<TaskRun, 'scope' | 'authorize'> {
   state(): Omit<Workflow, 'next'>;
 }
+type Checkpoint = Parameters<NonNullable<TaskHost['resume']>>[0];
 export interface RepairOwner {
   readonly released: boolean;
   /** Only the registered isolated runner may execute owner-approved recipes on the supplied files. */
   readonly verification: VerificationHost;
   /** The approved plan, permissions and counters must belong to the exact instruction and captured tree. */
   admit(request: TaskInstruction): Promise<RepairPlan | undefined>;
+  /** Revalidate the saved operation and return only its current check authority. No provider or patch capability. */
+  resumeChecks?(checkpoint: Checkpoint): Promise<Pick<TaskRun, 'scope' | 'state' | 'authorize'> | undefined>;
 }
 export interface RepairOwners {
   /** Lookup only. No allocation, dispatch or admission at selection or verification time. */
@@ -27,11 +30,32 @@ function bind(owners: RepairOwners, identity: TaskIdentity, instruction?: string
   if (owner?.released !== true || owner.verification?.released !== true || typeof owner.verification.check !== 'function' || owner.verification.policy.retries !== 0) return;
   const verification = new IsolatedChecks(owner.verification, identity);
   const released = () => owner.released === true && verification.released;
+  const resume = async (checkpoint: Checkpoint): Promise<TaskRun | undefined> => {
+    if (!released() || checkpoint.taskId !== identity.taskId || checkpoint.projectId !== identity.projectId || checkpoint.state.next !== 'checks') return;
+    const checks = await owner.resumeChecks?.(checkpoint);
+    if (!checks || !released()) return;
+    const state = () => {
+      const current = workflow(checks.state());
+      ensure(current.next === 'checks');
+      return current;
+    };
+    return {
+      scope: Object.freeze([...checks.scope]),
+      state,
+      authorize: (event, delta) => released() && !Object.keys(delta).length && checks.authorize(event, delta),
+      async run() {
+        // The durable batch already contains the edit. Only the handoff to verification remains.
+        const current = state();
+        ensure(released() && !paused(current) && !exhausted(current.budgets) && current.budgets.every(b => b.reserved === 0));
+      },
+    };
+  };
   return {
     get released() {
       return released();
     },
     verification,
+    ...(owner.resumeChecks && instruction === undefined ? { resume } : {}),
     async admit(taskId, projectId) {
       if (!instruction || taskId !== identity.taskId || projectId !== identity.projectId || !released()) return;
       const request = Object.freeze({ ...identity, instruction });

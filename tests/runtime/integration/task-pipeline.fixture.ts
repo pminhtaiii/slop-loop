@@ -16,6 +16,7 @@ import { computeFileDigest } from '../../../src/foundation/docker-workspace-poli
 const instruction = 'Repair captured line';
 type Fixture = Omit<Awaited<ReturnType<typeof captureFixture>>, 'post' | 'select'> & {
   repairOwners: RepairOwners;
+  restart(authority?: 'current' | 'stale' | 'exhausted'): Promise<string>;
   start(): Promise<{ selection: string; taskId: string; receipt: string; instruction: string }>;
   post(suffix: string, body: unknown): Promise<Record<string, unknown> & { verification: Record<string, unknown> | undefined }>;
 };
@@ -26,11 +27,22 @@ export async function pipelineFixture(mode: 'pass' | 'failed' | 'unavailable' | 
   f.save('main.py', 'captured\n');
   f.save('.env', 'excluded');
   const calls: string[] = [];
+  let authority = 'current';
   const repairOwners: RepairOwners = {
     resolve(identity) {
       const { taskId, projectId } = identity;
       return {
         released: true,
+        async resumeChecks(checkpoint) {
+          assert.equal(checkpoint.taskId, taskId);
+          assert.equal(checkpoint.projectId, projectId);
+          assert.equal(checkpoint.tree, f.git('rev-parse', 'refs/studio/' + taskId + '/checkpoint^{tree}'));
+          return {
+            scope: ['main.py'],
+            authorize: () => authority !== 'stale',
+            state: () => ({ next: 'checks', approval: null, budgets: [{ name: 'tokens', limit: 100, consumed: authority === 'exhausted' ? 100 : 1, reserved: 0 }], evidence: [] }),
+          };
+        },
         verification: {
           released: true,
           policy: {
@@ -135,13 +147,15 @@ export async function pipelineFixture(mode: 'pass' | 'failed' | 'unavailable' | 
       };
     },
   };
-  const server = await startWorkspaceUiServer({
-    port: 0,
-    token,
-    standalone: true,
-    uc02TargetUrl: 'http://127.0.0.1:1',
-    studio: { projects: { directory: f.directory, pick: async () => f.root, repairOwners } },
-  });
+  const open = () =>
+    startWorkspaceUiServer({
+      port: 0,
+      token,
+      standalone: true,
+      uc02TargetUrl: 'http://127.0.0.1:1',
+      studio: { projects: { directory: f.directory, pick: async () => f.root, repairOwners } },
+    });
+  let server = await open();
   async function post(suffix: string, body: unknown) {
     const response = await fetch(server.url + '/api/conversations/projects' + suffix, {
       method: 'POST',
@@ -156,7 +170,17 @@ export async function pipelineFixture(mode: 'pass' | 'failed' | 'unavailable' | 
     ...f,
     post,
     calls,
-    url: server.url,
+    get url() {
+      return server.url;
+    },
+    async restart(current = 'current') {
+      await server.close();
+      authority = current;
+      server = await open();
+      const { selection } = await post('', {});
+      assert.equal(typeof selection, 'string');
+      return String(selection);
+    },
     repairOwners,
     async start() {
       const { selection } = await post('', {});
