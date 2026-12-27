@@ -4,7 +4,7 @@
 
 **Blocked by:** 02
 
-**Status:** pending-dependencies
+**Status:** ready-for-agent
 
 Part of #641. See specs/028-studio-wire-repair/spec.md (story 3) and contracts/decisions.md in that feature. Verify through Studio browser and authenticated HTTP with temporary Git and controlled external services.
 

@@ -4,9 +4,9 @@
 
 **Blocked by:** 01
 
-**Status:** in-progress
+**Status:** done
 
 Part of #641. See specs/028-studio-wire-repair/spec.md (story 2) and contracts/decisions.md in that feature. Verify through Studio browser and authenticated HTTP with temporary Git and controlled external services.
 
-- [ ] Observe existing coder and runner calls on admitted files only. Checkpoint a scoped change and bind check evidence to that exact tree. Preserve developer HEAD, index and files.
-- [ ] Reject unauthorized edits or exhausted budgets. Show a failed check distinctly from an unavailable runner and preserve progress without delivery.
+- [x] Observe existing coder and runner calls on admitted files only. Checkpoint a scoped change and bind check evidence to that exact tree. Preserve developer HEAD, index and files.
+- [x] Reject unauthorized edits or exhausted budgets. Show a failed check distinctly from an unavailable runner and preserve progress without delivery.
