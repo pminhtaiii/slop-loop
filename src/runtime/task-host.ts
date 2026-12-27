@@ -26,7 +26,9 @@ export interface TaskRun {
   run(task: { readonly files: TaskFiles; readonly events: TaskEvents }): Promise<void>;
 }
 import type { RetirementHost } from './task-delivery.ts';
+import type { TaskReviewHost } from './task-review-host.ts';
 export interface TaskHost {
+  readonly review?: TaskReviewHost;
   readonly retirement?: RetirementHost;
   readonly verification?: VerificationHost;
   readonly released: boolean;

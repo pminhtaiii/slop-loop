@@ -1,0 +1,54 @@
+/** Server-selected review authority for a checked task. No paths or grants arrive from the browser. */
+import type { BugTask, ModelPortV02, ProviderAdmissionContextV02, ProviderAdmissionTrustedContextV02, ReviewFinding } from '../contracts/foundation/uc03.ts';
+import type { ReviewAuthorityV1, ReviewProfileV1 } from '../contracts/review.ts';
+import type { TaskIdentity } from './task-instruction.ts';
+import type { CheckPolicy } from './task-verify-host.ts';
+
+export type ReviewRole = 'standards' | 'spec';
+
+export interface ReviewCandidate extends TaskIdentity {
+  readonly baseRevisionDigest: string;
+  readonly checkedTree: string;
+  readonly revision: string;
+  readonly operationId: string;
+  readonly sequence: number;
+  readonly scope: readonly string[];
+  readonly checks: CheckPolicy;
+  readonly receipts: readonly string[];
+  readonly baseline: string;
+}
+
+export interface ReviewPolicy {
+  readonly task: BugTask;
+  readonly profile: ReviewProfileV1;
+  readonly authority: ReviewAuthorityV1;
+  readonly runId: string;
+  readonly paths: readonly string[];
+  readonly readMs: number;
+}
+
+export interface TaskReviewHost {
+  readonly model: ModelPortV02;
+  /** Lookup only. Return the original requirements and the current approved evidence limits. */
+  policy(candidate: ReviewCandidate): ReviewPolicy | undefined;
+  /** Recheck the complete binding and current grants before every dispatch and result. */
+  permitted(candidate: ReviewCandidate, policy: ReviewPolicy): boolean;
+  /** The host reserves provider usage for this exact context. ModelPortV02 owns settlement, including failures. */
+  admit(input: {
+    readonly candidate: ReviewCandidate;
+    readonly role: ReviewRole;
+    readonly contextDigest: string;
+  }): Promise<{ readonly context: ProviderAdmissionContextV02; readonly trustedContext: ProviderAdmissionTrustedContextV02 } | undefined>;
+}
+
+export interface RoleReport {
+  readonly role: ReviewRole;
+  readonly status: 'pass' | 'blocked';
+  readonly findings: readonly (ReviewFinding & { readonly id: string; readonly evidenceRef: string; readonly revision: string })[];
+}
+export interface Assessment {
+  readonly binding: string;
+  readonly reports: readonly RoleReport[];
+  readonly reads: readonly { readonly role: ReviewRole; readonly path: string; readonly evidenceRef: string; readonly contentDigest: string }[];
+  readonly omitted: readonly string[];
+}

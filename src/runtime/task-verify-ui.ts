@@ -15,8 +15,15 @@ export const TASK_VERIFY_UI = String.raw`
     verifyPanel.hidden=!result;
     if(!result)return;
     if(result.retirement?.status==="retired"){showRetired(result.retirement);return;}
-    var title={checking:"Verifying repair…",approval:"Approval needed for this commit.",approved:"Approved commit interrupted.",unfinished:"Verified commit interrupted.",rejecting:"Rejection interrupted. Confirm rejection to finish.",confirm:"Approval interrupted. Confirm the exact proposal again.",committed:"Verified repair committed.",rejected:"Commit rejected. Task paused.",held:"Evidence or permission changed. Commit paused."}[result.status];
+    var title={changes:"Review requested changes.",checking:"Verifying repair…",approval:"Approval needed for this commit.",approved:"Approved commit interrupted.",unfinished:"Verified commit interrupted.",rejecting:"Rejection interrupted. Confirm rejection to finish.",confirm:"Approval interrupted. Confirm the exact proposal again.",committed:"Verified repair committed.",rejected:"Commit rejected. Task paused.",held:"Evidence or permission changed. Commit paused."}[result.status];
     verifyPanel.append(h("span","",title||"Verification paused."));
+    if(result.assessment) result.assessment.reports.forEach(function(review){
+      var title=review.role==="standards"?"Standards":"Spec";
+      verifyPanel.append(h("strong","",title+" · "+(review.status==="pass"?"Passed":"Blocked")));
+      review.findings.forEach(function(finding){
+        verifyPanel.append(h("div","",finding.severity+" · "+finding.file+":"+finding.line+" ("+finding.side+") · "+finding.message));
+      });
+    });
     if(typeof result.passed==="number"){
       verifyPanel.append(h("div","",result.passed+" passed · "+result.failed+" failed"));
       (result.unrelated||[]).forEach(function(test){
