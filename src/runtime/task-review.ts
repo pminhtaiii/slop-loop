@@ -126,7 +126,7 @@ export async function assess(ctx: TaskContext, history: History, details: Checks
   const start = { candidate, binding, contexts: roles.map(r => r.contextDigest), details, report };
   if (resume === undefined) await startReview(folder, sequence, start);
   else ensure(digest(await savedReview(folder, sequence)) === digest(start));
-  const { requests, results, revision: savedRevision } = await reviewProgress(folder, sequence, start);
+  const { requests, results, reserved, revision: savedRevision } = await reviewProgress(folder, sequence, start, resume === undefined ? undefined : host);
   ensure(resume === undefined ? results.length === 0 : savedRevision === resume);
   for (const request of chain.requests) {
     ensure(!requests.has(request));
@@ -153,17 +153,18 @@ export async function assess(ctx: TaskContext, history: History, details: Checks
 
     const progress = reviewerProgress(folder, sequence, start, role);
     const input = { candidate: structuredClone(candidate), role, contextDigest, operation: progress.operation, previousUsage: structuredClone(previousUsage) };
-    await progress.begin();
+    const prior = reserved.get(role);
+    if (!prior) await progress.begin();
     try {
       await current();
       ensure(session.current());
     } catch (error) {
       // No admission effect is possible yet. After admission starts, a thrown error is uncertain.
-      await progress.declined();
+      if (!prior) await progress.declined();
       throw error;
     }
-    const grant = await host.admit(input);
-    if (!grant) await progress.declined();
+    const grant = await host.admit(prior ? { ...input, reservedRequestId: prior.requestId } : input);
+    if (!grant && !prior) await progress.declined();
     ensure(grant);
     const validated = validateProviderAdmissionV02(grant.context, grant.trustedContext);
     ensure(validated.ok);
@@ -171,7 +172,9 @@ export async function assess(ctx: TaskContext, history: History, details: Checks
     const req = admission.providerRequest;
     ensure(admission.runnableNode === 'Review' && admission.planApplicability === 'approved-plan' && req.contextDigest === contextDigest && !requests.has(req.providerRequestId));
     requests.add(req.providerRequestId);
-    await progress.grant(req.providerRequestId, req.reservationRef);
+    ensure(!prior || prior.requestId === req.providerRequestId);
+    if (prior?.reservationRef !== undefined) ensure(prior.reservationRef === req.reservationRef);
+    else await progress.grant(req.providerRequestId, req.reservationRef);
     const reviewer = createRuntimeReviewer({ model: session.model, resolveRepoDigest: () => revision, resolveReviewContext: () => prepared });
     await current();
     ensure(session.current());

@@ -36,7 +36,21 @@ async function inspect(ctx: Context) {
   const refs: Refs = { baseline: setup.intent.commit };
   const active = exists(join(folder, 'run.json'));
   // Restore only the inspection context. Delivery still requires the separately configured retirement owner.
-  const host = active && ctx.pipeline ? restoreTask(ctx.pipeline, location, project.id, setup) : ctx.host;
+  let host = active && ctx.pipeline ? restoreTask(ctx.pipeline, location, project.id, setup) : ctx.host;
+  if (active && !ctx.pipeline && !host) {
+    // Only this retirement route can inspect a disabled live run. Keep all execution and delivery capabilities absent.
+    const { taskId, owner } = location;
+    const { binding, tree } = setup.intent;
+    const marker = await readRegular(folder, 'live-owner.json', 4096);
+    ensure(marker?.toString() === JSON.stringify({ taskId, owner, projectId: project.id, tree, binding }));
+    ensure(!exists(join(folder, 'verified.json')));
+    host = {
+      released: false,
+      async admit() {
+        return undefined;
+      },
+    };
+  }
   ensure(!active || host);
   const context = active && host ? { ...ctx, host, setup } : undefined;
   const h = context ? await readHistory(context) : undefined;

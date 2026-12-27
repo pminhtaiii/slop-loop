@@ -8,7 +8,7 @@ import { publishRecord, syncDirectory } from './task-durable.ts';
 import { digest, ensure } from './task-state.ts';
 import { isObj } from './workspace-ui-repair-request.ts';
 import type { Report } from './task-commit.ts';
-import type { ReviewCandidate, ReviewRole, RoleReport } from './task-review-host.ts';
+import type { ReviewCandidate, ReviewRole, RoleReport, TaskReviewHost } from './task-review-host.ts';
 import type { Checks } from './task-review.ts';
 
 export const roles = ['standards', 'spec'] as const;
@@ -76,6 +76,11 @@ interface Completed {
   readonly usage: ProviderUsage;
 }
 
+interface Reservation {
+  requestId: string;
+  reservationRef: string | undefined;
+}
+
 interface RoleJournal {
   readonly operation: string;
   begin(): Promise<void>;
@@ -83,7 +88,7 @@ interface RoleJournal {
   grant(requestId: string, reservationRef: string): Promise<void>;
   charge(usage: ProviderUsage): Promise<void>;
   finish(report: RoleReport): Promise<void>;
-  completed(): Promise<Completed | undefined>;
+  completed(host?: TaskReviewHost): Promise<Completed | Reservation | undefined>;
 }
 
 export function reviewerProgress(folder: string, sequence: number, start: ReviewStart, role: ReviewRole): RoleJournal {
@@ -111,9 +116,18 @@ export function reviewerProgress(folder: string, sequence: number, start: Review
     async finish(report: RoleReport) {
       await record(folder, done, { operation, report });
     },
-    async completed(): Promise<Completed | undefined> {
+    async completed(host) {
       const [begun, grant, charged, result] = await Promise.all([claim, granted, observed, done].map(file => read(folder, file)));
       if (!begun && !grant && !charged && !result) return;
+      if (begun?.operation === operation && !charged && !result && start.candidate && host?.reserved) {
+        const contextDigest = start.contexts[roles.indexOf(role)];
+        ensure(contextDigest);
+        const requestId = host.reserved({ candidate: structuredClone(start.candidate), role, contextDigest, operation });
+        ensure(requestId && (!grant || (grant.operation === operation && grant.requestId === requestId)));
+        const ref = grant?.reservationRef;
+        ensure(!grant || typeof ref === 'string');
+        return { requestId, reservationRef: typeof ref === 'string' ? ref : undefined };
+      }
       ensure(begun?.operation === operation && grant?.operation === operation && charged?.operation === operation && result?.operation === operation);
       const usage = validateProviderUsage(charged.usage);
       const report = result.report;
@@ -124,15 +138,24 @@ export function reviewerProgress(folder: string, sequence: number, start: Review
   };
 }
 
-export async function reviewProgress(folder: string, sequence: number, start: ReviewStart): Promise<{ results: Completed[]; requests: Set<string>; revision: string }> {
+export async function reviewProgress(
+  folder: string,
+  sequence: number,
+  start: ReviewStart,
+  host?: TaskReviewHost,
+): Promise<{ results: Completed[]; requests: Set<string>; revision: string; reserved: Map<ReviewRole, Reservation> }> {
   const results: Completed[] = [];
+  const reserved = new Map<ReviewRole, Reservation>();
   for (const role of roles) {
-    const saved = await reviewerProgress(folder, sequence, start, role).completed();
-    if (saved) results.push(saved);
+    const saved = await reviewerProgress(folder, sequence, start, role).completed(host);
+    if (!saved) continue;
+    if ('reservationRef' in saved) reserved.set(role, saved);
+    else results.push(saved);
   }
   const requests = new Set(results.map(r => r.requestId));
   ensure(requests.size === results.length);
-  return { results, requests, revision: digest([start, results]) };
+  const revision = reserved.size ? digest([start, results, [...reserved]]) : digest([start, results]);
+  return { results, requests, revision, reserved };
 }
 
 /** Reject a stale final projection even if its own proposal hash is intact. */
