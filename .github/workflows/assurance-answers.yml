@@ -1,0 +1,48 @@
+name: Studio answer assurance
+on:
+  pull_request:
+permissions:
+  contents: read
+
+jobs:
+  assurance-answers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      PR_HEAD: ${{ github.event.pull_request.head.sha }}
+      PR_BASE: ${{ github.event.pull_request.base.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Select question coverage
+        id: select
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^2)" = "$PR_HEAD"
+          test "$(git rev-parse HEAD^1)" = "$PR_BASE"
+          git show "$PR_BASE:scripts/ci/e2e-policy.mjs" > "$RUNNER_TEMP/base-policy.mjs"
+          node tests/assurance/answers.mjs select
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        if: steps.select.outputs.required == 'true'
+        with:
+          run_install: false
+      - if: steps.select.outputs.required == 'true'
+        run: pnpm install --frozen-lockfile
+      - name: Test evidence and authenticated retrieval
+        if: steps.select.outputs.required == 'true'
+        run: |
+          if ! node --test tests/assurance/answers.test.mjs >/dev/null 2>&1; then
+            echo 'Answer evidence or authenticated host check failed.' >&2
+            exit 1
+          fi
+      - name: Run answer and revoked access in Chrome
+        if: steps.select.outputs.required == 'true'
+        run: node tests/assurance/answers.mjs run
+      - name: Verify answer-reopen answer-revoked
+        if: steps.select.outputs.required == 'true'
+        run: node tests/assurance/answers.mjs verify
