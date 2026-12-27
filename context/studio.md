@@ -30,7 +30,7 @@ For prepared Fix bug, select a project and send the goal, actual and expected be
 
 [Pick](../src/runtime/project-picker.ts) a Python folder. [Profiles](../src/runtime/project-library.ts) live outside it. Reselect moved folders. [Questions](../src/runtime/project-questions.ts) need no Docker. Passive [discovery](../src/runtime/project-checks.ts) ranks CI, config, docs, then eligible pytest paths. [Capture](../src/runtime/project-capture.ts) keeps HEAD, index, working and untracked layers, retries drift once and holds unsafe input (16 inputs, 4,096 receipts). [Readiness](../src/runtime/project-readiness.ts) requires isolated runnability evidence. [Isolation](../src/runtime/task-workspace.ts) uses a detached worktree. Shallow clones need full history. Confirm [fetch](../src/runtime/task-fetch-history.ts) for one reachable tip on Windows/Linux, else fetch manually. New repos retain unborn HEAD. Refresh reports drift. The [host](../src/runtime/task-host.ts) saves at boundaries and on a timer. Mirror pushes can expose task refs.
 
-[`studio.projects.repairOwners`](../src/runtime/task-pipeline.ts) enables one approved UC-03 edit with isolated checks.
+[`studio.projects.repairOwners`](../docs/studio-review.md) supports checked UC-03 edits and bounded review.
 
 Hosts can supply prepared Python targets and controlled intake. Classifiers and extractors need permitsText for the exact submission. Otherwise text stays local. Fixtures accept synthetic prompts only. Resolution checks the current question service. Confirmed pre-admission cancellation releases Send. Lost responses trigger immediate cancellation. On disconnect the host cancels unfinished classification or extraction and preserves dispatched receipts.
 

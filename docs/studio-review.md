@@ -1,0 +1,5 @@
+# Reviewing isolated Studio repairs
+
+[`studio.projects.repairOwners`](../src/runtime/task-pipeline.ts) enables an approved UC-03 edit with isolated checks. With a [review host](../src/runtime/task-review-host.ts), Standards and Spec inspect the checked task diff independently. Only the host can authorize bounded reads and provider calls. [Resume review](../src/runtime/task-review-resume.ts) continues unfinished work after revalidation. An uncertain operation holds for reconciliation.
+
+Blocking findings prevent approval. A [correction owner](../src/runtime/task-review-assignment.ts) can admit one combined assignment per round, up to three shared rounds or a lower limit. After the coder saves the correction, use Check correction and resume reviewers. Fresh checks must pass before [both original sessions](../src/runtime/task-review-continuity.ts) inspect the incremental diff. Only the originating reviewer can resolve a blocker with current evidence. Missing session continuity pauses review. Comparing an [external squash](../src/runtime/task-review-squash.ts) is read-only. Identical trees alone cannot transfer approval or history-dependent evidence.
