@@ -4,7 +4,7 @@
 
 **Blocked by:** 02
 
-**Status:** pending-dependencies
+**Status:** in-progress
 
 Cover story 5 in ../spec.md under ../contracts/decisions.md. Verify through Chrome and persisted verification receipts.
 
