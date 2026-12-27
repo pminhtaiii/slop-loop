@@ -90,11 +90,14 @@ export function policyChecks(root, git, remote, pr, api) {
   if (!git('ls-tree', '--name-only', pr.head.sha, '--', config) && !git('ls-tree', '--name-only', pr.base.sha, '--', config)) return scopedChecks(api, pr);
   const rows = JSON.parse(git('show', pr.head.sha + ':' + config));
   const changes = git('diff', '--name-only', '--no-renames', '-z', pr.base.sha + '...' + pr.head.sha, '--').split('\0');
-  return assuranceChecks(api, pr, rows, changes);
+  const recovery = '.github/workflows/assurance-recovery.yml';
+  const adopted = [pr.base.sha, pr.head.sha].some(ref => git('ls-tree', '--name-only', ref, '--', recovery));
+  const jobs = adopted ? [['assurance-recovery', 'Kill and reopen the authenticated backend']] : [];
+  return assuranceChecks(api, pr, rows, changes, jobs);
 }
 
 /** Check the latest PR runs, including conditionally triggered workflows. */
-export function assuranceChecks(api, pr, rows, changes = []) {
+export function assuranceChecks(api, pr, rows, changes = [], additionalJobs = []) {
   const head = pr.head.sha;
   const runs = api('actions/runs?event=pull_request&head_sha=' + head + '&per_page=100').workflow_runs;
   const expected = new Map([['end-to-end', [...names, 'e2e-additional', 'e2e-skips'].map(name => [name, name === 'e2e-policy' ? null : 'Verify coverage'])]]);
@@ -104,6 +107,7 @@ export function assuranceChecks(api, pr, rows, changes = []) {
     if (row.when === 'intake' && matchesTrigger('intake', changes)) expected.set('studio-intake', [['studio-auto-repair', null]]);
     if (row.when === 'review' && matchesTrigger('review', changes)) expected.set('studio-review', [['checked-review', null]]);
   }
+  for (const [job, step] of additionalJobs) expected.set(job, [[job, step]]);
   const checks = [];
   for (const [file, required] of expected) {
     const run = runs.find(
