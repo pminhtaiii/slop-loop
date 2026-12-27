@@ -22,8 +22,7 @@ function recipe(line: string): RecipeId | undefined {
   return;
 }
 
-/** Inspect only eligible saved Python project inputs. No repository strings become command arguments. */
-export function discoverChecks(files: readonly Evidence[], catalog: readonly RecipeId[]): Discovery {
+function explicitChecks(files: readonly Evidence[], catalog: readonly RecipeId[]): Discovery | undefined {
   const matches = new Map<RecipeId, { rank: number; sources: Set<string> }>();
   for (const { path, text } of files) {
     const priority = rank(path);
@@ -36,31 +35,56 @@ export function discoverChecks(files: readonly Evidence[], catalog: readonly Rec
       else if (priority === 2) id = recipe(/^`([^`]+)`$/u.exec(line)?.[1] ?? line);
       else if ((path.startsWith('requirements') && /^pytest(?:==\d+(?:\.\d+)*)?$/u.test(line)) || (path === 'pytest.ini' && line === '[pytest]')) id = 'pytest';
       else if ((path === 'pyproject.toml' && line === '[tool.pytest.ini_options]') || (path === 'setup.cfg' && line === '[tool:pytest]') || (path === 'tox.ini' && line === '[pytest]')) id = 'pytest';
-      if (!id || !catalog.includes(id)) continue;
+      if (!id) continue;
       const match = matches.get(id) ?? { rank: priority, sources: new Set<string>() };
       match.rank = Math.min(priority, match.rank);
       match.sources.add(path);
       matches.set(id, match);
     }
   }
-  const ordered = [...matches].sort((a, b) => a[1].rank - b[1].rank);
+  // An explicit but unsupported recipe still rules out guessing another one.
+  if (!matches.size) return;
+  const ordered = [...matches].filter(([id]) => catalog.includes(id)).sort((a, b) => a[1].rank - b[1].rank);
   return {
     status: !ordered.length ? 'missing' : ordered[0]?.[1].rank === ordered[1]?.[1].rank ? 'conflict' : 'preferred',
     candidates: ordered.map(([id, match]) => ({ id, status: 'unvalidated', sources: [...match.sources].sort((a, b) => (rank(a) ?? 0) - (rank(b) ?? 0) || a.localeCompare(b)) })),
   };
 }
 
+const pytestFile = /(?:^|\/)(?:test_[^/]*|[^/]*_test)\.py$/u;
+
+function inferredChecks(files: readonly Evidence[], catalog: readonly RecipeId[]): Discovery {
+  const sources = new Set<string>();
+  if (catalog.includes('pytest')) {
+    for (const { path, text } of files) {
+      if (pytestFile.test(path) && eligiblePath(path) && !containsCredential(path) && !containsCredential(text)) sources.add(path);
+    }
+  }
+  if (!sources.size) return { status: 'missing', candidates: [] };
+  return { status: 'preferred', candidates: [{ id: 'pytest', status: 'unvalidated', sources: [...sources].sort() }] };
+}
+
+/** Inspect only eligible saved Python project inputs. No repository strings become command arguments. */
+export function discoverChecks(files: readonly Evidence[], catalog: readonly RecipeId[]): Discovery {
+  return explicitChecks(files, catalog) ?? inferredChecks(files, catalog);
+}
+
 export async function projectChecks(root: string, catalog: readonly RecipeId[]): Promise<Discovery> {
   const names = (await readGit(root, ['ls-files', '--cached', '--others', '--exclude-standard', '-z'])).toString().split('\0');
   if (names.length > 10001) throw Error('LIMIT');
-  const files = [];
   let remaining = 8 * 1024 * 1024;
-  for (const path of names) {
-    if (rank(path) === undefined || !eligiblePath(path)) continue;
-    const bytes = await readRegular(root, path);
-    if (!bytes || bytes.includes(0)) continue;
-    if ((remaining -= bytes.length) < 0) throw Error('LIMIT');
-    files.push({ path, text: new TextDecoder('utf8', { fatal: true }).decode(bytes) });
+  async function readEvidence(paths: readonly string[]) {
+    const files = [];
+    for (const path of paths) {
+      if (!eligiblePath(path)) continue;
+      const bytes = await readRegular(root, path);
+      if (!bytes || bytes.includes(0)) continue;
+      if ((remaining -= bytes.length) < 0) throw Error('LIMIT');
+      files.push({ path, text: new TextDecoder('utf8', { fatal: true }).decode(bytes) });
+    }
+    return files;
   }
-  return discoverChecks(files, catalog);
+  const explicit = explicitChecks(await readEvidence(names.filter(path => rank(path) !== undefined)), catalog);
+  if (explicit || !catalog.includes('pytest')) return explicit ?? { status: 'missing', candidates: [] };
+  return inferredChecks(await readEvidence(names.filter(path => pytestFile.test(path))), catalog);
 }
