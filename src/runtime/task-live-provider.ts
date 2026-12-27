@@ -3,7 +3,7 @@ import type { ModelPortV02, ProviderRequest, ProviderUsage, SourceEvidence, Task
 import { computeContextDigest } from '../foundation/model.ts';
 import { isObj, only } from './workspace-ui-repair-request.ts';
 import { remember, type Session } from './task-live-sessions.ts';
-import { begin, settle } from './task-live-ledger.ts';
+import { begin, reservedRole, settle } from './task-live-ledger.ts';
 import type { Authority } from './task-live-config.ts';
 import { ensure } from './task-state.ts';
 
@@ -32,31 +32,54 @@ function usage(raw: unknown, request: ProviderRequest): ProviderUsage {
   return { inputTokens, outputTokens, billableTokens, costUsd: 0 };
 }
 
+async function readReply(response: Response): Promise<unknown> {
+  const reader = response.body?.getReader();
+  ensure(reader);
+  const buffer = Buffer.alloc(65536);
+  let offset = 0;
+  try {
+    for (;;) {
+      const part = await reader.read();
+      if (part.done) break;
+      if (offset + part.value.byteLength > buffer.length) {
+        await reader.cancel();
+        throw Error('Provider response exceeds the transport limit');
+      }
+      buffer.set(part.value, offset);
+      offset += part.value.byteLength;
+    }
+    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, offset)));
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 export function provider(host: Authority, key: string, send: typeof fetch, session?: Session): ModelPortV02 {
   return {
     provenance: 'real',
     async propose(state, evidence, request) {
       ensure(computeContextDigest(state, evidence) === request.contextDigest);
-      const role = begin(host, request);
+      const role = reservedRole(host, request);
+      const proposalId = request.providerRequestId;
+      const user = {
+        role,
+        session,
+        goal: state.goal,
+        source: host.scope.source,
+        files: evidence.map(({ path, boundedExcerpt }) => ({ path, text: boundedExcerpt })),
+        findings: state.reviewFindings,
+      };
+      const messages = [
+        { role: 'system', content: role === 'coder' ? coderPrompt : reviewPrompt },
+        { role: 'user', content: JSON.stringify(user) },
+      ];
+      // Count every message byte (including restored turns) with room for the pinned chat template.
+      const fits = messages.reduce((bytes, message) => bytes + Buffer.byteLength(message.content), 512) <= request.maxInputTokens;
+      begin(host, request, role, fits);
+      if (!fits) return { outcome: 'denied' };
       let observedUsage: ProviderUsage | undefined;
       try {
-        const proposalId = request.providerRequestId;
-        const user = {
-          role,
-          session,
-          goal: state.goal,
-          source: host.scope.source,
-          files: evidence.map(({ path, boundedExcerpt }) => ({ path, text: boundedExcerpt })),
-          findings: state.reviewFindings,
-        };
-        const messages = [
-          { role: 'system', content: role === 'coder' ? coderPrompt : reviewPrompt },
-          { role: 'user', content: JSON.stringify(user) },
-        ];
-        if (role !== 'coder') {
-          ensure(Buffer.byteLength(JSON.stringify(messages)) <= 64000);
-          remember(host, request, role, evidence);
-        }
+        if (role !== 'coder') remember(host, request, role, evidence);
         const response = await send('https://api.groq.com/openai/v1/chat/completions', {
           method: 'POST',
           redirect: 'error',
@@ -65,10 +88,11 @@ export function provider(host: Authority, key: string, send: typeof fetch, sessi
           body: JSON.stringify({ model: request.modelId, messages, max_completion_tokens: request.maxOutputTokens, response_format: { type: 'json_object' }, reasoning_effort: 'low', temperature: 0 }),
         });
         if (!response.ok) {
+          await response.body?.cancel();
           settle(host, request, response.status >= 500 ? 'uncertain' : 'refused');
           return { outcome: response.status >= 500 ? 'uncertain' : 'denied' };
         }
-        const raw: unknown = await response.json();
+        const raw = await readReply(response);
         ensure(isObj(raw) && raw.model === request.modelId);
         observedUsage = usage(raw.usage, request);
         settle(host, request, 'observed', observedUsage);
