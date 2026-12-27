@@ -102,8 +102,7 @@ export async function changes(ctx: TaskContext, h: History, review: Review, requ
         }
         const coder = {
           async turn(input: typeof files) {
-            await beginCorrection(folder, operation);
-            ensure(await revalidate());
+            await beginCorrection(folder, operation, revalidate);
             return plan.turn(input);
           },
           grant: plan.grant.bind(plan),

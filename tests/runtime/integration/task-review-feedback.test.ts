@@ -29,7 +29,7 @@ test('enabling review preserves an already issued legacy approval', async t => {
   assert.equal(f.reviews.length, 0);
 });
 
-for (const stop of ['claimed', 'validated']) {
+for (const stop of ['claimed', 'declined', 'validated']) {
   test('continue a ' + stop + ' correction in the same final round', async t => {
     const f = await assignmentFixture(1);
     t.after(f.close);
@@ -42,6 +42,10 @@ for (const stop of ['claimed', 'validated']) {
         ...owner,
         correction: {
           ...correction,
+          permitted(assignment) {
+            const folder = join(f.directory, 'tasks', id.taskId);
+            return correction.permitted(assignment) && !(stop === 'declined' && readdirSync(folder).some(file => file.endsWith('.coder-started')));
+          },
           async admit(assignment) {
             const plan = await correction.admit(assignment);
             assert.ok(plan);
@@ -65,7 +69,7 @@ for (const stop of ['claimed', 'validated']) {
     const { verification } = await f.post('/progress', req);
     const body = { taskId: req.taskId, decision: 'repair', binding: verification?.binding };
     assert.equal((await f.post('/verify', { ...body, selection: req.selection })).status, 'held');
-    assert.equal(f.attempts.length, stop === 'claimed' ? 0 : 1);
+    assert.equal(f.attempts.length, stop === 'validated' ? 1 : 0);
     f.repairOwners.resolve = resolve;
     const target = { taskId: req.taskId, selection: await f.restart() };
     const idle = await f.post('/verify', target);
@@ -92,6 +96,8 @@ test('correction comparisons remain bound to their recipe and clear transient pr
         independent: () => true,
         async check(req) {
           if (req.phase !== 'compare' && req.files['main.py'] !== 'corrected\n') return checks.check(req);
+          // Let the runner register the correction so the fixture issues fresh review request IDs.
+          if (req.phase === 'candidate') await checks.check(req);
           phases.push(req.phase);
           return { identity: req.identity, recipe: req.recipe, stable: true, passed: ['line'], failed: [{ test: 'other', cause: 'unchanged' }] };
         },
@@ -156,6 +162,36 @@ test('resume review after interruption before the first review start', async t =
   const resume = { ...target, decision: 'resume-review', binding: idle.binding };
   assert.equal((await f.post('/verify', resume)).status, 'approval');
   assert.equal((await f.post('/verify', resume)).status, 'held');
+  assert.equal(f.reviews.length, 2);
+});
+
+test('squash readback requires current comparison permission', async t => {
+  const f = await squashFixture();
+  t.after(f.close);
+  const resolve = f.repairOwners.resolve;
+  let allowed = true;
+  f.repairOwners.resolve = id => {
+    const owner = resolve(id);
+    if (!owner) return;
+    const checks = owner.verification;
+    return {
+      ...owner,
+      verification: {
+        ...checks,
+        policy: { ...checks.policy, allowUnrelated: true },
+        independent: () => true,
+        permitted: (inputs, phase, binding) => (phase !== 'compare' || allowed) && checks.permitted(inputs, phase, binding),
+        async check(req) {
+          if (req.phase === 'reproduce') return checks.check(req);
+          return { identity: req.identity, recipe: req.recipe, stable: true, passed: ['line'], failed: [{ test: 'other', cause: 'unchanged' }] };
+        },
+      },
+    };
+  };
+  const req = await f.start();
+  assert.equal((await f.post('/progress', req)).verification?.status, 'equivalent');
+  allowed = false;
+  assert.equal((await f.post('/verify', { selection: req.selection, taskId: req.taskId })).status, 'held');
   assert.equal(f.reviews.length, 2);
 });
 

@@ -81,9 +81,17 @@ export async function correctionProgress(folder: string, operation: string): Pro
   return { status: 'saved' as const, delta: value.delta as Delta, state: value.state };
 }
 
-export async function beginCorrection(folder: string, operation: string): Promise<void> {
+export async function beginCorrection(folder: string, operation: string, revalidate: () => Promise<boolean>): Promise<void> {
   await rename(join(folder, operation + '.coder-ready'), join(folder, operation + '.coder-started'));
   await syncDirectory(folder);
+  try {
+    ensure(await revalidate());
+  } catch (error) {
+    // The caller has not entered the coder yet. Never restore this marker once turn() begins.
+    await rename(join(folder, operation + '.coder-started'), join(folder, operation + '.coder-ready'));
+    await syncDirectory(folder);
+    throw error;
+  }
 }
 
 export async function retainCorrection(folder: string, operation: string, current: Workflow, delta: Delta): Promise<void> {

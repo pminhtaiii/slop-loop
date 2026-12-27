@@ -52,6 +52,10 @@ export async function squashEvidence(ctx: TaskContext, history: History, details
     for (const recipe of details.policy.checks) {
       const identity = digest([inputs, candidate.revision, details.policy, 'candidate', recipe]);
       ensure(verification.permitted(structuredClone(inputs), 'candidate', identity) === true);
+      if (details.comparisons?.includes(recipe.recipe)) {
+        const comparison = digest([inputs, candidate.revision, details.policy, 'compare', recipe]);
+        ensure(verification.permitted(structuredClone(inputs), 'compare', comparison) === true);
+      }
     }
     const target = ctx.host.review?.proposedSquash?.(structuredClone(candidate));
     ensure(objectId(target, candidate.revision.length));
