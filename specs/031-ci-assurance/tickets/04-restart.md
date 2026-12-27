@@ -2,7 +2,7 @@
 
 **What to build:** Reuse the real durable repair from 02 and replace the backend process and browser.
 
-**Blocked by:** 02
+**Blocked by:** 02, 07
 
 **Status:** pending-dependencies
 

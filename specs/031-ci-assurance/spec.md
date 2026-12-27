@@ -19,7 +19,11 @@ Add independent Chrome journeys that drive Studio through real services. Make ex
 7. As a reader, I want source-backed answers after reopening so that citations stay accurate and authorized.
 8. As a maintainer, I want a reproducible fault-detection comparison so that stronger tests can be distinguished from a changing sample.
 
+9. As the approving operator, I want the production issue host to recover a paused repair after process loss without repeating an external or workspace effect.
+
 ## Implementation Decisions
+
+- Recover only at the durable boundary after patch application and before delivery on the same backend storage and workspace. Rebuild runtime bindings from authenticated, versioned server records, never browser history. Revalidate operator, issue revision, workspace, approval and patch against owner records. Keep provider credentials and executable callbacks out of saved state. Refuse incomplete, changed, ambiguous or already claimed effects without replay. Opening is read-only. Require a fresh explicit continuation using current owner versions.
 
 - Preserve the seeded suite. Add independent jobs and scripts for new journeys. Use existing PR relevance rules plus changes to new jobs and their inputs. Each new job must demonstrate selection, failure propagation and a complete sanitized result on the same revision, even before inventory adoption. Register new files under the inventory contract when present.
 - Compare against trusted base expectations, union approved additions and retain existing human safeguards. Report each scenario, script, status, reason, job, head, tested tree and attempt. Missing or mismatched required results prevent completion. Include conditional jobs when applicable. Keep broad execution on Actions and reserve local runs for focused diagnosis.

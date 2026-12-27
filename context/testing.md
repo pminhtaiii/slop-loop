@@ -2,7 +2,7 @@
 
 Use the commands here, in AGENTS.md and in the feature plan. See the [target matrices](../docs/progress-checker-matrices.md) for planned coverage. Keep dated results and gaps in the [status ledger](progress_checker.md). Results apply only to the tested revision.
 
-For [Studio E2E](../docs/studio-e2e.md), run `pnpm test:e2e:smoke` locally. GitHub runs both tiers on relevant PRs. See [test safeguards](../docs/agents/e2e.md).
+For [Studio E2E](../docs/studio-e2e.md), run `pnpm test:e2e:smoke` locally. GitHub runs both seeded tiers, additional browser journeys and skip reporting on relevant PRs. Check the current head, tested tree and run attempt for every applicable job, including Studio repair and answers. Treat missing evidence as incomplete. Keep the manual mutation experiment advisory. See [test safeguards](../docs/agents/e2e.md).
 
 UC-02 evaluation harness:
 
