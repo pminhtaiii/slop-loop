@@ -4,7 +4,7 @@
 
 **Blocked by:** 01
 
-**Status:** pending-dependencies
+**Status:** in-progress
 
 Part of #644 on map #641. See specs/029-studio-review/spec.md (story 2) and contracts/decisions.md in that feature. Released for source and controlled tests. Verify through Studio browser and authenticated HTTP with temporary Git, real local checkpoints and controlled model and runner responses.
 
