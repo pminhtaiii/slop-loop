@@ -4,7 +4,7 @@
 
 **Blocked by:** 01
 
-**Status:** pending-dependencies
+**Status:** ready-for-agent
 
 Part of #644 under #641. See specs/030-studio-live-review/spec.md story 2 and contracts/decisions.md. Use authenticated HTTP and Chrome with controlled responses before the coordinator's live run.
 
