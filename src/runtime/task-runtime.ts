@@ -1,6 +1,6 @@
 import { exhausted } from './task-journal.ts';
 import { readRegular } from './project-source.ts';
-import type { TaskRun } from './task-host.ts';
+import type { TaskHost, TaskRun } from './task-host.ts';
 import { readdir, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { execute } from './task-events.ts';
@@ -12,13 +12,16 @@ import { admitRepository } from './task-admission.ts';
 
 /** The exclusive admission record also survives process death. Only recovery
  * may advance an interrupted task. A duplicate start never re-enters the host. */
-export async function startRun(ctx: TaskContext): Promise<{ status: 'denied' } | { status: 'saved'; sequence: number }> {
-  const { location, setup, host, project } = ctx;
+export async function startRun(input: Omit<TaskContext, 'host'>, bind: () => TaskHost | undefined): Promise<{ status: 'denied' } | { status: 'saved'; sequence: number }> {
+  const { location, setup, project } = input;
   const { intent } = setup;
   ensure((await readdir(location.folder)).every(name => ['intent.json', 'ready.json', 'work'].includes(name)));
   ensure((await changedFiles(location.workspace, intent.input)) === 0);
   await reconcile(location, await admitRepository(project), setup, 0);
-  ensure((await ctx.current()) && host.released === true);
+  ensure(await input.current());
+  const host = bind();
+  if (host?.released !== true) return { status: 'denied' };
+  const ctx = { ...input, host };
   const claim = JSON.stringify({ taskId: location.taskId, binding: intent.binding, pid: process.pid, verification: Boolean(host.verification) });
   await writeFile(join(location.folder, 'run.json'), claim, { flag: 'wx', mode: 0o600, flush: true });
   const run = await host.admit(location.taskId, project.id);

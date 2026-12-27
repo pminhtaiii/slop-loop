@@ -4,21 +4,34 @@ import { idOf, only, readBody, sendJson } from './workspace-ui-repair-request.ts
 import { taskLocation, loadSetup } from './task-state.ts';
 import { withTaskLock } from './task-lock.ts';
 import { startRun } from './task-runtime.ts';
+import { containsCredential } from './project-source.ts';
 
 export async function progressRoute(req: IncomingMessage, res: ServerResponse, library: ProjectLibrary, options: ProjectOptions): Promise<void> {
   const body = await readBody(req);
   if (Array.isArray(body)) return sendJson(res, 400, { ok: false, error: 'INVALID_INPUT' });
   const taskId = idOf(body.taskId),
     caller = req.headers['x-studio-caller'] ?? '';
-  if (req.method !== 'POST' || req.url !== '/api/conversations/projects/progress' || !only(body, ['selection', 'taskId']) || !taskId || typeof caller !== 'string')
+  const { taskPipeline } = options;
+  const fields = taskPipeline ? ['selection', 'taskId', 'instruction', 'receipt'] : ['selection', 'taskId'];
+  if (req.method !== 'POST' || req.url !== '/api/conversations/projects/progress' || !only(body, fields) || !taskId || typeof caller !== 'string' || typeof body.selection !== 'string')
     return sendJson(res, 400, { ok: false, error: 'INVALID_INPUT' });
   const current = () => library.resolve(req, body.selection);
   const project = await current();
   if (!project) return sendJson(res, 409, { ok: false, error: 'TARGET_UNAVAILABLE' });
-  const host = options.taskHost;
-  if (options.taskSetup === false || host?.released !== true) return sendJson(res, 200, { ok: true, result: { status: 'denied' } });
+  const deny = () => sendJson(res, 200, { ok: true, result: { status: 'denied' } });
+  if (options.taskSetup === false || (!taskPipeline && options.taskHost?.released !== true)) return deny();
   const location = await taskLocation(options.directory, project, caller, { taskId });
   const setup = await loadSetup(location, project);
-  const result = await withTaskLock(location.folder, () => startRun({ location, project, setup, current, host }));
+  const context = { location, project, setup, current };
+  let bind = () => options.taskHost;
+  if (taskPipeline) {
+    const { instruction, receipt } = body;
+    const { binding, tree } = setup.intent;
+    if (options.taskHost || receipt !== library.taskReceipt(body.selection, taskId, binding)) return deny();
+    if (typeof instruction !== 'string' || !instruction.trim() || Buffer.byteLength(instruction) > 4096 || !instruction.isWellFormed() || instruction.includes('\0') || containsCredential(instruction))
+      return deny();
+    bind = () => taskPipeline.bind({ instruction, taskId, projectId: project.id, binding, tree, owner: location.owner });
+  }
+  const result = await withTaskLock(location.folder, () => startRun(context, bind));
   sendJson(res, 200, { ok: true, result });
 }

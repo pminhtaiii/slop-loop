@@ -13,8 +13,10 @@ import type { IncomingMessage } from 'node:http';
 import type { ProjectSnapshot } from './project-snapshot.ts';
 import type { BaselineHost } from './project-readiness.ts';
 import type { TaskHost } from './task-host.ts';
+import type { TaskPipeline } from './task-instruction.ts';
 export interface ProjectOptions {
   readonly taskHost?: TaskHost;
+  readonly taskPipeline?: TaskPipeline;
   /** Trusted host opt-out of the released Studio workspace setup permission. */
   readonly taskSetup?: boolean;
   readonly baseline?: BaselineHost;
@@ -63,6 +65,7 @@ interface Row {
   readonly selection: string;
 }
 export interface ProjectLibrary {
+  taskReceipt(selection: string, taskId: string, binding: string): string;
   readonly checks: readonly RecipeId[];
   questions(): RefreshQuestions | undefined;
   close(): Promise<void>;
@@ -111,10 +114,15 @@ export function projectLibrary(options: ProjectOptions, operator: string, live?:
     );
   }
   function row(req: IncomingMessage, p: Profile) {
-    return { name: p.name, group: 'Local', questions: true, repair: false, selection: sign(req, p, now() + 900000) };
+    return { name: p.name, group: 'Local', questions: true, repair: false, selection: sign(req, p, now() + 900000), ...(options.taskPipeline ? { instructionRequired: true } : {}) };
   }
   let picking = false;
   return {
+    taskReceipt(selection, taskId, binding) {
+      return createHmac('sha256', key)
+        .update(JSON.stringify(['repair', selection, taskId, binding]))
+        .digest('hex');
+    },
     checks: options.checks ?? ['pytest'],
     questions: () => options.refresh ?? live?.session(),
     close: async () => live?.close(),
