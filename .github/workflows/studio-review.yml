@@ -1,0 +1,42 @@
+name: Studio review
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/studio-review.yml'
+      - 'src/runtime/task-*.ts'
+      - 'src/runtime/project-*.ts'
+      - 'src/foundation/review*.ts'
+      - 'src/uc06/**'
+      - 'tests/runtime/integration/task-review*'
+
+permissions:
+  contents: read
+
+jobs:
+  checked-review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          run_install: false
+      - run: pnpm install --frozen-lockfile
+      - name: Exercise authenticated review with temporary Git repositories
+        run: |
+          git rev-parse HEAD
+          node --test --test-concurrency=1 tests/runtime/integration/task-review*.test.ts
+      - name: Check Studio review in Chrome
+        if: success() || failure()
+        run: |
+          for journey in tests/runtime/integration/task-review*.browser.mjs; do
+            echo "Running $journey"
+            node "$journey"
+          done

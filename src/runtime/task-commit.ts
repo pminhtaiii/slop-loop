@@ -1,4 +1,11 @@
+import { lineage } from './task-review-continuity.ts';
+import { confirmReview } from './task-review-journal.ts';
+import { changes, savedCorrection, type Corrected } from './task-review-repair.ts';
+import { squashEvidence } from './task-review-squash.ts';
+import { ready } from './task-review-results.ts';
 /** Only the task feature ref receives a verified commit. Reconcile an exact operation, never replay missing writes. */
+import { assess, reviewBinding, type Checks } from './task-review.ts';
+import type { Assessment } from './task-review-host.ts';
 import { verifyChecks } from './task-attempts.ts';
 import { directRef } from './task-refs.ts';
 import { lstatSync } from 'node:fs';
@@ -9,8 +16,8 @@ import { baseline, writeObjects } from './task-git.ts';
 import { admitRepository } from './task-admission.ts';
 import { readHistory, type History } from './task-history.ts';
 import type { TaskContext } from './task-save.ts';
-import type { Inputs, VerificationHost, CheckPolicy } from './task-verify-host.ts';
-import { inputsFor, checkedPolicy, type Evidence } from './task-evidence.ts';
+import type { Inputs, VerificationHost } from './task-verify-host.ts';
+import { inputsFor, checkedPolicy } from './task-evidence.ts';
 import { describe } from './task-risk.ts';
 import { publishRecord } from './task-durable.ts';
 import { readDecision, recordDecision, interruptedDecision } from './task-decision.ts';
@@ -22,6 +29,8 @@ export interface Report {
   readonly unrelated: readonly string[];
 }
 export interface Review extends Report {
+  readonly assessment?: Assessment;
+  readonly equivalence?: Awaited<ReturnType<typeof squashEvidence>>;
   readonly binding: string;
   readonly message: string;
   readonly changes: readonly { path: string; kind: string }[];
@@ -29,7 +38,7 @@ export interface Review extends Report {
 }
 interface Proposal {
   readonly review: Review;
-  readonly details: { readonly evidence: readonly (Evidence | string)[]; readonly policy: CheckPolicy };
+  readonly details: Checks;
 }
 const exists = (folder: string, file: string) => !!lstatSync(join(folder, file), { throwIfNoEntry: false });
 
@@ -41,33 +50,52 @@ async function read(folder: string, file: string) {
   return value;
 }
 
-function proposal(ctx: TaskContext, history: History, host: VerificationHost, inputs: Inputs, details: Proposal['details'], report: Report): Proposal {
+function proposal(ctx: TaskContext, history: History, host: VerificationHost, inputs: Inputs, details: Proposal['details'], report: Report, assessment?: Assessment): Proposal {
   const { changes, ordinary } = describe(ctx, host, inputs);
   ensure(history.event === 'verification' && !history.progress.paused && digest(checkedPolicy(host)) === digest(details.policy));
-  const binding = digest([inputs, history.operationId, history.progress.sequence, history.progress.commit, details, report, changes, ordinary]);
+  const binding = digest([inputs, history.operationId, history.progress.sequence, history.progress.commit, details, report, changes, ordinary, ...(assessment ? [assessment] : [])]);
   const message = 'Studio verified repair ' + binding;
-  return { review: { ...report, changes, ordinary, binding, message }, details };
+  return { review: { ...report, changes, ordinary, binding, message, ...(assessment ? { assessment } : {}) }, details };
 }
 
+export function proposalFile(ctx: TaskContext, history: History): string {
+  const later = 'review-' + history.progress.sequence + '.proposal.json';
+  return history.verifications.length > 1 && (exists(ctx.location.folder, later) || exists(ctx.location.folder, 'repair-round-1.json')) ? later : 'review.json';
+}
 async function stored(ctx: TaskContext, history: History, host: VerificationHost, inputs: Inputs) {
-  const value = await read(ctx.location.folder, 'review.json');
+  const value = await read(ctx.location.folder, proposalFile(ctx, history));
   const { review, details } = value;
   ensure(isObj(review) && isObj(details) && Array.isArray(details.evidence) && details.evidence.length > 1);
   const { passed, failed, unrelated } = review;
   ensure(typeof passed === 'number' && typeof failed === 'number' && Array.isArray(unrelated) && unrelated.every(v => typeof v === 'string'));
   // Only the owner can create these private records. Rebuild the exact proposal against live inputs before consuming it.
-  const current = proposal(ctx, history, host, inputs, { evidence: details.evidence, policy: checkedPolicy(host) }, { passed, failed, unrelated });
+  const comparisons = details.comparisons;
+  ensure(comparisons === undefined || (Array.isArray(comparisons) && comparisons.every(name => typeof name === 'string')));
+  const checked = { evidence: details.evidence, policy: checkedPolicy(host), ...(comparisons ? { comparisons } : {}) };
+  const assessment = review.assessment;
+  // Preserve an already-issued legacy proposal across rollout. Never downgrade a reviewed task.
+  if (assessment === undefined) {
+    ensure(!exists(ctx.location.folder, 'review-' + history.progress.sequence + '.start.json') && !exists(ctx.location.folder, 'checked-' + history.operationId + '.json'));
+  }
+  const bound = assessment !== undefined ? reviewBinding(ctx, history, checked) : undefined;
+  if (bound) {
+    ensure(isObj(assessment) && typeof assessment.binding === 'string' && assessment.binding === bound.binding && Array.isArray(assessment.reports));
+    await lineage(ctx, history, bound.policy);
+    await confirmReview(ctx.location.folder, history.progress.sequence, assessment.binding, assessment.reports);
+  }
+  const current = proposal(ctx, history, host, inputs, checked, { passed, failed, unrelated }, assessment as Assessment | undefined);
   ensure(digest(current) === digest(value));
   await verifyChecks(ctx.location.folder, details.evidence);
-  return current.review;
+  return { ...current, goal: bound?.policy.task.goal };
 }
 /** Inspect a pending proposal without reconciling a commit, recording a decision or retiring work. */
 export async function pendingApproval(ctx: TaskContext, history: History): Promise<{ status: 'approval'; passed: number; failed: number } | undefined> {
   const { folder } = ctx.location;
   const host = ctx.host.verification;
-  if (!ctx.host.released || !host?.released || !exists(folder, 'review.json')) return;
+  if (!ctx.host.released || !host?.released || history.event !== 'verification' || !exists(folder, proposalFile(ctx, history))) return;
   if (['decision.claim', 'decision.json', 'verified.intent.json', 'verified.json'].some(file => exists(folder, file))) return;
-  const review = await stored(ctx, history, host, inputsFor(ctx, history.progress, history.state));
+  const { review } = await stored(ctx, history, host, inputsFor(ctx, history.progress, history.state));
+  if (!ready(review.assessment) || (review.assessment && ctx.host.review?.proposedSquash)) return;
   if (!review.ordinary) return { status: 'approval', passed: review.passed, failed: review.failed };
   return;
 }
@@ -109,6 +137,7 @@ async function decision(ctx: TaskContext, review: Review) {
 async function reconcile(ctx: TaskContext, history: History, review: Review) {
   const { folder } = ctx.location;
   const { plan, intent } = planned(ctx, history, review);
+  ensure(ready(review.assessment));
   ensure(review.ordinary || (await decision(ctx, review)) === 'approve');
   ensure(digest(await read(folder, 'verified.intent.json')) === digest(intent));
   await checkFeature(ctx, intent.ref, intent.commit);
@@ -129,18 +158,19 @@ export async function readVerified(ctx: TaskContext): Promise<Awaited<ReturnType
   ensure(host);
   const history = await readHistory(ctx);
   const inputs = inputsFor(ctx, history.progress, history.state);
-  const review = await stored(ctx, history, host, inputs);
+  const { review } = await stored(ctx, history, host, inputs);
   return reconcile(ctx, history, review);
 }
 
 async function commit(ctx: TaskContext, history: History, host: VerificationHost, inputs: Inputs, review: Review) {
   const { folder } = ctx.location;
   const { plan, intent } = planned(ctx, history, review);
+  ensure(ready(review.assessment));
   ensure(review.ordinary || (await decision(ctx, review)) === 'approve');
   ensure(!exists(folder, 'verified.json'));
   await checkFeature(ctx, intent.ref);
   ensure((await ctx.current()) && ctx.host.released === true && host.released === true && digest((await readHistory(ctx)).progress) === digest(history.progress));
-  ensure((await stored(ctx, history, host, inputs)).binding === review.binding && host.permitted(structuredClone(inputs), 'commit', review.binding) === true);
+  ensure((await stored(ctx, history, host, inputs)).review.binding === review.binding && host.permitted(structuredClone(inputs), 'commit', review.binding) === true);
   if (exists(folder, 'verified.intent.json')) ensure(digest(await read(folder, 'verified.intent.json')) === digest(intent));
   else await publishRecord(folder, 'verified.intent.json', JSON.stringify(intent));
   await writeObjects(ctx.project.root, plan);
@@ -149,29 +179,67 @@ async function commit(ctx: TaskContext, history: History, host: VerificationHost
   return { ...review, status: 'committed' as const };
 }
 
-export async function propose(ctx: TaskContext, host: VerificationHost, inputs: Inputs, details: Proposal['details'], report: Report): Promise<Review & { status: 'approval' | 'committed' }> {
+export async function propose(
+  ctx: TaskContext,
+  host: VerificationHost,
+  inputs: Inputs,
+  details: Proposal['details'],
+  report: Report,
+  resume?: string,
+): Promise<Review & { status: 'approval' | 'committed' | 'changes' | 'equivalent' | 'held' }> {
   const history = await readHistory(ctx);
   ensure(digest(inputsFor(ctx, history.progress, history.state)) === digest(inputs));
-  const value = proposal(ctx, history, host, inputs, details, report);
+  ensure(resume === undefined || ctx.host.review);
+  const assessment = ctx.host.review ? await assess(ctx, history, details, report, resume) : undefined;
+  const value = proposal(ctx, history, host, inputs, details, report, assessment);
   ensure(host.released === true && ctx.host.released === true && (await ctx.current()));
   // At most 160,000 ASCII failure IDs and one inline reproduction fit below the reader limit.
   const bytes = JSON.stringify(value);
   ensure(Buffer.byteLength(bytes) <= 32 * 1024 * 1024);
-  await publishRecord(ctx.location.folder, 'review.json', bytes);
+  await publishRecord(ctx.location.folder, proposalFile(ctx, history), bytes);
+  if (!ready(assessment)) {
+    const result = await changes(ctx, history, value.review);
+    ensure(result.status === 'changes');
+    return result;
+  }
+  if (assessment && ctx.host.review?.proposedSquash) return compareProposal(ctx, history, value.review, details, assessment.binding);
   if (!value.review.ordinary) return { ...value.review, status: 'approval' };
   return commit(ctx, history, host, inputs, value.review);
 }
 
+async function compareProposal(ctx: TaskContext, history: History, review: Review, details: Checks, binding: string) {
+  const equivalence = await squashEvidence(ctx, history, details, binding);
+  return equivalence ? { ...review, status: 'equivalent' as const, equivalence } : { ...review, status: 'held' as const };
+}
+
 export async function decide(
   ctx: TaskContext,
-  requested?: { decision: 'approve' | 'reject' | 'finish'; binding: string },
-): Promise<{ status: 'rejected' } | (Review & { status: 'committed' | 'approval' | 'approved' | 'confirm' | 'rejecting' | 'unfinished' | 'held' })> {
+  history: History,
+  requested?: { decision: 'approve' | 'reject' | 'finish' | 'repair'; binding: string },
+): Promise<Corrected | { status: 'rejected' } | (Review & { status: 'changes' | 'committed' | 'approval' | 'approved' | 'confirm' | 'rejecting' | 'unfinished' | 'held' | 'equivalent' })> {
   const { folder, owner } = ctx.location,
     host = ctx.host.verification;
   ensure(host && host.released === true && ctx.host.released === true);
-  const history = await readHistory(ctx);
+  if (history.event !== 'verification' && (!requested || requested.decision === 'repair')) return savedCorrection(ctx, history, requested?.binding);
   const inputs = inputsFor(ctx, history.progress, history.state);
-  const review = await stored(ctx, history, host, inputs);
+  const { review, goal, details } = await stored(ctx, history, host, inputs);
+  if (requested?.decision === 'repair') {
+    ensure(!ready(review.assessment) && goal && requested.binding === review.binding);
+    const common = await admitRepository(ctx.project);
+    return changes(ctx, history, review, {
+      binding: requested.binding,
+      goal,
+      async revalidate() {
+        ensure((await directRef(common, 'refs/studio/' + ctx.location.taskId + '/checkpoint')) === history.progress.commit);
+        ensure((await stored(ctx, history, host, inputs)).review.binding === review.binding);
+      },
+    });
+  }
+  if (!ready(review.assessment)) return changes(ctx, history, review);
+  if (review.assessment && ctx.host.review?.proposedSquash) {
+    ensure(!requested);
+    return compareProposal(ctx, history, review, details, review.assessment.binding);
+  }
   const intended = exists(folder, 'verified.intent.json');
   if (intended) {
     const { intent } = planned(ctx, history, review);

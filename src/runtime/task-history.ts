@@ -15,7 +15,14 @@ import { paused, workflow, checkBudgets } from './task-journal.ts';
 import type { TaskContext, Progress } from './task-save.ts';
 import type { Workflow, Boundary, Delta } from './task-host.ts';
 
+interface VerificationPoint {
+  readonly sequence: number;
+  readonly tree: string;
+  readonly commit: string;
+  readonly operationId: string;
+}
 export interface History {
+  readonly verifications: readonly VerificationPoint[];
   readonly verification: boolean;
   readonly progress: Progress;
   readonly state: Workflow;
@@ -61,6 +68,7 @@ export async function inspectHistory(ctx: TaskContext): Promise<{ history: Histo
   const claims = new Set(names.filter(n => /^\d+\.claim$/u.test(n)));
   const total = Math.ceil(records.size / 2);
   const operations = new Set<string>();
+  const verifications: VerificationPoint[] = [];
   const ref = 'refs/studio/' + taskId + '/checkpoint';
   let previous: Progress = { sequence: 0, commit: intent.commit, tree: intent.tree, input: intent.input };
   let result: History | undefined;
@@ -113,7 +121,8 @@ export async function inspectHistory(ctx: TaskContext): Promise<{ history: Histo
       missing = receipt;
     }
     previous = { sequence, commit, tree: plan.treeId, input, budgets: state.budgets, paused: paused(state) };
-    result = { verification: run.verification, progress: previous, state, scope, event, operationId };
+    if (event === 'verification') verifications.push({ sequence, tree: plan.treeId, commit, operationId });
+    result = { verifications, verification: run.verification, progress: previous, state, scope, event, operationId };
   }
   ensure(result && !records.size && !claims.size);
   ensure((await directRef(common, ref)) === previous.commit);

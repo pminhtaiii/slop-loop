@@ -15,8 +15,72 @@ export const TASK_VERIFY_UI = String.raw`
     verifyPanel.hidden=!result;
     if(!result)return;
     if(result.retirement?.status==="retired"){showRetired(result.retirement);return;}
-    var title={checking:"Verifying repair…",approval:"Approval needed for this commit.",approved:"Approved commit interrupted.",unfinished:"Verified commit interrupted.",rejecting:"Rejection interrupted. Confirm rejection to finish.",confirm:"Approval interrupted. Confirm the exact proposal again.",committed:"Verified repair committed.",rejected:"Commit rejected. Task paused.",held:"Evidence or permission changed. Commit paused."}[result.status];
+    if(result.status==="held"&&result.reason==="review"){
+      verifyPanel.textContent="Review paused. Reconcile saved evidence, permissions and usage before continuing.";
+      return;
+    }
+    if(result.status==="review-paused"){
+      verifyPanel.append(h("span","","Review paused."));
+      result.completed.forEach(function(role){
+        verifyPanel.append(h("strong","",(role==="standards"?"Standards":"Spec")+" · Saved"));
+      });
+      var resumeReview=h("button","","Resume review"),reviewTask=workspaceId,reviewTarget=state.target;
+      resumeReview.type="button";
+      resumeReview.onclick=function(){
+        if(state.target!==reviewTarget||workspaceId!==reviewTask||state.preparing)return;
+        verifyPanel.textContent="Resuming review…";
+        void readVerification(reviewTarget,reviewTask,++verificationEpoch,{decision:"resume-review",binding:result.binding});
+      };
+      verifyPanel.append(resumeReview);
+      return;
+    }
+    if(result.status==="corrected"&&result.canRecheck){
+ var check=h("button","","Check correction and resume reviewers"),checkTask=workspaceId,checkTarget=state.target;
+ check.type="button";
+ check.onclick=function(){
+ if(state.target!==checkTarget||workspaceId!==checkTask||state.preparing)return;
+ check.disabled=true;
+ check.textContent="Checking correction…";
+ void readVerification(checkTarget,checkTask,++verificationEpoch,{decision:"recheck",binding:result.binding});
+ };
+ verifyPanel.append(check);
+ }
+ if(result.status==="held"&&result.reason){
+ var cause={"checks-failed":"Correction failed a required check. Review paused.","runner-unavailable":"Checks unavailable. Review paused.",continuity:"Original reviewer context unavailable. Review paused."}[result.reason];
+ if(cause){verifyPanel.textContent=cause;return;}
+ }
+ var title={equivalent:"Review evidence still applies. No commit approved.",corrected:"Correction saved. Checks pending.",changes:"Review requested changes.",checking:"Verifying repair…",approval:"Approval needed for this commit.",approved:"Approved commit interrupted.",unfinished:"Verified commit interrupted.",rejecting:"Rejection interrupted. Confirm rejection to finish.",confirm:"Approval interrupted. Confirm the exact proposal again.",committed:"Verified repair committed.",rejected:"Commit rejected. Task paused.",held:"Evidence or permission changed. Commit paused."}[result.status];
     verifyPanel.append(h("span","",title||"Verification paused."));
+    if(result.status==="equivalent"){
+      var proof=result.equivalence;
+      verifyPanel.append(h("div","","Reviewed revision · "+proof.reviewed));
+      verifyPanel.append(h("div","","Proposed squash · "+proof.target));
+      verifyPanel.append(h("div","","Same starting and resulting trees · "+proof.start+" → "+proof.tree));
+    }
+    if(result.assessment) result.assessment.reports.forEach(function(review){
+      var title=review.role==="standards"?"Standards":"Spec";
+      verifyPanel.append(h("strong","",title+" · "+(review.status==="pass"?"Passed":"Blocked")));
+      review.findings.forEach(function(finding){
+        verifyPanel.append(h("div","",finding.severity+" · "+finding.file+":"+finding.line+" ("+finding.side+") · "+finding.message));
+      });
+    });
+    if(result.repair){
+      var repair=result.repair;
+      var summary=repair.actions+(repair.actions===1?" correction":" corrections")+" · "+repair.excluded+(repair.excluded===1?" advisory":" advisories")+" · "+repair.used+" of "+repair.limit+" rounds used";
+      verifyPanel.append(h("div","",summary));
+      var reason={oversized:"The combined findings exceed the coder assignment limit. No correction was sent.",exhausted:"Repair limit reached. Remaining findings need your attention.",permission:"Correction paused. Permission or budget unavailable.",uncertain:"Correction paused. Check the previous attempt before continuing."}[repair.status];
+      if(reason)verifyPanel.append(h("div","",reason));
+      if(result.status==="changes"&&repair.status==="available"){
+        var assign=h("button","","Assign corrections to coder");
+        assign.type="button";
+        assign.onclick=function(){
+          assign.disabled=true;
+          assign.textContent="Saving correction…";
+          void readVerification(state.target,workspaceId,++verificationEpoch,{decision:"repair",binding:result.binding});
+        };
+        verifyPanel.append(assign);
+      }
+    }
     if(typeof result.passed==="number"){
       verifyPanel.append(h("div","",result.passed+" passed · "+result.failed+" failed"));
       (result.unrelated||[]).forEach(function(test){
@@ -43,7 +107,7 @@ export const TASK_VERIFY_UI = String.raw`
     try{
       var value=await apiCall("taskVerify",{},{selection:target.selection,taskId:id,...(poll?{watch:true}:decision)});
       if(tick!==verificationEpoch||state.target!==target||id!==workspaceId)return;
-      if(poll?value.status==="checking":decision||value.status!=="held")drawVerification(value);
+      if(poll?value.status==="checking":decision||value.status!=="held"||value.reason==="review")drawVerification(value);
     }catch(_){
       if(decision&&tick===verificationEpoch)drawVerification({status:"held"});
     }

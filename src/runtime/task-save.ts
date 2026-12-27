@@ -32,7 +32,7 @@ export interface Progress {
   readonly tree: string;
   readonly input: ProjectSnapshot;
 }
-export async function save(ctx: TaskContext, run: TaskRun, previous: Progress, event: Boundary, delta: Delta): Promise<Progress> {
+export async function save(ctx: TaskContext, run: TaskRun, previous: Progress, event: Boundary, delta: Delta, operationId: string = randomUUID()): Promise<Progress> {
   const { location, setup, project } = ctx;
   const { workspace, folder, taskId } = location;
   const scope = [...run.scope];
@@ -41,7 +41,6 @@ export async function save(ctx: TaskContext, run: TaskRun, previous: Progress, e
   ensure(ctx.host.released === true);
   const state = workflow(run.state());
   checkBudgets(previous.budgets, state.budgets);
-  const operationId = randomUUID();
   const sequence = previous.sequence + 1;
   const plan = baseline(input, operationId, previous.commit);
   const commit = plan.treeId === previous.tree ? previous.commit : plan.commit;

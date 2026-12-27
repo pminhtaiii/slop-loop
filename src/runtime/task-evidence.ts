@@ -6,6 +6,7 @@ import { isObj, only } from './workspace-ui-repair-request.ts';
 import { containsCredential } from './project-source.ts';
 import { savedFiles, savedMode } from './project-snapshot.ts';
 import { digest, ensure } from './task-state.ts';
+import { lstatSync } from 'node:fs';
 import { rename } from 'node:fs/promises';
 import { join } from 'node:path';
 import { syncDirectory } from './task-durable.ts';
@@ -75,7 +76,8 @@ export async function check(ctx: TaskContext, host: VerificationHost, policy: Ch
   if (host instanceof IsolatedChecks && phase === 'candidate' && recipe === policy.checks[0]) {
     // Consume the handoff before dispatch. A crash or timeout after this point has uncertain effects.
     const folder = ctx.location.folder;
-    await rename(join(folder, progress.sequence + '.checks-ready'), join(folder, 'checks-started'));
+    const marker = lstatSync(join(folder, 'checks-started'), { throwIfNoEntry: false }) ? progress.sequence + '.checks-started' : 'checks-started';
+    await rename(join(folder, progress.sequence + '.checks-ready'), join(folder, marker));
     await syncDirectory(folder);
     ensure((await ctx.current()) && permitted());
   }

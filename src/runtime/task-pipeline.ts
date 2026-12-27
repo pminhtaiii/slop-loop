@@ -13,6 +13,8 @@ export interface RepairPlan extends TaskCoder, Pick<TaskRun, 'scope' | 'authoriz
 }
 type Checkpoint = Parameters<NonNullable<TaskHost['resume']>>[0];
 export interface RepairOwner {
+  readonly correction?: TaskHost['correction'];
+  readonly review?: TaskHost['review'];
   readonly released: boolean;
   /** Only the registered isolated runner may execute owner-approved recipes on the supplied files. */
   readonly verification: VerificationHost;
@@ -55,6 +57,8 @@ function bind(owners: RepairOwners, identity: TaskIdentity, instruction?: string
       return released();
     },
     verification,
+    ...(owner.correction ? { correction: owner.correction } : {}),
+    ...(owner.review ? { review: owner.review } : {}),
     ...(owner.resumeChecks && instruction === undefined ? { resume } : {}),
     async admit(taskId, projectId) {
       if (!instruction || taskId !== identity.taskId || projectId !== identity.projectId || !released()) return;
