@@ -52,6 +52,26 @@ Evidence of repository behavior before a proposed fix, including reproduction of
 
 The process of checking a proposed result against agreed acceptance criteria and required checks using observable evidence. Verification of a reported bug does not establish that the entire codebase is free of bugs.
 
+## Standards reviewer
+
+A read-only reviewer who assesses the coder's changes against project conventions and examines their effects on architecture, API design and maintainability.
+
+## Spec reviewer
+
+A read-only reviewer who independently assesses the same changes against the task's requirements, scope and acceptance criteria, including behavior that must be preserved.
+
+## Blocking finding
+
+A review finding that identifies a concrete defect and explains why it prevents delivery even if all required checks pass. A stylistic preference alone does not qualify.
+
+## Repair assignment
+
+One set of corrections the orchestrator assigns to the coder after considering both reviews. Overlapping findings can share a correction while retaining their original identifiers and reviewers.
+
+## Repair round
+
+One attempt by the coder to address a repair assignment. Both reviewers share the task's allowance of repair rounds. The initial implementation and its first review do not count as a repair round.
+
 ## Regression test
 
 A test that checks a specific behavior to detect its unintended recurrence or change. For a bug fix, it demonstrates the reported failure before the fix and the intended behavior afterward.
