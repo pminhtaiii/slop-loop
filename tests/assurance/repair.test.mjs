@@ -60,7 +60,7 @@ test('production triage admits the imported repair from the loopback-only transp
   assert.equal(provider.rejected(), 0);
 });
 test('the production console admits the pinned seed and both required checks without opening Docker', async t => {
-  const { prepare } = await import('./repair-host.mjs');
+  const { prepare, exportReplay, names } = await import('./repair-host.mjs');
   const { mkdtempSync, rmSync } = await import('node:fs');
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
@@ -72,6 +72,17 @@ test('the production console admits the pinned seed and both required checks wit
     ['reproduction', 'focused', 'regression'],
   );
   assert.equal(host.task.budgetLimits.maxCostUsd, 0);
+  const { readFileSync, statSync, writeFileSync } = await import('node:fs');
+  const copy = join(dir, 'copy');
+  const originalMode = statSync(host.repository).mode;
+  exportReplay(host.repository, copy);
+  assert.equal(statSync(host.repository).mode, originalMode);
+  for (const file of [...names, 'tests/test_checkout.py']) {
+    assert.deepEqual(readFileSync(join(host.repository, file)), readFileSync(join(copy, file)));
+    if (process.platform !== 'win32') assert.equal(statSync(join(copy, file)).mode & 0o777, 0o444);
+  }
+  writeFileSync(join(host.repository, 'other.txt'), 'unexpected');
+  assert.throws(() => exportReplay(host.repository, join(dir, 'unexpected')));
 });
 
 test('invalid verification cannot authorize the same delivery', async () => {
@@ -135,6 +146,7 @@ test('pilot completion checks reject stale verification, missing checks and a di
   assert.throws(() => verifyRequired(task, state, 'patch', checks.slice(1)));
   assert.throws(() => verifyRequired(task, { ...state, runId: 'other' }, 'patch', checks));
   const original = DurableStatePortV02.prototype.stageCompletionReceipt;
+  const claim = DurableStatePortV02.prototype.claim;
   await assert.rejects(
     observeDelivery(async () => {
       throw Error('aborted');
@@ -142,4 +154,5 @@ test('pilot completion checks reject stale verification, missing checks and a di
     /aborted/,
   );
   assert.equal(DurableStatePortV02.prototype.stageCompletionReceipt, original);
+  assert.equal(DurableStatePortV02.prototype.claim, claim);
 });

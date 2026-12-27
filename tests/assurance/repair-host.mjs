@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
-import { realpathSync, copyFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { realpathSync, copyFileSync, mkdirSync, writeFileSync, chmodSync, lstatSync } from 'node:fs';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { checkoutChecks } from '../../src/runtime/issue-pilot-checkout.ts';
@@ -21,7 +21,8 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { computeCanonicalSha256 as hash, computeCheckSetDigest } from '../../src/contracts/foundation/uc03.ts';
 import { DurableStore } from '../../src/persistence/store.ts';
 import { DurableStatePortV02 } from '../../src/persistence/adapters/state-port-v02.ts';
-import { StatePortStore } from '../../src/persistence/adapters/state-port-v02-storage.ts';
+import { createJournalOperationLookup, JOURNAL_OPERATION_PREFIX } from '../../src/persistence/adapters/state-operations.ts';
+import { computeAdmissionDigest } from '../../src/contracts/foundation/uc03/v02/admission.ts';
 import { requiredChecksPassed } from '../../src/uc03/graph-validation.ts';
 import { computeAttemptOutcomeDigest } from '../../src/contracts/foundation/uc03/v02/attempt.ts';
 import { createDurableReviewEvidenceStore } from '../../src/persistence/adapters/review-evidence-store.ts';
@@ -189,10 +190,39 @@ export async function isolatedHost(root, stage, run) {
     stage('registration');
     const host = await prepare(root, { base, imageId }, lifecycle);
     host.registration.workspaceProvisioning = capability;
-    return await run(host, (path, expected) => replay(imageId, path, expected, stage));
+    return await run(
+      host,
+      (path, expected) => {
+        const copy = join(root, expected === 810 ? 'baseline-copy' : 'replay-copy');
+        stage(expected === 810 ? 'baseline-copy' : 'replay-copy');
+        exportReplay(path, copy);
+        replay(imageId, copy, expected, stage);
+      },
+      config,
+    );
   } finally {
     docker('rm', '-f', issued.containerId);
   }
+}
+
+// The owner checkout can be private to the runner. Export only the exercise
+// files to the unprivileged replay UID without changing owner permissions.
+export function exportReplay(path, copy) {
+  assert.ok(lstatSync(path).isDirectory());
+  assert.ok(lstatSync(join(path, 'tests')).isDirectory());
+  assert.deepEqual(readdirSync(path).sort(), [...names, 'tests'].sort());
+  assert.deepEqual(readdirSync(join(path, 'tests')), ['test_checkout.py']);
+  mkdirSync(copy);
+  mkdirSync(join(copy, 'tests'));
+  for (const file of [...names, 'tests/test_checkout.py']) {
+    const original = join(path, file);
+    const target = join(copy, file);
+    assert.ok(lstatSync(original).isFile());
+    writeFileSync(target, readFileSync(original), { flag: 'wx' });
+    chmodSync(target, 0o444);
+    assert.deepEqual(readFileSync(target), readFileSync(original));
+  }
+  for (const dir of [copy, join(copy, 'tests')]) chmodSync(dir, 0o755);
 }
 
 /** Check exactly the mounted repository with a fresh, read-only container, independent of the agent. */
@@ -274,6 +304,13 @@ export function compareFiles(host, path, patched) {
 export async function observeDelivery(resume) {
   const owner = DurableStatePortV02.prototype;
   const original = owner.stageCompletionReceipt;
+  const claim = owner.claim;
+  const admissions = new Map();
+  owner.claim = async function (context) {
+    const receipt = await claim.call(this, context);
+    admissions.set(receipt.claimId, structuredClone(context));
+    return receipt;
+  };
   const accepted = [];
   owner.stageCompletionReceipt = async function (...args) {
     const result = await original.apply(this, args);
@@ -282,31 +319,44 @@ export async function observeDelivery(resume) {
   };
   try {
     await resume();
-    return accepted;
+    return { accepted, admissions };
   } finally {
     owner.stageCompletionReceipt = original;
+    owner.claim = claim;
   }
 }
 
-async function settled(journal, state, id) {
+async function settled({ lookup, snapshot, admissions }, state, id) {
   const claimId = 'claim-' + id;
   const { taskId, runId } = state;
-  const claim = await journal.readClaim(taskId, claimId);
-  assert.equal(claim.status, 'settled');
-  assert.equal(claim.receipt.taskId, taskId);
-  assert.equal(claim.receipt.runId, runId);
-  assert.equal(claim.receipt.claimId, claimId);
-  assert.equal(claim.taskSnapshot.repositoryRevisionDigest, state.repositoryRevisionDigest);
-  const attempt = await journal.readAttempt(taskId, claim.attemptId);
-  assert.equal(attempt.status, 'settled');
-  const outcome = await journal.readOutcome(taskId, attempt.outcomeReceiptId);
+  const record = await lookup.lookupOperation(JOURNAL_OPERATION_PREFIX + claimId);
+  assert.equal(record.outcome, 'committed');
+  assert.equal(record.commit.kind, 'claim');
+  assert.equal(record.state.repositoryRevisionDigest, state.repositoryRevisionDigest);
+  const { claim, attempt, outcome } = record.commit;
+  assert.equal(claim.taskId, taskId);
+  assert.equal(claim.runId, runId);
+  assert.equal(claim.claimId, claimId);
+  assert.deepEqual(
+    snapshot.claims.filter(row => row.claimId === claimId),
+    [{ claimId, status: 'settled', attemptId: attempt.attemptId }],
+  );
+  assert.deepEqual(
+    snapshot.attempts.filter(row => row.claimId === claimId),
+    [{ claimId, status: 'settled', attemptId: attempt.attemptId, outcomeReceiptId: outcome.receiptId }],
+  );
+  assert.deepEqual(
+    snapshot.outcomes.filter(row => row.claimId === claimId),
+    [{ claimId, attemptId: attempt.attemptId, receiptId: outcome.receiptId, outcome: 'observed', receiptDigest: outcome.receiptDigest }],
+  );
   assert.equal(outcome.outcome, 'observed');
-  assert.equal(outcome.receiptId, claim.settlementResult.receiptId);
   assert.equal(outcome.receiptDigest, computeAttemptOutcomeDigest(outcome));
   assert.equal(outcome.claimId, claimId);
-  assert.equal(outcome.claimDigest, claim.receipt.claimDigest);
-  assert.equal(outcome.attemptId, attempt.receipt.attemptId);
-  return { claim, outcome };
+  assert.equal(outcome.claimDigest, claim.claimDigest);
+  assert.equal(outcome.attemptId, attempt.attemptId);
+  const context = admissions.get(claimId);
+  assert.equal(outcome.admissionDigest, computeAdmissionDigest(context));
+  return { claim, context, outcome };
 }
 
 export function verifyRequired(task, state, diffDigest, results) {
@@ -324,7 +374,7 @@ export function verifyRequired(task, state, diffDigest, results) {
     );
 }
 
-export async function verifyDelivery(host, before, request, stage, accepted) {
+export async function verifyDelivery(host, before, request, stage, { accepted, admissions }) {
   stage('receipt-workspace');
   const current = await workspace(host);
   const { state, task, revision, path, port, store } = current;
@@ -365,7 +415,7 @@ export async function verifyDelivery(host, before, request, stage, accepted) {
   assert.equal(completion.checkSetDigest, computeCheckSetDigest(task.requiredChecks));
   assert.equal(completion.baselineRef, state.plan.baselineRef);
   assert.equal(completion.protectedTestsDigest, completion.originalProtectedTestsDigest);
-  const journal = new StatePortStore(store, task.taskId);
+  const journal = { lookup: createJournalOperationLookup(port), snapshot: port.getJournalSnapshot(task.taskId), admissions };
   stage('receipt-review');
   const id = request.request.providerRequestId;
   assert.equal(review.status, 'accepted');
@@ -378,7 +428,8 @@ export async function verifyDelivery(host, before, request, stage, accepted) {
   const reviewer = await settled(journal, state, id);
   assert.equal(reviewer.outcome.role, 'reviewer');
   assert.equal(reviewer.outcome.providerRequestId, id);
-  assert.ok(reviewer.claim.receipt.reservationRefs.includes(review.iterationReservationRef));
+  assert.equal(reviewer.context.providerRequest.contextDigest, request.request.contextDigest);
+  assert.ok(reviewer.claim.reservationRefs.includes(review.iterationReservationRef));
   stage('receipt-checks');
   assert.equal(checks.length, task.requiredChecks.length);
   for (const check of task.requiredChecks) {
@@ -388,16 +439,16 @@ export async function verifyDelivery(host, before, request, stage, accepted) {
     assert.equal(result.evidenceId, 'evidence-verif-' + check.checkId + '-' + hash([state.runId, check.checkId, revision, digest]));
     assert.ok(state.evidenceRefs.includes(result.evidenceId));
     assert.ok(state.evidenceRefs.includes(result.actionId));
-    const { claim, outcome } = await settled(journal, state, result.actionId);
+    const { context, outcome } = await settled(journal, state, result.actionId);
     assert.equal(outcome.repositoryOperation, 'run-command');
     assert.equal(outcome.planDecisionRef, state.plan.decisionRef);
-    assert.equal(claim.context.runnableNode, 'Verify');
-    assert.equal(claim.context.checkId, check.checkId);
-    assert.equal(claim.context.canonicalRevision, revision);
-    assert.equal(claim.context.action.actionId, result.actionId);
-    assert.equal(claim.context.action.executable, check.executable);
-    assert.deepEqual(claim.context.action.argv, check.argv);
-    assert.equal(outcome.actionDigest, claim.context.actionDigest);
+    assert.equal(context.runnableNode, 'Verify');
+    assert.equal(context.checkId, check.checkId);
+    assert.equal(context.canonicalRevision, revision);
+    assert.equal(context.action.actionId, result.actionId);
+    assert.equal(context.action.executable, check.executable);
+    assert.deepEqual(context.action.argv, check.argv);
+    assert.equal(outcome.actionDigest, context.actionDigest);
   }
   stage('receipt-negative');
   verifyRequired(task, state, digest, checks);

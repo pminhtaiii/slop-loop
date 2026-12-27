@@ -23,6 +23,8 @@ const reasons = [
   'delivery',
   'receipt',
   'baseline-quote',
+  'baseline-copy',
+  'replay-copy',
   'baseline-suite',
   'receipt-workspace',
   'receipt-files',
