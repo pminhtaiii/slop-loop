@@ -25,7 +25,18 @@ async function commonDirectory(project: Checkout) {
 const safeConfig =
   /^(?:core\.(?:repositoryformatversion|filemode|bare|logallrefupdates|symlinks|ignorecase|longpaths|autocrlf|eol|safecrlf|precomposeunicode|protecthfs|protectntfs)|extensions\.objectformat|user\.(?:name|email)|remote\..+\.(?:url|fetch|pushurl)|branch\..+\.(?:remote|merge|rebase|vscode-merge-base))$/iu;
 
+export async function shallowRepository(project: Checkout): Promise<boolean> {
+  return present(join(await commonDirectory(project), 'shallow'));
+}
+
 export async function admitRepository(project: Checkout): Promise<string> {
+  const common = await inspectRepository(project);
+  ensure(!present(join(common, 'shallow')));
+  return common;
+}
+
+/** Check Git metadata for history inspection only. Workspace writes still require admitRepository. */
+export async function inspectRepository(project: Checkout): Promise<string> {
   const { root, admin } = project;
   await directoryId(root);
   await directoryId(admin);
@@ -35,7 +46,7 @@ export async function admitRepository(project: Checkout): Promise<string> {
     const path = join(common, name);
     if (present(path)) await directoryId(path);
   }
-  for (const name of ['objects/info/alternates', 'objects/info/http-alternates', 'info/grafts', 'config.worktree', 'shallow', 'config.lock']) ensure(!present(join(common, name)));
+  for (const name of ['objects/info/alternates', 'objects/info/http-alternates', 'info/grafts', 'config.worktree', 'config.lock']) ensure(!present(join(common, name)));
   for (const item of await readdir(join(common, 'objects'), { withFileTypes: true })) ensure(item.isDirectory() && /^(?:[a-f0-9]{2}|info|pack)$/u.test(item.name));
   if (present(join(common, 'packed-refs'))) ensure(await readRegular(common, 'packed-refs', 8 * 1024 * 1024));
   ensure(await readRegular(common, 'config'));

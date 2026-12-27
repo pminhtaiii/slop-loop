@@ -1,3 +1,4 @@
+import { TASK_HISTORY_UI } from './task-history-ui.ts';
 import { TASK_RETIRE_UI } from './task-retire-ui.ts';
 import { TASK_VERIFY_UI } from './task-verify-ui.ts';
 import { TASK_RECOVERY_UI } from './task-recovery-ui.ts';
@@ -123,6 +124,7 @@ export const CONVERSATION_TARGETS = String.raw`
   var startWorkspace,refreshWorkspace,workspaceNote,workspaceStatus,workspaceId,workspaceRequest;
   var runTask,progressStatus,retryTask,workspaceReceipt;
   ${TASK_VERIFY_UI}
+  ${TASK_HISTORY_UI}
   async function runAdmittedTask(){
     var active=state,target=state.target,id=workspaceId;
     if(!id||!target||active.preparing)return;
@@ -185,6 +187,8 @@ export const CONVERSATION_TARGETS = String.raw`
         workspaceRequest=null;
         workspaceStatus.textContent="Isolated workspace ready · "+result.changedFiles+" agent changes."+
           (result.diverged?" Checkout changed. The task baseline is unchanged.":"");
+      }else if(result.status==="shallow"){
+        showHistoryOffer(active,target,result.history);
       }else if(result.status==="changed"||result.status==="denied"){
         workspaceRequest=null;
         workspaceStatus.textContent=result.status==="changed"?"Files changed during setup. Pause edits and retry.":"Workspace creation is disabled by the host.";
