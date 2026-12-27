@@ -1,5 +1,4 @@
 import type { TaskState } from '../contracts/foundation/uc03.ts';
-import { reviewFindingsAreSafe } from '../foundation/review-findings.ts';
 /** Consolidate only structurally identical actions. A different diagnosis on the same line stays distinct. */
 import type { Review } from './task-commit.ts';
 import type { RoleReport, ReviewRole } from './task-review-host.ts';
@@ -63,6 +62,5 @@ export function group(ctx: TaskContext, h: History, review: Review): RepairAssig
     findings: [...actions.values()].map(action => action.finding),
     truncated: false,
   } as const;
-  ensure(reviewFindingsAreSafe(reviewFindings));
   return { reviewFindings, taskId: ctx.location.taskId, projectId: ctx.project.id, revision: h.progress.commit, binding: review.binding, scope: h.scope, actions: [...actions.values()], excluded };
 }

@@ -1,4 +1,5 @@
 /** Re-enter the isolated coder once, under the same task lock and exact checked review binding. */
+import { reviewFindingsAreSafe } from '../foundation/review-findings.ts';
 import { edit } from './task-coder.ts';
 import { execute } from './task-events.ts';
 import { group } from './task-review-assignment.ts';
@@ -14,7 +15,7 @@ interface RepairStatus {
   readonly limit: number;
   readonly actions: number;
   readonly excluded: number;
-  readonly status: 'available' | 'exhausted' | 'permission' | 'uncertain' | 'checks';
+  readonly status: 'available' | 'exhausted' | 'permission' | 'uncertain' | 'oversized' | 'checks';
 }
 export interface Corrected {
   readonly status: 'corrected';
@@ -28,13 +29,17 @@ interface ExecuteRepair {
   readonly revalidate: () => Promise<void>;
 }
 
+function canRecheck(ctx: TaskContext): boolean {
+  return typeof ctx.host.review?.restoreSession === 'function' && typeof ctx.host.resume === 'function';
+}
+
 export async function savedCorrection(ctx: TaskContext, h: History, binding?: string): Promise<Corrected> {
   const { used, limit, previous } = await rounds(ctx, h);
   ensure(previous && (binding === undefined || binding === previous.binding) && h.state.next === 'checks' && !h.progress.paused);
   ensure((h.event === 'batch' && h.progress.sequence === previous.sequence + 1) || (h.event === 'handoff' && h.progress.sequence === previous.sequence + 2));
   return {
     status: 'corrected',
-    canRecheck: Boolean(ctx.host.review?.restoreSession && ctx.host.resume),
+    canRecheck: canRecheck(ctx),
     binding: previous.binding,
     repair: { used, limit, actions: previous.actions, excluded: previous.excluded, status: 'checks' },
   };
@@ -51,6 +56,7 @@ export async function changes(ctx: TaskContext, h: History, review: Review, requ
   const show = (status: RepairStatus['status']) => ({ ...result, repair: { ...counts, status } });
   if (used >= limit) return show('exhausted');
   if (previous?.sequence === h.progress.sequence) return show('uncertain');
+  if (!reviewFindingsAreSafe(assignment.reviewFindings)) return show('oversized');
   const permitted = () => ctx.host.released === true && ctx.host.verification?.released === true && owner.permitted(structuredClone(assignment)) === true;
   if (!permitted() || exhausted(h.state.budgets) || h.state.budgets.some(b => b.reserved)) return show('permission');
   if (!request) return show('available');
@@ -87,5 +93,5 @@ export async function changes(ctx: TaskContext, h: History, review: Review, requ
     h.progress,
   );
   ensure(!saved.paused);
-  return { status: 'corrected', canRecheck: Boolean(ctx.host.review?.restoreSession && ctx.host.resume), binding: assignment.binding, repair: { ...counts, used: used + 1, status: 'checks' } };
+  return { status: 'corrected', canRecheck: canRecheck(ctx), binding: assignment.binding, repair: { ...counts, used: used + 1, status: 'checks' } };
 }

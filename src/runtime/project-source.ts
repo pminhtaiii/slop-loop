@@ -17,7 +17,17 @@ export interface Checkout {
 }
 
 const run = promisify(execFile);
-export async function readGit(root: string, args: readonly string[], input?: string | Buffer, gitDir = join(root, '.git')): Promise<Buffer> {
+export async function readGit(
+  root: string,
+  args: readonly string[],
+  input?: string | Buffer,
+  gitDir = join(root, '.git'),
+  limits?: { readonly deadline: number; readonly maxBytes: number },
+): Promise<Buffer> {
+  const cap = (input ? 10 : 4) * 1024 * 1024;
+  const timeout = limits ? Math.min(5000, limits.deadline - Date.now()) : 5000;
+  const maxBuffer = limits ? Math.min(cap, limits.maxBytes) : cap;
+  requireSafe(Number.isSafeInteger(timeout) && timeout > 0 && Number.isSafeInteger(maxBuffer) && maxBuffer > 0);
   const pending = run(
     'git',
     [
@@ -51,8 +61,8 @@ export async function readGit(root: string, args: readonly string[], input?: str
       },
       encoding: 'buffer',
       windowsHide: true,
-      timeout: 5000,
-      maxBuffer: input ? 10 * 1024 * 1024 : 4 * 1024 * 1024,
+      timeout,
+      maxBuffer,
     },
   );
   if (input !== undefined) {

@@ -79,7 +79,13 @@ export async function assess(ctx: TaskContext, history: History, details: Checks
   const deadline = Date.now() + policy.readMs;
   const changes = async (from: string) =>
     (
-      await readGit(ctx.project.root, ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--no-color', '--unified=0', '--src-prefix=a/', '--dst-prefix=b/', from, candidate.checkedTree, '--'])
+      await readGit(
+        ctx.project.root,
+        ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--no-color', '--unified=0', '--src-prefix=a/', '--dst-prefix=b/', from, candidate.checkedTree, '--'],
+        undefined,
+        undefined,
+        { deadline, maxBytes: profile.maxDiffBytes },
+      )
     ).toString();
   const fullDiff = await changes(candidate.tree);
   const parsed = validateReviewDiff(fullDiff, profile.maxDiffBytes);
@@ -131,10 +137,17 @@ export async function assess(ctx: TaskContext, history: History, details: Checks
     await current();
 
     const progress = reviewerProgress(folder, sequence, start, role);
+    const input = { candidate: structuredClone(candidate), role, contextDigest, operation: progress.operation, previousUsage: structuredClone(previousUsage) };
     await progress.begin();
-    await current();
-    ensure(session.current());
-    const grant = await host.admit({ candidate: structuredClone(candidate), role, contextDigest, operation: progress.operation, previousUsage: structuredClone(previousUsage) });
+    try {
+      await current();
+      ensure(session.current());
+    } catch (error) {
+      // No admission effect is possible yet. After admission starts, a thrown error is uncertain.
+      await progress.declined();
+      throw error;
+    }
+    const grant = await host.admit(input);
     if (!grant) await progress.declined();
     ensure(grant);
     const validated = validateProviderAdmissionV02(grant.context, grant.trustedContext);

@@ -68,7 +68,7 @@ export const TASK_VERIFY_UI = String.raw`
       var repair=result.repair;
       var summary=repair.actions+(repair.actions===1?" correction":" corrections")+" · "+repair.excluded+(repair.excluded===1?" advisory":" advisories")+" · "+repair.used+" of "+repair.limit+" rounds used";
       verifyPanel.append(h("div","",summary));
-      var reason={exhausted:"Repair limit reached. Remaining findings need your attention.",permission:"Correction paused. Permission or budget unavailable.",uncertain:"Correction paused. Check the previous attempt before continuing."}[repair.status];
+      var reason={oversized:"The combined findings exceed the coder assignment limit. No correction was sent.",exhausted:"Repair limit reached. Remaining findings need your attention.",permission:"Correction paused. Permission or budget unavailable.",uncertain:"Correction paused. Check the previous attempt before continuing."}[repair.status];
       if(reason)verifyPanel.append(h("div","",reason));
       if(result.status==="changes"&&repair.status==="available"){
         var assign=h("button","","Assign corrections to coder");

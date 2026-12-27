@@ -13,7 +13,7 @@ export async function recheck(ctx: TaskContext, binding: string): Promise<Awaite
   const h = await readHistory(ctx);
   const host = ctx.host.verification;
   ensure(host instanceof IsolatedChecks && ctx.host.review && ctx.host.released && ctx.host.resume);
-  await savedCorrection(ctx, h, binding);
+  ensure((await savedCorrection(ctx, h, binding)).canRecheck);
   ensure(!exhausted(h.state.budgets) && h.state.budgets.every(b => !b.reserved));
   const run = await ctx.host.resume({ taskId: ctx.location.taskId, projectId: ctx.project.id, tree: h.progress.tree, operationId: h.operationId, state: structuredClone(h.state) });
   ensure(run && isDeepStrictEqual(run.state(), h.state) && digest(run.scope) === digest(h.scope) && run.authorize('resume', {}) === true);
