@@ -6,6 +6,10 @@ import { isObj, only } from './workspace-ui-repair-request.ts';
 import { containsCredential } from './project-source.ts';
 import { savedFiles, savedMode } from './project-snapshot.ts';
 import { digest, ensure } from './task-state.ts';
+import { rename } from 'node:fs/promises';
+import { join } from 'node:path';
+import { syncDirectory } from './task-durable.ts';
+import { CheckHold, IsolatedChecks } from './task-runner.ts';
 
 export function id(value: unknown): value is string {
   return typeof value === 'string' && /^[A-Za-z0-9_.:/-]{1,160}$/u.test(value) && !containsCredential(value);
@@ -67,9 +71,16 @@ export async function check(ctx: TaskContext, host: VerificationHost, policy: Ch
   const files = savedFiles(phase === 'candidate' ? progress.input : ctx.setup.intent.input);
   const identity = digest([inputs, progress.commit, policy, phase, recipe]);
   ensure((await ctx.current()) && ctx.host.released === true && host.released === true && digest(host.policy) === digest(policy) && host.permitted(structuredClone(inputs), phase, identity) === true);
+  if (host instanceof IsolatedChecks && phase === 'candidate' && recipe === policy.checks[0]) {
+    // Consume the handoff before dispatch. A crash or timeout after this point has uncertain effects.
+    const folder = ctx.location.folder;
+    await rename(join(folder, progress.sequence + '.checks-ready'), join(folder, 'checks-started'));
+    await syncDirectory(folder);
+  }
   const signal = AbortSignal.timeout(policy.timeoutMs);
   const expiry = new Promise<undefined>(resolve => signal.addEventListener('abort', () => resolve(undefined), { once: true }));
   const raw = structuredClone(await Promise.race([host.check({ phase, identity, files, recipe: structuredClone(recipe), signal }), expiry]));
+  if (signal.aborted && host instanceof IsolatedChecks) throw new CheckHold('runner-unavailable');
   ensure(!signal.aborted && isObj(raw) && only(raw, ['identity', 'recipe', 'passed', 'failed', 'stable']) && raw.identity === identity && digest(raw.recipe) === digest(recipe) && raw.stable === true);
   return validateEvidence(raw, phase, identity);
 }

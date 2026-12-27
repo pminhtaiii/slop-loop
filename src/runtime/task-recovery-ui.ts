@@ -57,7 +57,8 @@ export const TASK_RECOVERY_UI = String.raw`
           var info=await apiCall("recoverTask",{},{selection:target.selection,taskId:id});
           if(epoch!==recoveryEpoch||state.target!==target||attempt!==generation||workspaceRequest)return;
           if(info.status==="retired"){label.textContent=retirementText(info);return;}
-          if(info.status==="isolated"){
+          if(info.status==="isolated"&&info.taskId===id){
+            workspaceReceipt=info.receipt?{taskId:id,receipt:info.receipt}:null;
             workspaceId=id;renderPreparation(target);
             label.textContent="Isolated workspace ready.";return;
           }

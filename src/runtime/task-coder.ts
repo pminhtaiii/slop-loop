@@ -5,8 +5,7 @@ import { computeFileDigest } from '../foundation/docker-workspace-policy.ts';
 import type { CoderProposal, CoderTurnInputV02 } from '../uc03/agent-types.ts';
 import type { UC03GraphGenerationV02 } from '../uc03/graph-types-v02.ts';
 import { generateV02 } from '../uc03/graph-generation.ts';
-import { isProtectedPathOrTest } from '../uc03/repair-types.ts';
-import { planWrites } from './real-tier-patch-receiver.ts';
+import { isExistingTestPath, planWrites } from './real-tier-patch-receiver.ts';
 import type { TaskInstruction } from './task-instruction.ts';
 import type { TaskFiles, Delta } from './task-host.ts';
 import { ensure } from './task-state.ts';
@@ -41,12 +40,13 @@ export async function edit(request: TaskInstruction, files: TaskFiles, coder: Ta
       task.initialRevisionDigest === revision &&
       input.evidence.every(item => Object.hasOwn(files, item.path) && item.revisionDigest === revision && files[item.path]?.includes(item.boundedExcerpt)),
   );
-  const agent = generation.agentFor?.(input);
+  ensure((generation.agentFor === undefined) !== (generation.agent === undefined));
+  const agent = generation.agentFor ? generation.agentFor(input) : generation.agent;
   ensure(agent);
   const result = await generateV02(agent, input);
   ensure(result.ok && result.proposal.kind === 'propose-patch' && permitted());
   const patch = result.proposal;
-  ensure(patch.targetPaths.length && patch.targetPaths.every(path => scope.includes(path) && state.plan?.scopedChanges.includes(path) && Object.hasOwn(files, path) && !isProtectedPathOrTest(path)));
+  ensure(patch.targetPaths.length && patch.targetPaths.every(path => scope.includes(path) && state.plan?.scopedChanges.includes(path) && Object.hasOwn(files, path) && !isExistingTestPath(path)));
   const action = await coder.grant(input, structuredClone(patch));
   ensure(action?.kind === 'apply_patch' && action.baseRevisionDigest === state.repositoryRevisionDigest && action.patchContent === patch.diff && permitted());
   ensure(action.targetPaths.length === patch.targetPaths.length && patch.targetPaths.every(path => action.targetPaths.includes(path)));

@@ -1,5 +1,6 @@
 /** Only trusted server configuration can create a task host. No browser permissions or filesystem paths. */
 import type { TaskHost } from './task-host.ts';
+import type { TaskLocation, Setup } from './task-state.ts';
 
 export interface TaskInstruction {
   readonly instruction: string;
@@ -17,4 +18,10 @@ export interface TaskPipeline {
   bind(request: TaskInstruction): TaskHost | undefined;
   /** Read trusted task authority without re-admitting a repair. */
   restore?(identity: TaskIdentity): TaskHost | undefined;
+}
+
+export function restoreTask(pipeline: TaskPipeline, location: TaskLocation, projectId: string, setup: Setup): TaskHost | undefined {
+  const { taskId, owner } = location;
+  const { binding, tree } = setup.intent;
+  return pipeline.restore?.({ taskId, projectId, owner, binding, tree });
 }

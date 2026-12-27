@@ -36,7 +36,7 @@ type PlannedOp =
   | { readonly kind: 'write'; readonly path: string; readonly content: string; readonly original: string | undefined; readonly structural: boolean }
   | { readonly kind: 'delete'; readonly path: string; readonly original: string; readonly structural: boolean };
 
-function isExistingTestPath(path: string): boolean {
+export function isExistingTestPath(path: string): boolean {
   return isProtectedPathOrTest(path) || /(?:^|\/)__tests__(?:\/|$)|\.test\.[jt]s$/iu.test(path);
 }
 

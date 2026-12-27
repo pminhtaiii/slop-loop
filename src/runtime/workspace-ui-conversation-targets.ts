@@ -141,12 +141,7 @@ export const CONVERSATION_TARGETS = String.raw`
     try{
       var request={selection:target.selection,taskId:id};
       if(instruction!==null){
-        if(workspaceReceipt?.taskId!==id){
-          var fresh=await apiCall("workspace",{},request);
-          if(active!==state||target!==state.target||id!==workspaceId)return;
-          if(fresh.status!=="isolated"||fresh.taskId!==id||!fresh.receipt)throw Error("Workspace changed");
-          workspaceReceipt={taskId:id,receipt:fresh.receipt};
-        }
+        if(workspaceReceipt?.taskId!==id)throw Error("Missing task receipt");
         request.instruction=instruction;
         request.receipt=workspaceReceipt.receipt;
       }

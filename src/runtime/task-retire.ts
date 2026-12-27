@@ -5,6 +5,7 @@ import { journal, pending, summary, type Retirement } from './task-summary.ts';
 import { join } from 'node:path';
 import type { Project } from './project-library.ts';
 import type { TaskHost } from './task-host.ts';
+import { restoreTask, type TaskPipeline } from './task-instruction.ts';
 import type { TaskContext } from './task-save.ts';
 import { readRegular } from './project-source.ts';
 import { admitRepository } from './task-admission.ts';
@@ -21,11 +22,12 @@ interface Context {
   readonly location: TaskLocation;
   readonly project: Project;
   readonly host: TaskHost | undefined;
+  readonly pipeline?: TaskPipeline;
   current(): Promise<Project | undefined>;
 }
 
 async function inspect(ctx: Context) {
-  const { location, project, host } = ctx;
+  const { location, project } = ctx;
   const { folder, workspace } = location;
   const setup = await loadSetup(location, project);
   const common = await admitRepository(project);
@@ -33,6 +35,8 @@ async function inspect(ctx: Context) {
   await reconcile(location, common, setup, 0);
   const refs: Refs = { baseline: setup.intent.commit };
   const active = exists(join(folder, 'run.json'));
+  // Restore only the inspection context. Delivery still requires the separately configured retirement owner.
+  const host = active && ctx.pipeline ? restoreTask(ctx.pipeline, location, project.id, setup) : ctx.host;
   ensure(!active || host);
   const context = active && host ? { ...ctx, host, setup } : undefined;
   const h = context ? await readHistory(context) : undefined;

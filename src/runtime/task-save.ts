@@ -1,5 +1,6 @@
 /** Each numbered intent claims one operation. A receipt acknowledges its exact commit and state. */
 import { syncDirectory } from './task-durable.ts';
+import { IsolatedChecks } from './task-runner.ts';
 import { directRef } from './task-refs.ts';
 import { workflow, paused, checkBudgets } from './task-journal.ts';
 import { randomUUID } from 'node:crypto';
@@ -85,6 +86,10 @@ export async function save(ctx: TaskContext, run: TaskRun, previous: Progress, e
   ensure((await changedFiles(workspace, input)) === 0);
   if (commit !== previous.commit) await writeObjects(project.root, plan);
   await readGit(project.root, ['update-ref', '--no-deref', ref, commit, expected]);
+  // Only a new isolated handoff has proof that the first candidate check has not started.
+  if (event === 'handoff' && ctx.host.verification instanceof IsolatedChecks) {
+    await writeFile(join(folder, sequence + '.checks-ready'), operationId, options);
+  }
   await writeFile(join(folder, sequence + '.saved.json'), JSON.stringify({ ...record, receipt: digest(record) }), options);
   await syncDirectory(folder);
   return { sequence, commit, tree: plan.treeId, input, budgets: state.budgets, paused: paused(state) };

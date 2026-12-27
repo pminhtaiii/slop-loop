@@ -9,6 +9,7 @@ import type { ProjectLibrary, ProjectOptions } from './project-library.ts';
 import { idOf, only, readBody, sendJson } from './workspace-ui-repair-request.ts';
 import { taskLocation, loadSetup } from './task-state.ts';
 import { withTaskLock } from './task-lock.ts';
+import { restoreTask } from './task-instruction.ts';
 import { recover, resume } from './task-resume.ts';
 
 export async function recoveryRoute(req: IncomingMessage, res: ServerResponse, library: ProjectLibrary, options: ProjectOptions): Promise<void> {
@@ -36,9 +37,12 @@ export async function recoveryRoute(req: IncomingMessage, res: ServerResponse, l
     if (result.status === 'retired') return sendJson(res, 200, { ok: true, result });
   }
   const setup = await loadSetup(location, project);
-  if (!continuing && !exists(join(location.folder, 'run.json')) && (await readRegular(location.folder, 'ready.json'))) return sendJson(res, 200, { ok: true, result: { status: 'isolated', taskId } });
+  if (!continuing && !exists(join(location.folder, 'run.json')) && (await readRegular(location.folder, 'ready.json'))) {
+    const receipt = options.taskPipeline && typeof body.selection === 'string' ? library.taskReceipt(body.selection, taskId, setup.intent.binding) : undefined;
+    return sendJson(res, 200, { ok: true, result: { status: 'isolated', taskId, receipt } });
+  }
   const result = await withTaskLock(location.folder, async () => {
-    const restored = options.taskPipeline ? options.taskPipeline.restore?.({ taskId, projectId: project.id, owner: location.owner, binding: setup.intent.binding, tree: setup.intent.tree }) : host;
+    const restored = options.taskPipeline ? restoreTask(options.taskPipeline, location, project.id, setup) : host;
     if (!restored) return { status: 'held', reason: 'permission' };
     const ctx = { location, setup, project, current, host: restored };
     return continuing && revision ? resume(ctx, revision) : recover(ctx, options);

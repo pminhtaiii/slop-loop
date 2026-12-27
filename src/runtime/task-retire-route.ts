@@ -17,6 +17,10 @@ export async function retireRoute(req: IncomingMessage, res: ServerResponse, lib
   ensure(project && options.taskSetup !== false);
   const location = await taskLocation(options.directory, project, caller, { taskId });
   await directoryId(location.folder, true);
-  const result = await withTaskLock(location.folder, () => retire({ location, project, current, host: options.taskHost }, discard), true);
+  const result = await withTaskLock(
+    location.folder,
+    () => retire({ location, project, current, host: options.taskHost, ...(options.taskPipeline ? { pipeline: options.taskPipeline } : {}) }, discard),
+    true,
+  );
   sendJson(res, 200, { ok: true, result });
 }
