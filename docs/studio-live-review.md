@@ -118,3 +118,48 @@ The server runs pytest in a disposable network-disabled container using only app
 Each model request uses the pinned Groq model once. No fallback or transport retry is configured. The private SQLite ledger adjacent to the JSON file records reservations, role, input and output counts when known, and settlement status. Every reservation counts toward the shared ceiling across tasks and server restarts, including refusals and lost responses. Preserve the ledger and its path for the entire grant. Moving or deleting it destroys accounting. Never place these files under version control.
 
 To disable the grant, remove `STUDIO_LIVE_REVIEW` and restart Studio. An unavailable check runner, denied admission, stale selection, malformed result or exhausted budget must be investigated before further work. Never replay an uncertain operation.
+
+### Reproduce the Chrome exercise
+
+In an empty disposable Git repository create these three files. Use the private JSON above with this checkout's canonical root, tree and local image ID. Set the instruction in both the grant and the browser to the same text.
+
+```text
+Fix discounted_total in pricing.py so the integer percentage discount is applied to cents. Round the final discounted price down to whole cents using integer arithmetic. Preserve the public signature. Only edit pricing.py.
+```
+
+Use this code in `pricing.py`.
+
+```python
+def discounted_total(cents, percent):
+    """Return the price after applying an integer percentage discount."""
+    return cents - percent
+```
+
+Use this test in `test_pricing.py`.
+
+```python
+from pricing import discounted_total
+
+
+def test_percentage_discount():
+    assert discounted_total(1000, 10) == 900
+    assert discounted_total(999, 0) == 999
+    assert discounted_total(250, 100) == 0
+    assert discounted_total(199, 15) == 169
+```
+
+Put the following in `README.md`.
+
+```text
+# Small pricing library
+
+Prices are nonnegative integer cents. Percent is an integer from 0 through 100. Round the final discounted price down to whole cents. Keep the public function signature.
+```
+
+Commit only this broken baseline with LF endings. Before and after the run compare `git rev-parse HEAD`, `git ls-files --stage`, file hashes and `git status --porcelain`. Use **Discover checks** to confirm pytest and follow the launch steps above. Stop at the approval message. Keep the repository local and avoid mirror pushes because private task refs contain the sample changes. See [the observed Chrome result](../specs/030-studio-live-review/live.md) for the tested version and model usage.
+
+### Continue a saved repair
+
+Select the project and saved repair in unified chat. Opening it shows saved progress without starting work. **Resume review** requests just the unfinished review work. **Assign corrections to coder** sends one combined assignment for the blocking findings. After the corrected checkpoint is saved, choose **Check correction and resume reviewers** to run fresh checks and, on success, continue each original review. The shared limit is three rounds. A lower call ceiling can stop work sooner.
+
+Groq uses separate requests. Studio restores each role's own checked diffs and validated findings from task-private records, supplies the correction delta and keeps the full current diff available. The private ledger now contains source changes and prior findings. Protect it like the project itself. Missing context or ambiguous provider effects pause the task. An earlier error remains open until its reviewer explicitly resolves it against current evidence.
