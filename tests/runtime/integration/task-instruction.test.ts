@@ -125,7 +125,7 @@ test('unconfigured Studio refuses a run and an existing injected host keeps its 
   const selection = await unconfigured.select();
   const response = await unconfigured.post('/progress', { selection, taskId: 'a'.repeat(64) });
   assert.deepEqual(await response.json(), { ok: true, result: { status: 'denied' } });
-  const legacy = await checkpointFixture(async () => {});
+  const legacy = await checkpointFixture(async () => undefined);
   t.after(legacy.close);
   const task = await legacy.start();
   assert.equal((await legacy.post('/progress', task)).status, 'saved');
