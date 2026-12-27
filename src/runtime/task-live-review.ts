@@ -1,0 +1,57 @@
+import { approved } from './task-live-plan.ts';
+import { admitProvider } from './task-live-admission.ts';
+import { provider, reviewPrompt } from './task-live-provider.ts';
+import type { Authority } from './task-live-config.ts';
+import type { TaskReviewHost, ReviewCandidate } from './task-review-host.ts';
+import { digest } from './task-state.ts';
+import { computeCanonicalSha256 as hash } from '../contracts/foundation/uc03.ts';
+
+export function review(host: Authority, key: string, send: typeof fetch): TaskReviewHost {
+  const { scope, id } = host;
+  function permitted(candidate: ReviewCandidate) {
+    return (
+      host.current() &&
+      candidate.taskId === id.taskId &&
+      candidate.binding === id.binding &&
+      candidate.tree === id.tree &&
+      candidate.checks.id === host.approval &&
+      candidate.scope.length === 1 &&
+      candidate.scope[0] === scope.source
+    );
+  }
+  return {
+    model: provider(host, key, send),
+    policy(candidate) {
+      if (!permitted(candidate)) return;
+      const { task, state, binding, decision } = approved(host, candidate.baseRevisionDigest, 'Review');
+      return {
+        task,
+        runId: state.runId,
+        authority: { taskStateVersion: 1, controlVersion: 1, epoch: 1, decisionAuthorityGeneration: 1, planDecisionRef: decision, planBindingDigest: binding },
+        profile: {
+          profileId: 'studio',
+          profileVersion: 'v1',
+          promptVersion: 'v1',
+          promptDigest: hash(reviewPrompt),
+          requiredConventionPaths: scope.reads,
+          optionalEvidenceRefs: [],
+          maxDiffBytes: 24000,
+          maxContextBytes: 64000,
+          maxEvidenceItems: 16,
+          maxEvidenceBytes: 32000,
+          maxFindings: 8,
+          maxMessageBytes: 1024,
+          maxOutputBytes: 16000,
+          maxResponseBytes: 20000,
+        },
+        paths: [scope.source, scope.test],
+        readMs: 12000,
+      };
+    },
+    permitted,
+    async admit({ candidate, role, operation, contextDigest }) {
+      if (!permitted(candidate)) return;
+      return admitProvider(host, approved(host, candidate.baseRevisionDigest, 'Review'), role, digest([id.taskId, role, operation]), contextDigest);
+    },
+  };
+}

@@ -1,0 +1,57 @@
+import type { RepairOwners } from './task-pipeline.ts';
+import type { TaskFiles } from './task-host.ts';
+import type { Phase } from './task-verify-host.ts';
+import { configuration, authorized, admittedFiles } from './task-live-config.ts';
+import { coderPlan } from './task-live-coder.ts';
+import { review } from './task-live-review.ts';
+import { isolated } from './task-live-runner.ts';
+import { ensure } from './task-state.ts';
+
+interface Services {
+  fetch?: typeof fetch;
+  check?(phase: Phase, files: TaskFiles): Promise<boolean>;
+}
+export function liveOwners(directory: string, env: Record<string, string | undefined>, services: Services = {}): RepairOwners | undefined {
+  const config = env.STUDIO_LIVE_REVIEW;
+  if (!config) return;
+  const key = env.GROQ_API_KEY;
+  if (!key?.trim()) return;
+  const send = services.fetch ?? fetch;
+  return {
+    resolve(id) {
+      const scope = configuration(config);
+      const host = authorized(directory, id, config, scope);
+      if (!host) return;
+      return {
+        released: true,
+        review: review(host, key, send),
+        async admit(request) {
+          if (request.instruction !== scope.instruction || !host.current()) return;
+          return coderPlan(host, key, send);
+        },
+        verification: {
+          released: true,
+          policy: {
+            id: host.approval,
+            target: 'pytest',
+            checks: [{ recipe: 'pytest', environment: scope.image, dependencies: 'locked', selection: scope.test, mandatory: true }],
+            allowUnrelated: false,
+            retries: 0,
+            timeoutMs: 120000,
+          },
+          permitted: (inputs, action) =>
+            host.current() && action !== 'commit' && action !== 'retry' && inputs.state.evidence.includes(host.approval) && Object.keys(inputs.delta).every(path => path === scope.source),
+          independent: () => false,
+          assess: () => 'sensitive',
+          async check({ phase, files, identity, recipe, signal }) {
+            ensure(host.current());
+            const allowed = admittedFiles(scope, files);
+            const pass = await (services.check ? services.check(phase, allowed) : isolated(scope, allowed, signal));
+            ensure(host.current() && typeof pass === 'boolean');
+            return { identity, recipe, passed: pass ? ['pytest'] : [], failed: pass ? [] : [{ test: 'pytest', cause: 'failure' }], stable: true };
+          },
+        },
+      };
+    },
+  };
+}

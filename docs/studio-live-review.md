@@ -84,3 +84,37 @@ $view = Invoke-RestMethod "$base/api/activity/$($started.activityId)/result" -He
 # For pause/resume, submit the current $view.version in a new /api/studio request.
 # Use only an action present in $view.actions, then inspect the new version again.
 ```
+
+## Local Python repair in unified chat
+
+The server operator can approve one instruction on one exact captured tree. Use a disposable Git project with an existing Python source file, a failing pytest file and no secrets. Use UTF-8, LF and a final newline in the source file. Keep the sample small. The selected source, test and optional convention files together may contain up to 12,000 bytes. The coder can propose replacing only the source. Both reviewers get the diff and scoped read-only evidence.
+
+### Configure a private server
+
+In a private directory outside the checkout create an operator-owned JSON file. Use the canonical absolute checkout path and, for a clean sample, the result of `git rev-parse HEAD^{tree}`. Pin a locally installed Docker image by its immutable image ID. It must support Python and pytest as user 65534. Replace the placeholders below before use.
+
+```json
+{
+  "root": "/absolute/path/to/sample",
+  "tree": "<git-tree-id>",
+  "instruction": "Fix the discount calculation in pricing.py.",
+  "source": "pricing.py",
+  "test": "test_pricing.py",
+  "reads": ["README.md"],
+  "model": "openai/gpt-oss-120b",
+  "image": "sha256:<64-hex-digits>",
+  "calls": 12,
+  "approved": true,
+  "freeOnly": true
+}
+```
+
+Set `STUDIO_LIVE_REVIEW` to the canonical absolute JSON file path and supply `GROQ_API_KEY` in the server environment from a free-only Groq account. The operator must ensure paid access is disabled at the account. Use `pnpm ui --live`, open `/conversation/thread`, authenticate and choose **Add local project**. Select the matching sample, choose **Start isolated repair**, enter the exact approved instruction and choose **Run admitted repair**. The ordinary Send action stays separate.
+
+The server runs pytest in a disposable network-disabled container using only approved file bytes, with no host mount. It must observe a failing baseline before the coder runs and passing checks before the two independent reviews. Studio holds for human approval or shows requested changes. This grant never authorizes a commit, push or delivery.
+
+### Calls and recovery
+
+Each model request uses the pinned Groq model once. No fallback or transport retry is configured. The private SQLite ledger adjacent to the JSON file records reservations, role, input and output counts when known, and settlement status. Every reservation counts toward the shared ceiling across tasks and server restarts, including refusals and lost responses. Preserve the ledger and its path for the entire grant. Moving or deleting it destroys accounting. Never place these files under version control.
+
+To disable the grant, remove `STUDIO_LIVE_REVIEW` and restart Studio. An unavailable check runner, denied admission, stale selection, malformed result or exhausted budget must be investigated before further work. Never replay an uncertain operation.
