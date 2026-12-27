@@ -34,8 +34,14 @@ export const TASK_VERIFY_UI = String.raw`
       verifyPanel.append(resumeReview);
       return;
     }
-    var title={corrected:"Correction saved. Checks pending.",changes:"Review requested changes.",checking:"Verifying repair…",approval:"Approval needed for this commit.",approved:"Approved commit interrupted.",unfinished:"Verified commit interrupted.",rejecting:"Rejection interrupted. Confirm rejection to finish.",confirm:"Approval interrupted. Confirm the exact proposal again.",committed:"Verified repair committed.",rejected:"Commit rejected. Task paused.",held:"Evidence or permission changed. Commit paused."}[result.status];
+    var title={equivalent:"Review evidence still applies. No commit approved.",corrected:"Correction saved. Checks pending.",changes:"Review requested changes.",checking:"Verifying repair…",approval:"Approval needed for this commit.",approved:"Approved commit interrupted.",unfinished:"Verified commit interrupted.",rejecting:"Rejection interrupted. Confirm rejection to finish.",confirm:"Approval interrupted. Confirm the exact proposal again.",committed:"Verified repair committed.",rejected:"Commit rejected. Task paused.",held:"Evidence or permission changed. Commit paused."}[result.status];
     verifyPanel.append(h("span","",title||"Verification paused."));
+    if(result.status==="equivalent"){
+      var proof=result.equivalence;
+      verifyPanel.append(h("div","","Reviewed revision · "+proof.reviewed));
+      verifyPanel.append(h("div","","Proposed squash · "+proof.target));
+      verifyPanel.append(h("div","","Same starting and resulting trees · "+proof.start+" → "+proof.tree));
+    }
     if(result.assessment) result.assessment.reports.forEach(function(review){
       var title=review.role==="standards"?"Standards":"Spec";
       verifyPanel.append(h("strong","",title+" · "+(review.status==="pass"?"Passed":"Blocked")));

@@ -48,6 +48,7 @@ export function reviewBinding(ctx: TaskContext, history: History, details: Check
   };
   const policy = structuredClone(host.policy(structuredClone(candidate)));
   ensure(policy && host.permitted(structuredClone(candidate), structuredClone(policy)) === true);
+  ensure((policy.squash !== undefined) === (typeof host.proposedSquash === 'function'));
   const { task, profile, readMs } = policy;
   ensure(
     validateBugTask(task).ok &&

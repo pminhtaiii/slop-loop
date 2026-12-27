@@ -1,5 +1,6 @@
 import { confirmReview } from './task-review-journal.ts';
 import { changes, savedCorrection, type Corrected } from './task-review-repair.ts';
+import { squashEvidence } from './task-review-squash.ts';
 import { ready } from './task-review-results.ts';
 /** Only the task feature ref receives a verified commit. Reconcile an exact operation, never replay missing writes. */
 import { assess, reviewBinding } from './task-review.ts';
@@ -28,6 +29,7 @@ export interface Report {
 }
 export interface Review extends Report {
   readonly assessment?: Assessment;
+  readonly equivalence?: Awaited<ReturnType<typeof squashEvidence>>;
   readonly binding: string;
   readonly message: string;
   readonly changes: readonly { path: string; kind: string }[];
@@ -72,7 +74,7 @@ async function stored(ctx: TaskContext, history: History, host: VerificationHost
   const current = proposal(ctx, history, host, inputs, checked, { passed, failed, unrelated }, assessment as Assessment | undefined);
   ensure(digest(current) === digest(value));
   await verifyChecks(ctx.location.folder, details.evidence);
-  return { review: current.review, goal: bound?.policy.task.goal };
+  return { ...current, goal: bound?.policy.task.goal };
 }
 function planned(ctx: TaskContext, history: History, review: Review) {
   const { taskId } = ctx.location;
@@ -160,7 +162,7 @@ export async function propose(
   details: Proposal['details'],
   report: Report,
   resume?: string,
-): Promise<Review & { status: 'approval' | 'committed' | 'changes' }> {
+): Promise<Review & { status: 'approval' | 'committed' | 'changes' | 'equivalent' }> {
   const history = await readHistory(ctx);
   ensure(digest(inputsFor(ctx, history.progress, history.state)) === digest(inputs));
   ensure(resume === undefined || ctx.host.review);
@@ -176,6 +178,7 @@ export async function propose(
     ensure(result.status === 'changes');
     return result;
   }
+  if (assessment && ctx.host.review?.proposedSquash) return { ...value.review, status: 'equivalent', equivalence: await squashEvidence(ctx, history, details, assessment.binding) };
   if (!value.review.ordinary) return { ...value.review, status: 'approval' };
   return commit(ctx, history, host, inputs, value.review);
 }
@@ -183,14 +186,14 @@ export async function propose(
 export async function decide(
   ctx: TaskContext,
   requested?: { decision: 'approve' | 'reject' | 'finish' | 'repair'; binding: string },
-): Promise<Corrected | { status: 'rejected' } | (Review & { status: 'changes' | 'committed' | 'approval' | 'approved' | 'confirm' | 'rejecting' | 'unfinished' | 'held' })> {
+): Promise<Corrected | { status: 'rejected' } | (Review & { status: 'changes' | 'committed' | 'approval' | 'approved' | 'confirm' | 'rejecting' | 'unfinished' | 'held' | 'equivalent' })> {
   const { folder, owner } = ctx.location,
     host = ctx.host.verification;
   ensure(host && host.released === true && ctx.host.released === true);
   const history = await readHistory(ctx);
   if (history.event !== 'verification' && (!requested || requested.decision === 'repair')) return savedCorrection(ctx, history, requested?.binding);
   const inputs = inputsFor(ctx, history.progress, history.state);
-  const { review, goal } = await stored(ctx, history, host, inputs);
+  const { review, goal, details } = await stored(ctx, history, host, inputs);
   if (requested?.decision === 'repair') {
     ensure(!ready(review.assessment) && goal && requested.binding === review.binding);
     const common = await admitRepository(ctx.project);
@@ -204,6 +207,10 @@ export async function decide(
     });
   }
   if (!ready(review.assessment)) return changes(ctx, history, review);
+  if (review.assessment && ctx.host.review?.proposedSquash) {
+    ensure(!requested);
+    return { ...review, status: 'equivalent', equivalence: await squashEvidence(ctx, history, details, review.assessment.binding) };
+  }
   const intended = exists(folder, 'verified.intent.json');
   if (intended) {
     const { intent } = planned(ctx, history, review);

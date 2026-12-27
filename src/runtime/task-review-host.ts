@@ -25,12 +25,16 @@ export interface ReviewPolicy {
   readonly runId: string;
   readonly paths: readonly string[];
   readonly readMs: number;
+  /** Original check and evidence applicability, pinned before review. Uncertainty prevents reuse. */
+  readonly squash?: { readonly checks: 'tree' | 'revision'; readonly evidence: 'tree' | 'history' };
 }
 
 export interface TaskReviewHost {
   readonly model: ModelPortV02;
   /** Scheduling preference only. Each role keeps its own evidence and outcome. */
   readonly firstRole?: ReviewRole;
+  /** Look up a pre-existing external revision. Missing identity holds the comparison. */
+  proposedSquash?(candidate: ReviewCandidate): string | undefined;
   /** Lookup only. Return the original requirements and the current approved evidence limits. */
   policy(candidate: ReviewCandidate): ReviewPolicy | undefined;
   /** Recheck the complete binding and current grants before every dispatch and result. */
