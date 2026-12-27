@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** in-progress
 
 Part of #644 under #641. See specs/030-studio-live-review/spec.md story 1 and contracts/decisions.md. Use authenticated HTTP and Chrome with controlled external responses.
 
