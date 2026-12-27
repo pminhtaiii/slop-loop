@@ -121,11 +121,17 @@ export const CONVERSATION_TARGETS = String.raw`
   }
   var prepareButton, preparation, preparationTarget,readinessButton;
   var startWorkspace,refreshWorkspace,workspaceNote,workspaceStatus,workspaceId,workspaceRequest;
-  var runTask,progressStatus,retryTask;
+  var runTask,progressStatus,retryTask,workspaceReceipt;
   ${TASK_VERIFY_UI}
   async function runAdmittedTask(){
     var active=state,target=state.target,id=workspaceId;
     if(!id||!target||active.preparing)return;
+    var instruction=target.instructionRequired?byId("conv-prompt-input").value:null;
+    if(instruction!==null&&(!instruction.trim()||new TextEncoder().encode(instruction).length>4096)){
+      retryTask=id;
+      progressStatus.textContent="Describe the repair in the conversation box (up to 4096 bytes).";
+      return;
+    }
     active.preparing=true;
     renderPreparation(target);
     retryTask=null;
@@ -133,13 +139,21 @@ export const CONVERSATION_TARGETS = String.raw`
     var tick=++verificationEpoch;
     setTimeout(function(){void readVerification(target,id,tick,null,true);},500);
     try{
-      var result=await apiCall("taskProgress",{},{selection:target.selection,taskId:id});
+      var request={selection:target.selection,taskId:id};
+      if(instruction!==null){
+        if(workspaceReceipt?.taskId!==id)throw Error("Missing task receipt");
+        request.instruction=instruction;
+        request.receipt=workspaceReceipt.receipt;
+      }
+      var result=await apiCall("taskProgress",{},request);
       if(active!==state||target!==state.target||id!==workspaceId)return;
       if(result.status==="denied")retryTask=id;
       drawVerification(result.verification);
       if(result.verification?.retirement?.status==="retired")return;
       progressStatus.textContent=result.verification?"Progress saved · "+result.sequence+" checkpoints.":result.status==="saved"?"Progress saved · "+result.sequence+" checkpoints. Verification is separate.":
         result.reason==="prerequisite"?"The reported bug did not reproduce. Review the baseline and approve a new scope before changing prerequisites.":
+        result.reason==="checks-failed"?"Candidate checks failed. The isolated changes are saved.":
+        result.reason==="runner-unavailable"?"The isolated runner is unavailable. Verification is incomplete.":
         result.status==="denied"?"Repair unavailable. Connect a permitted isolated runner.":"Repair paused. Check saved progress before continuing.";
     }catch(_){
       if(active===state&&target===state.target&&id===workspaceId&&verificationEpoch===tick){
@@ -167,6 +181,7 @@ export const CONVERSATION_TARGETS = String.raw`
       if(result.status==="isolated"){
         if(workspaceId!==result.taskId)progressStatus.textContent="";
         workspaceId=result.taskId;
+        workspaceReceipt=result.receipt?{taskId:workspaceId,receipt:result.receipt}:null;
         workspaceRequest=null;
         workspaceStatus.textContent="Isolated workspace ready · "+result.changedFiles+" agent changes."+
           (result.diverged?" Checkout changed. The task baseline is unchanged.":"");
@@ -188,7 +203,7 @@ export const CONVERSATION_TARGETS = String.raw`
 readinessButton.hidden=!local;
     if(target!==preparationTarget){
       preparationTarget=target;
-      workspaceId=workspaceRequest=null;
+      workspaceId=workspaceRequest=workspaceReceipt=null;
       workspaceStatus.textContent=progressStatus.textContent="";
       if(recoveryPanel)void findRepairs(target,++recoveryEpoch);
       preparation.textContent="";

@@ -8,6 +8,7 @@ import { reproduce } from './task-gates.ts';
 import { checkedPolicy, inputsFor } from './task-evidence.ts';
 import { digest, ensure } from './task-state.ts';
 import { propose } from './task-commit.ts';
+import { CheckHold, IsolatedChecks } from './task-runner.ts';
 
 export async function verifyRepair(
   ctx: TaskContext,
@@ -32,6 +33,7 @@ export async function verifyRepair(
     const progress = await save(ctx, run, last, 'verification', {});
     ensure(!progress.paused);
     if (regressions.length) {
+      if (host instanceof IsolatedChecks) throw new CheckHold('checks-failed');
       ensure(progress.budgets && !exhausted(progress.budgets));
       ensure(attempt++ < policy.retries && host.repair && host.permitted(structuredClone(inputs), 'retry', digest([inputs, policy, results])) === true);
       const retry = await save(ctx, run, progress, 'retry', {});

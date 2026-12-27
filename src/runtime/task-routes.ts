@@ -6,6 +6,7 @@ import { admitRepository } from './task-admission.ts';
 import { isolatedTask } from './task-workspace.ts';
 import { initializeProject } from './task-init.ts';
 import { absentHead } from './project-source.ts';
+import { loadSetup, taskLocation } from './task-state.ts';
 
 export async function taskRoute(req: IncomingMessage, res: ServerResponse, library: ProjectLibrary, options: ProjectOptions): Promise<void> {
   const body = await readBody(req);
@@ -26,5 +27,11 @@ export async function taskRoute(req: IncomingMessage, res: ServerResponse, libra
   await admitRepository(project);
   const input = await stableInput(project, current, options);
   const result = input ? await isolatedTask(project, input, options, caller, key, current) : { status: 'changed' };
+  if (options.taskPipeline && 'taskId' in result && typeof body.selection === 'string') {
+    const location = await taskLocation(options.directory, project, caller, { taskId: result.taskId });
+    const { intent } = await loadSetup(location, project);
+    const receipt = library.taskReceipt(body.selection, result.taskId, intent.binding);
+    return sendJson(res, 200, { ok: true, result: { ...result, receipt } });
+  }
   sendJson(res, 200, { ok: true, result });
 }

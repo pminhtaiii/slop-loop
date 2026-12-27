@@ -5,6 +5,7 @@ import type { ProjectLibrary, ProjectOptions } from './project-library.ts';
 import { readBody, only, idOf, sendJson } from './workspace-ui-repair-request.ts';
 import { taskLocation, loadSetup, ensure } from './task-state.ts';
 import { withTaskLock } from './task-lock.ts';
+import { restoreTask } from './task-instruction.ts';
 import { progressReport } from './task-results.ts';
 import { afterCommit } from './task-retire.ts';
 import { decide } from './task-commit.ts';
@@ -21,11 +22,12 @@ export async function verifyRoute(req: IncomingMessage, res: ServerResponse, lib
     taskId && typeof caller === 'string' && only(body, request ? ['selection', 'taskId', 'decision', 'binding'] : body.watch === true ? ['selection', 'taskId', 'watch'] : ['selection', 'taskId']),
   );
   const current = () => library.resolve(req, body.selection);
-  const project = await current(),
-    host = options.taskHost;
-  ensure(project && options.taskSetup !== false && host?.released === true);
+  const project = await current();
+  ensure(project && options.taskSetup !== false);
   const location = await taskLocation(options.directory, project, caller, { taskId });
   const setup = await loadSetup(location, project);
+  const host = options.taskPipeline ? restoreTask(options.taskPipeline, location, project.id, setup) : options.taskHost;
+  ensure(host?.released === true);
   const progress = progressReport(location);
   // A late progress read must neither take the writer lock nor show an approval after the run has ended.
   if (body.watch === true && !progress) return sendJson(res, 200, { ok: true, result: { status: 'finished' } });

@@ -3,6 +3,8 @@ export const TASK_RECOVERY_UI = String.raw`
   var recoveryPanel,recoveryEpoch=0;
   function taskHold(reason){
     return ({
+      "checks-failed":"Candidate checks failed. The isolated changes are saved.",
+      "runner-unavailable":"The isolated runner is unavailable. The changes are saved.",
       pending:"Waiting for approval.",rejected:"Approval rejected. Developer direction required.",
       verification:"Interrupted verification or retry. Review the saved checkpoint before continuing.",exhausted:"Repair budget exhausted.",settlement:"Budget reservation unresolved.",handoff:"Repair handed off. No action to replay.",
       permission:"Fresh permission or evidence required.",claimed:"Review or continuation already recorded."
@@ -55,7 +57,8 @@ export const TASK_RECOVERY_UI = String.raw`
           var info=await apiCall("recoverTask",{},{selection:target.selection,taskId:id});
           if(epoch!==recoveryEpoch||state.target!==target||attempt!==generation||workspaceRequest)return;
           if(info.status==="retired"){label.textContent=retirementText(info);return;}
-          if(info.status==="isolated"){
+          if(info.status==="isolated"&&info.taskId===id){
+            workspaceReceipt=info.receipt?{taskId:id,receipt:info.receipt}:null;
             workspaceId=id;renderPreparation(target);
             label.textContent="Isolated workspace ready.";return;
           }

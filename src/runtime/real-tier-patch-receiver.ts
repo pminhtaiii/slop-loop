@@ -36,11 +36,11 @@ type PlannedOp =
   | { readonly kind: 'write'; readonly path: string; readonly content: string; readonly original: string | undefined; readonly structural: boolean }
   | { readonly kind: 'delete'; readonly path: string; readonly original: string; readonly structural: boolean };
 
-function isExistingTestPath(path: string): boolean {
+export function isExistingTestPath(path: string): boolean {
   return isProtectedPathOrTest(path) || /(?:^|\/)__tests__(?:\/|$)|\.test\.[jt]s$/iu.test(path);
 }
 
-async function readExistingText(filesystem: WorkspaceFilesystemPort, path: string, maxFileBytes: number, required: boolean): Promise<string | null> {
+async function readExistingText(filesystem: Pick<WorkspaceFilesystemPort, 'readBytes'>, path: string, maxFileBytes: number, required: boolean): Promise<string | null> {
   let rawBytes: Buffer | null;
   try {
     rawBytes = await filesystem.readBytes(path, maxFileBytes);
@@ -76,7 +76,7 @@ function assertValidFileContent(path: string, content: string, maxFileBytes: num
  * A malformed section, protected/content-excluded target, existing-test modification, or unpermitted
  * deletion/rename refuses the whole patch before any write or removal.
  */
-async function planWrites(filesystem: WorkspaceFilesystemPort, patch: ApplyPatchAction, maxFileBytes: number, options: PatchReceiverOptions = {}): Promise<PlannedOp[]> {
+export async function planWrites(filesystem: Pick<WorkspaceFilesystemPort, 'readBytes'>, patch: ApplyPatchAction, maxFileBytes: number, options: PatchReceiverOptions = {}): Promise<PlannedOp[]> {
   const sections = parseSections(patch.patchContent);
   if (!sections || sections.length === 0) throw new Error('PATCH_UNPARSEABLE: the admitted patch is not a unified diff');
   const admitted = new Set(patch.targetPaths);
