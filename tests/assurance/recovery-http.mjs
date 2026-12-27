@@ -6,19 +6,154 @@ import { once } from 'node:events';
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { credential, model, openProvider } from './repair-provider.mjs';
-import { compareFiles, isolatedHost, observeDelivery, verifyDelivery, workspace } from './repair-host.mjs';
-import { createWorkspaceProvisioner, loadWorkspaceProvisioning } from '../../src/foundation/docker-workspace-provisioning.ts';
-import { createIssueReader } from '../../src/runtime/issue-pilot-import.ts';
-import { startPilotStudio } from '../../scripts/pilot/studio.mjs';
+
+// Apply before loading any application module, including the loopback transport itself.
+// Neither the child nor the driver can follow a redirect or send an operator token off-host.
+function loopback(value) {
+  const url = new URL(value);
+  assert.equal(url.protocol, 'http:');
+  assert.equal(url.hostname, '127.0.0.1');
+  assert.ok(url.port && !url.username && !url.password);
+  return url;
+}
+if (import.meta.main) {
+  const native = globalThis.fetch;
+  globalThis.fetch = (url, init) => native(loopback(url), { ...init, redirect: 'error' });
+}
+const { failureCategory, failureLine } = await import('./repair.mjs');
+
+const parentStages = new Set([
+  'startup',
+  'images',
+  'provision',
+  'lifecycle',
+  'registration',
+  'plan',
+  'import',
+  'start',
+  'consent',
+  'initial-workspace',
+  'approve-plan',
+  'apply',
+  'patched-workspace',
+  'approve-verification',
+  'checkpoint',
+  'foreign',
+  'reopen',
+  'stale-action',
+  'pending',
+  'race',
+  'receipt',
+  'receipt-reopen',
+  'verified',
+  'receipt-workspace',
+  'receipt-files',
+  'receipt-diff',
+  'receipt-owner',
+  'receipt-review',
+  'receipt-checks',
+  'receipt-reproduction',
+  'receipt-focused',
+  'receipt-regression',
+  'receipt-negative',
+  'receipt-bound',
+  'replay-copy',
+  'replay-quote',
+  'replay-suite',
+]);
+const backendStages = new Set([
+  'startup',
+  'registration',
+  'transport',
+  'runtime',
+  'provisioner',
+  'custody',
+  'source',
+  'studio',
+  'listening',
+  'snapshot',
+  'start',
+  'admitted',
+  'bind',
+  'bound',
+  'bind-refused',
+  'start-refused',
+  'decision',
+  'resume',
+  'unknown',
+  'evidence',
+  'groq-http',
+]);
+const backend = process.argv[2] === 'backend';
+let current = 'startup';
+function stage(value) {
+  assert.ok((backend ? backendStages : parentStages).has(value));
+  current = value;
+  if (backend) process.send({ type: 'stage', stage: value });
+  else console.log('Recovery stage', value);
+}
+
+// Only these fixed source names and numeric line positions can reach CI. Never send error bodies.
+function location(error) {
+  for (const frame of typeof error?.stack === 'string' ? error.stack.split('\n').slice(1) : []) {
+    if (!frame.startsWith('    at ')) continue;
+    const line = frame.split(import.meta.url)[1]?.match(/^:(\d{1,6}):\d+\)?$/)?.[1];
+    if (line) return 'recovery-http.mjs:' + line;
+  }
+  return failureLine(error);
+}
+function reportFailure(error) {
+  const failure = { type: 'failure', stage: current, category: failureCategory(error), line: location(error) };
+  if (backend && process.connected) process.send(failure, () => process.exit(1));
+  else {
+    console.error('Recovery parent failed', failure.stage, failure.category, failure.line);
+    process.exit(1);
+  }
+}
+
+function backendMessage(proc, message) {
+  if (message?.type === 'stage') {
+    if (backendStages.has(message.stage)) console.log('Recovery backend', message.stage);
+    return;
+  }
+  if (message?.type === 'failure') {
+    const categories = ['timeout', 'assertion', 'missing-input', 'permissions', 'dependency', 'process-failed', 'syntax', 'type', 'range', 'error', 'unexpected'];
+    const local = /^(?:repair|repair-host|repair-provider|recovery-http)\.mjs:\d{1,6}$/;
+    console.error(
+      'Recovery backend failed',
+      backendStages.has(message.stage) ? message.stage : 'unknown',
+      categories.includes(message.category) ? message.category : 'unexpected',
+      typeof message.line === 'string' && local.test(message.line) ? message.line : 'unknown',
+    );
+    return;
+  }
+  proc.emit('reply', message);
+}
 
 async function child() {
   const [{ registration, config, token, source, stateRoot, recovery }] = await once(process, 'message');
-  // A handle cannot be serialized or inherited. Every PID revalidates the original issuance.
-  const workspaceProvisioning = await loadWorkspaceProvisioning(createWorkspaceProvisioner(config));
-  assert.equal(workspaceProvisioning.kind, 'workspace-provisioning');
+  stage('registration');
+  assert.ok(recovery === 'record' || recovery === 'reopen');
+  assert.equal(config.selectedStore, join(stateRoot, 'store'));
+  stage('transport');
+  const { credential, model, openProvider } = await import('./repair-provider.mjs');
   const provider = await openProvider(source);
   globalThis.fetch = provider.transport;
+  // Like the SAVE10 host, establish the external transport before the assessor captures fetch at module evaluation.
+  stage('runtime');
+  const { startPilotStudio } = await import('../../scripts/pilot/studio.mjs');
+  const { createIssueReader } = await import('../../src/runtime/issue-pilot-import.ts');
+  const { observeDelivery } = await import('./repair-host.mjs');
+  const { createWorkspaceProvisioner, loadWorkspaceProvisioning, originalWorkspaceProvisioning } = await import('../../src/foundation/docker-workspace-provisioning.ts');
+  stage('provisioner');
+  const provisioner = createWorkspaceProvisioner(config);
+  stage('custody');
+  const workspaceProvisioning = await loadWorkspaceProvisioning(provisioner);
+  assert.equal(workspaceProvisioning.kind, 'workspace-provisioning');
+  const original = await originalWorkspaceProvisioning(workspaceProvisioning);
+  assert.equal(original?.store, config.selectedStore);
+  assert.match(original.containerId, /^[a-f0-9]{64}$/);
+  stage('source');
   const issue = await createIssueReader(provider.source)(provider.url, AbortSignal.timeout(10000));
   assert.equal(issue.status, 'ready');
   const reportDigest = issue.report.digest;
@@ -27,8 +162,10 @@ async function child() {
   const permitsText = text => !text.includes(credential) && !text.includes(token);
   const stages = [];
   const onStage = event => {
+    if (backendStages.has(event)) stage(event);
     if (['start', 'decision', 'resume'].includes(event)) stages.push(event);
   };
+  stage('studio');
   const studio = await startPilotStudio({
     token,
     source: provider.source,
@@ -42,8 +179,10 @@ async function child() {
     repairRegistration: { ...registration, workspaceProvisioning, reportDigest, permitsText, onStage, recovery },
   });
   const { accepted, admissions } = await observeDelivery(async () => {
+    stage('listening');
     process.send({ url: studio.url, issueUrl: provider.url, digest: reportDigest });
     const [message] = await once(process, 'message');
+    stage('snapshot');
     assert.equal(message, 'snapshot');
   });
   process.send({ stages, accepted, admissions, calls: provider.calls, review: provider.evidence.review, rejected: provider.rejected(), budget: studio.budget.snapshot() });
@@ -51,10 +190,11 @@ async function child() {
 
 export async function startRecoveryBackend(host, config, token, recovery) {
   const proc = fork(new URL(import.meta.url), ['backend'], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'], serialization: 'advanced' });
+  proc.on('message', message => backendMessage(proc, message));
   const exit = once(proc, 'exit');
   const receive = async () =>
     Promise.race([
-      once(proc, 'message', { signal: AbortSignal.timeout(90000) }).then(([value]) => value),
+      once(proc, 'reply', { signal: AbortSignal.timeout(90000) }).then(([value]) => value),
       exit.then(() => {
         throw Error('Backend exited');
       }),
@@ -67,8 +207,11 @@ export async function startRecoveryBackend(host, config, token, recovery) {
   try {
     const ready = receive();
     proc.send({ registration: { ...host.registration, workspaceProvisioning: undefined }, config, token, recovery, source: host.source, stateRoot: host.stateRoot });
+    const info = await ready;
+    assert.equal(loopback(info.url).origin, info.url);
+    assert.match(info.digest, /^[a-f0-9]{64}$/);
     return {
-      ...(await ready),
+      ...info,
       pid: proc.pid,
       kill,
       snapshot() {
@@ -88,14 +231,20 @@ function api(backend, token) {
     const response = await fetch(backend.url + '/api/conversations/issues', {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-operator-token': token },
-      body: JSON.stringify({ url: backend.issueUrl, digest: backend.digest, action }),
+      body: JSON.stringify(action ? { url: backend.issueUrl, digest: backend.digest, action } : { url: backend.issueUrl }),
       signal: AbortSignal.timeout(300000),
       redirect: 'error',
     });
     assert.equal(response.status, 200);
     const body = await response.json();
-    assert.equal(body.report.digest, backend.digest);
     assert.equal(body.status, 'ready');
+    assert.equal(body.report.digest, backend.digest);
+    assert.equal(body.report.url, backend.issueUrl);
+    if (!action) {
+      assert.equal(body.automatic, true);
+      return;
+    }
+    assert.equal(typeof body.result?.message, 'string');
     return body.result;
   };
 }
@@ -104,11 +253,11 @@ function choice(result, label) {
   assert.ok(next);
   return next;
 }
-const stage = value => console.log('Recovery stage', value);
 const silent = { decision: 0, triage: 0, coder: 0, review: 0 };
 const open = () => ({ kind: 'start', key: randomUUID() });
 
 async function exercise(host, replay, config) {
+  const { workspace, compareFiles, verifyDelivery } = await import('./repair-host.mjs');
   assert.ok(config);
   const token = randomUUID();
   stage('plan');
@@ -116,20 +265,31 @@ async function exercise(host, replay, config) {
   let initial, prior, stale, applied;
   try {
     const post = api(original, token);
+    stage('import');
+    await post();
+    stage('start');
     const start = await post(open());
+    stage('consent');
     const plan = await post(choice(start, 'Start isolated repair'));
+    stage('initial-workspace');
     initial = await workspace(host);
     compareFiles(host, initial.path, false);
+    stage('approve-plan');
     const approval = await post(choice(plan, 'Approve'));
     stage('apply');
     const patch = await post(choice(approval, 'Resume'));
+    stage('patched-workspace');
     applied = await workspace(host);
     compareFiles(host, applied.path, true);
     assert.deepEqual(applied.ids, initial.ids);
     assert.equal(applied.path, initial.path);
+    stage('approve-verification');
     stale = choice(await post(choice(patch, 'Approve')), 'Resume');
+    stage('checkpoint');
     prior = await original.snapshot();
     assert.deepEqual(prior.stages, ['start', 'decision', 'resume', 'decision']);
+    assert.equal(prior.calls.decision, 1);
+    assert.equal(prior.calls.triage, 2);
     assert.equal(prior.calls.review, 0);
     assert.equal(prior.rejected, 0);
     assert.equal(prior.accepted.length, 0);
@@ -161,7 +321,9 @@ async function exercise(host, replay, config) {
   try {
     assert.notEqual(original.pid, replacement.pid);
     const post = api(replacement, token);
+    stage('stale-action');
     assert.equal((await post(stale)).message, 'Repair recovery unavailable. Check owner state.');
+    stage('pending');
     const ready = await post(open());
     assert.equal(ready.message, 'Approved. Resume explicitly to continue.');
     assert.equal(ready.details.match(/patch_applied · success/g)?.length, 1);
@@ -173,6 +335,7 @@ async function exercise(host, replay, config) {
     assert.deepEqual(results.map(r => r.message).sort(), ['Completed', 'Repair recovery unavailable. Check owner state.']);
     completed = results.find(row => row.outcome === 'delivered');
     assert.match(completed.details, /Review accepted/);
+    stage('receipt');
     const after = await replacement.snapshot();
     assert.equal(after.rejected, 0);
     assert.deepEqual(after.calls, { ...silent, review: 1 });
@@ -212,14 +375,11 @@ async function main() {
   assert.equal(process.argv[2], 'run');
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'studio-restart-')));
   try {
+    const { isolatedHost } = await import('./repair-host.mjs');
     await isolatedHost(root, stage, exercise);
     stage('verified');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 }
-if (import.meta.main)
-  await main().catch(() => {
-    console.error('Studio recovery failed at the last recorded stage');
-    process.exit(1);
-  });
+if (import.meta.main) await main().catch(reportFailure);
