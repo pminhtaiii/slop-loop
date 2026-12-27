@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pipelineFixture } from './task-pipeline.fixture.ts';
 import { isExistingTestPath } from '../../../src/runtime/real-tier-patch-receiver.ts';
@@ -81,6 +81,30 @@ test('discard only removes the current isolated repair after confirmation', asyn
   assert.equal((await f.post('/retire', { ...target, discard: active.revision })).status, 'retired');
   assert.equal(f.git('for-each-ref', 'refs/studio/' + request.taskId + '/'), '');
   assert.deepEqual(f.state(), before);
+});
+
+test('revocation during handoff consumption prevents candidate dispatch and replay', async t => {
+  const f = await pipelineFixture();
+  t.after(f.close);
+  const resolve = f.repairOwners.resolve.bind(f.repairOwners);
+  f.repairOwners.resolve = identity => {
+    const owner = resolve(identity);
+    assert.ok(owner);
+    const marker = join(f.directory, 'tasks', identity.taskId, 'checks-started');
+    return {
+      ...owner,
+      verification: {
+        ...owner.verification,
+        permitted: (_, action) => action !== 'candidate' || !existsSync(marker),
+      },
+    };
+  };
+  const request = await f.start();
+  assert.equal((await f.post('/progress', request)).status, 'held');
+  assert.ok(existsSync(join(f.directory, 'tasks', request.taskId, 'checks-started')));
+  const target = { selection: await f.restart(), taskId: request.taskId };
+  assert.equal((await f.post('/recover', target)).status, 'held');
+  assert.deepEqual(f.calls, ['reproduce', 'coder', 'grant']);
 });
 
 test('an isolated runner timeout preserves the edit and cannot be replayed', async t => {

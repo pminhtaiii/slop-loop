@@ -70,12 +70,14 @@ export async function check(ctx: TaskContext, host: VerificationHost, policy: Ch
   ensure(!exhausted(inputs.state.budgets));
   const files = savedFiles(phase === 'candidate' ? progress.input : ctx.setup.intent.input);
   const identity = digest([inputs, progress.commit, policy, phase, recipe]);
-  ensure((await ctx.current()) && ctx.host.released === true && host.released === true && digest(host.policy) === digest(policy) && host.permitted(structuredClone(inputs), phase, identity) === true);
+  const permitted = () => ctx.host.released === true && host.released === true && digest(host.policy) === digest(policy) && host.permitted(structuredClone(inputs), phase, identity) === true;
+  ensure((await ctx.current()) && permitted());
   if (host instanceof IsolatedChecks && phase === 'candidate' && recipe === policy.checks[0]) {
     // Consume the handoff before dispatch. A crash or timeout after this point has uncertain effects.
     const folder = ctx.location.folder;
     await rename(join(folder, progress.sequence + '.checks-ready'), join(folder, 'checks-started'));
     await syncDirectory(folder);
+    ensure((await ctx.current()) && permitted());
   }
   const signal = AbortSignal.timeout(policy.timeoutMs);
   const expiry = new Promise<undefined>(resolve => signal.addEventListener('abort', () => resolve(undefined), { once: true }));
