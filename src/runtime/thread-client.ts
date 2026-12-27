@@ -18,6 +18,7 @@ export const threadClient = String.raw`
   let token = '',
     project = null,
     connected = false,
+    localAvailable = false,
     targets = [],
     identity = 0;
   const lang = $('lang');
@@ -55,7 +56,7 @@ export const threadClient = String.raw`
     render();
   }
   function render() {
-    addLocal.hidden = !connected;
+    addLocal.hidden = !connected || !localAvailable;
     $('title').textContent = current?.title || project?.name || 'Studio';
     $('scope').textContent = project?.name || tr('No project', 'Chưa có dự án');
     $('recover').hidden = !connected;
@@ -63,7 +64,9 @@ export const threadClient = String.raw`
     $('home').hidden = !!current;
     $('welcome').textContent = project
       ? tr('What are we working on?', 'Bạn muốn làm gì?')
-      : connected ? tr('Add a local project or open Task recovery.', 'Thêm dự án cục bộ hoặc mở Khôi phục tác vụ.') : tr('Connect to Studio', 'Kết nối với Studio');
+      : !connected ? tr('Connect to Studio', 'Kết nối với Studio')
+      : localAvailable ? tr('Add a local project or open Task recovery.', 'Thêm dự án cục bộ hoặc mở Khôi phục tác vụ.')
+      : tr('No available project. Open Task recovery to inspect a local task.', 'Chưa có dự án. Mở Khôi phục tác vụ để kiểm tra tác vụ cục bộ.');
     $('auth').hidden = connected;
     $('prompt').disabled = !project || !!current?.busy || (!!current?.locked && !current.planQuestion);
     $('prompt').placeholder = current?.busy ? tr('Working…', 'Đang xử lý…')
@@ -81,6 +84,7 @@ export const threadClient = String.raw`
   function reset() {
     identity++;
     connected = false;
+    localAvailable = false;
     clearRecovery();
     panel.close();
     taskInput.value = '';
@@ -107,6 +111,7 @@ export const threadClient = String.raw`
     const payload = await response.json();
     if (!response.ok || !payload.ok)
       throw Object.assign(new Error('Request refused'), { status: response.status, code: payload.error?.code });
+    if (path === 'conversations/targets') return { list: payload.result, local: response.headers.get('X-Studio-Local-Projects') === '1' };
     return payload.result;
   }
   $('auth').onsubmit = async e => {
@@ -116,8 +121,14 @@ export const threadClient = String.raw`
     token = $('token').value.trim();
     $('token').value = '';
     try {
-      const list = await request('conversations/targets');
+      const {list, local} = await request('conversations/targets');
       if (generation !== identity) return;
+      if (!list.length && !local) {
+        reset();
+        $('notice').textContent = tr('No available project. Check Studio configuration.', 'Không có dự án khả dụng. Kiểm tra cấu hình Studio.');
+        return;
+      }
+      localAvailable = local;
       connected = true;
       showTargets(list, 0);
     } catch (error) {
