@@ -20,7 +20,7 @@ type Fixture = Omit<Awaited<ReturnType<typeof captureFixture>>, 'post' | 'select
   start(): Promise<{ selection: string; taskId: string; receipt: string; instruction: string }>;
   post(suffix: string, body: unknown): Promise<Record<string, unknown> & { verification: Record<string, unknown> | undefined }>;
 };
-export async function pipelineFixture(mode: 'pass' | 'failed' | 'unavailable' | 'denied' | 'exhausted' | 'stale' | 'interrupted' = 'pass'): Promise<Fixture> {
+export async function pipelineFixture(mode: 'pass' | 'failed' | 'unavailable' | 'denied' | 'exhausted' | 'reserved' | 'stale' | 'interrupted' = 'pass'): Promise<Fixture> {
   const f = await captureFixture();
   f.save('main.py', 'staged\n');
   f.git('add', 'main.py');
@@ -68,11 +68,12 @@ export async function pipelineFixture(mode: 'pass' | 'failed' | 'unavailable' | 
           },
         },
         async admit(request) {
+          if (mode === 'reserved') calls.push('admit');
           assert.equal(request.instruction, instruction);
           return {
             scope: ['main.py'],
             authorize: event => mode !== 'interrupted' || event !== 'handoff',
-            state: () => ({ approval: null, budgets: [{ name: 'tokens', limit: 100, consumed: mode === 'exhausted' ? 100 : 1, reserved: 0 }], evidence: [] }),
+            state: () => ({ approval: null, budgets: [{ name: 'tokens', limit: 100, consumed: mode === 'exhausted' ? 100 : 1, reserved: mode === 'reserved' ? 10 : 0 }], evidence: [] }),
             async turn(files) {
               assert.equal(files['main.py'], 'captured\n');
               assert.equal(Object.hasOwn(files, '.env'), false);

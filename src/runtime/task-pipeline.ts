@@ -16,7 +16,7 @@ export interface RepairOwner {
   readonly released: boolean;
   /** Only the registered isolated runner may execute owner-approved recipes on the supplied files. */
   readonly verification: VerificationHost;
-  /** The approved plan, permissions and counters must belong to the exact instruction and captured tree. */
+  /** Bind the plan to this instruction and tree. Only an effect-free refusal may return undefined. */
   admit(request: TaskInstruction): Promise<RepairPlan | undefined>;
   /** Revalidate the saved operation and return only its current check authority. No provider or patch capability. */
   resumeChecks?(checkpoint: Checkpoint): Promise<Pick<TaskRun, 'scope' | 'state' | 'authorize'> | undefined>;
@@ -67,7 +67,8 @@ function bind(owners: RepairOwners, identity: TaskIdentity, instruction?: string
         const current = state();
         return released() && !paused(current) && !exhausted(current.budgets) && current.budgets.every(b => b.reserved === 0);
       };
-      if (!permitted()) return;
+      // An accepted plan can already hold a reservation. Keep the exclusive claim if it cannot proceed.
+      ensure(permitted());
       const scope = Object.freeze([...plan.scope]);
       return {
         scope,

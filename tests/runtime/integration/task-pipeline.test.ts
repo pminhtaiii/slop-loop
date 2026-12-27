@@ -42,6 +42,17 @@ for (const mode of ['failed', 'unavailable'] as const) {
   });
 }
 
+test('Studio keeps the start claim when an admitted plan has a pending reservation', async t => {
+  const f = await pipelineFixture('reserved');
+  t.after(f.close);
+  const request = await f.start();
+  const first = await f.post('/progress', request);
+  const duplicate = await f.post('/progress', request);
+  assert.deepEqual(f.calls, ['admit']);
+  assert.equal(first.status, 'held');
+  assert.equal(duplicate.status, 'held');
+});
+
 for (const mode of ['exhausted', 'denied', 'stale'] as const) {
   test('Studio refuses a repair with ' + mode + ' authority', async t => {
     const f = await pipelineFixture(mode);
@@ -49,7 +60,7 @@ for (const mode of ['exhausted', 'denied', 'stale'] as const) {
     const before = f.state();
     const request = await f.start();
     const result = await f.post('/progress', request);
-    assert.equal(result.status, mode === 'exhausted' ? 'denied' : 'held');
+    assert.equal(result.status, 'held');
     assert.deepEqual(f.calls, mode === 'exhausted' ? [] : mode === 'stale' ? ['reproduce'] : ['reproduce', 'coder', 'grant']);
     if (mode !== 'exhausted') assert.equal(f.git('show', 'refs/studio/' + request.taskId + '/checkpoint:main.py'), 'captured');
     assert.deepEqual(f.state(), before);
