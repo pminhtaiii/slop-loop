@@ -4,7 +4,7 @@
 
 **Blocked by:** 02, 07
 
-**Status:** pending-dependencies
+**Status:** in-progress
 
 Cover story 6 in ../spec.md under ../contracts/decisions.md. Verify through Chrome and durable process recovery.
 
