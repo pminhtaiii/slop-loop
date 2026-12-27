@@ -2,6 +2,7 @@ import { threadRecovery } from './thread-recovery.ts';
 import { threadIssue } from './thread-issue.ts';
 import { threadHistory } from './thread-history.ts';
 import { threadQuestions } from './thread-questions.ts';
+import { threadLocal } from './thread-local.ts';
 
 // Trusted markup lives in the page template. All messages and owner data use text nodes.
 export const threadClient = String.raw`
@@ -17,6 +18,7 @@ export const threadClient = String.raw`
   let token = '',
     project = null,
     connected = false,
+    localAvailable = false,
     targets = [],
     identity = 0;
   const lang = $('lang');
@@ -24,6 +26,7 @@ export const threadClient = String.raw`
   const tr = (en, vi) => (lang.value === 'vi' ? vi : en);
   function labels() {
     recoveryLabels();
+    localLabels();
     document.documentElement.lang = lang.value;
     for (const [id, en, vi] of [
       ['newLabel', 'New thread', 'Cuộc trò chuyện mới'],
@@ -53,6 +56,7 @@ export const threadClient = String.raw`
     render();
   }
   function render() {
+    addLocal.hidden = !connected || !localAvailable;
     $('title').textContent = current?.title || project?.name || 'Studio';
     $('scope').textContent = project?.name || tr('No project', 'Chưa có dự án');
     $('recover').hidden = !connected;
@@ -60,7 +64,9 @@ export const threadClient = String.raw`
     $('home').hidden = !!current;
     $('welcome').textContent = project
       ? tr('What are we working on?', 'Bạn muốn làm gì?')
-      : connected ? tr('No available project. Open Task recovery to inspect a local task.', 'Chưa có dự án. Mở Khôi phục tác vụ để kiểm tra tác vụ cục bộ.') : tr('Connect to Studio', 'Kết nối với Studio');
+      : !connected ? tr('Connect to Studio', 'Kết nối với Studio')
+      : localAvailable ? tr('Add a local project or open Task recovery.', 'Thêm dự án cục bộ hoặc mở Khôi phục tác vụ.')
+      : tr('No available project. Open Task recovery to inspect a local task.', 'Chưa có dự án. Mở Khôi phục tác vụ để kiểm tra tác vụ cục bộ.');
     $('auth').hidden = connected;
     $('prompt').disabled = !project || !!current?.busy || (!!current?.locked && !current.planQuestion);
     $('prompt').placeholder = current?.busy ? tr('Working…', 'Đang xử lý…')
@@ -78,11 +84,13 @@ export const threadClient = String.raw`
   function reset() {
     identity++;
     connected = false;
+    localAvailable = false;
     clearRecovery();
     panel.close();
     taskInput.value = '';
     token = '';
     project = null;
+    clearLocal();
     targets = [];
     $('project').replaceChildren();
     $('project').disabled = true;
@@ -103,6 +111,7 @@ export const threadClient = String.raw`
     const payload = await response.json();
     if (!response.ok || !payload.ok)
       throw Object.assign(new Error('Request refused'), { status: response.status, code: payload.error?.code });
+    if (path === 'conversations/targets') return { list: payload.result, local: response.headers.get('X-Studio-Local-Projects') === '1' };
     return payload.result;
   }
   $('auth').onsubmit = async e => {
@@ -112,15 +121,16 @@ export const threadClient = String.raw`
     token = $('token').value.trim();
     $('token').value = '';
     try {
-      const list = await request('conversations/targets');
+      const {list, local} = await request('conversations/targets');
       if (generation !== identity) return;
-      if (!list.length) throw Error();
+      if (!list.length && !local) {
+        reset();
+        $('notice').textContent = tr('No available project. Check Studio configuration.', 'Không có dự án khả dụng. Kiểm tra cấu hình Studio.');
+        return;
+      }
+      localAvailable = local;
       connected = true;
-      targets = list;
-      $('project').replaceChildren(...list.map((p, i) => new Option(p.name, String(i))));
-      $('project').disabled = false;
-      project = list[0];
-      openThread(null);
+      showTargets(list, 0);
     } catch (error) {
       if (generation !== identity) return;
       if (error.status === 404 && error.code === 'UNAVAILABLE') {
@@ -134,11 +144,8 @@ export const threadClient = String.raw`
         : tr('No available project. Check Studio configuration.', 'Không có dự án khả dụng. Kiểm tra cấu hình Studio.');
     }
   };
-  $('project').onchange = () => {
-    project = targets[$('project').selectedIndex];
-    clearThreads();
-  };
   ${threadHistory}
+  ${threadLocal}
   ${threadRecovery}
   ${threadQuestions}
   ${threadIssue}

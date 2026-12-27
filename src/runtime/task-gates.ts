@@ -8,7 +8,7 @@ import { check, inputsFor, validateEvidence, type Evidence } from './task-eviden
 import type { TaskContext, Progress } from './task-save.ts';
 import type { CheckPolicy, VerificationHost } from './task-verify-host.ts';
 import { workflow } from './task-journal.ts';
-import { readHistory } from './task-history.ts';
+import { readHistory, type History } from './task-history.ts';
 
 async function record(folder: string, file: string) {
   const bytes = await readRegular(folder, file, 64 * 1024 * 1024);
@@ -18,7 +18,14 @@ async function record(folder: string, file: string) {
   return value;
 }
 
-export async function reproduce(ctx: TaskContext, host: VerificationHost, policy: CheckPolicy, progress: Progress, initial: boolean): Promise<{ result: Evidence; retries: number }> {
+export async function reproduce(
+  ctx: TaskContext,
+  host: VerificationHost,
+  policy: CheckPolicy,
+  progress: Progress,
+  initial: boolean,
+  inspected?: History,
+): Promise<{ result: Evidence; retries: number }> {
   const { folder } = ctx.location;
   const first = policy.checks[0];
   ensure(first);
@@ -33,14 +40,16 @@ export async function reproduce(ctx: TaskContext, host: VerificationHost, policy
     await writeFile(join(folder, 'reproduction.json'), JSON.stringify({ result, receipt: digest(result) }), { flag: 'wx', mode: 0o600, flush: true });
     return { result, retries: 0 };
   }
-  const current = await readHistory(ctx);
+  // Thread recovery may have proven a final changed checkpoint whose receipt is not yet durable.
+  const current = inspected ?? (await readHistory(ctx));
   ensure(current.event !== 'retry' && current.event !== 'verification' && current.progress.sequence === progress.sequence);
   const saved = await record(folder, 'reproduction.json');
   ensure(isObj(saved.result) && saved.receipt === digest(saved.result));
   const result = validateEvidence(saved.result, 'reproduce', identity);
   ensure(result.failed.some(f => f.test === policy.target) && host.released === true && ctx.host.released === true && host.permitted(inputs, 'reproduce', identity) === true);
   let retries = 0;
-  for (let i = 2; i <= progress.sequence; i++) {
+  // The validated final event above cannot be a retry.
+  for (let i = 2; i < progress.sequence; i++) {
     if ((await record(folder, i + '.saved.json')).event === 'retry') retries++;
   }
   return { result, retries };

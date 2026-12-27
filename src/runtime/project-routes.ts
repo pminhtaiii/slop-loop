@@ -76,6 +76,7 @@ export function studioProjects(
   return {
     targets,
     handle(req: IncomingMessage, res: ServerResponse, path: string) {
+      if (projects && path === '/api/conversations/targets') res.setHeader('X-Studio-Local-Projects', '1');
       if (projects && config && path === '/api/conversations/projects/retire') {
         void retireRoute(req, res, projects, config).catch(() => sendJson(res, 200, { ok: true, result: { status: 'held' } }));
         return true;

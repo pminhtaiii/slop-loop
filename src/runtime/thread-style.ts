@@ -64,6 +64,10 @@ textarea{width:100%;outline:none;resize:none;font-size:15px;padding:5px}
 .actions{justify-content:space-between;padding-left:5px}
 #send{border-radius:50%;padding:8px}
 #notice{color:#ffc681;margin-bottom:7px}
+#local-project:not(:empty){max-height:28dvh;overflow:auto;padding:0 4px 10px;overflow-wrap:anywhere}
+#local-project .choices{margin:0 0 5px}
+#local-project select{max-width:100%;background:var(--soft)}
+#local-project [role=status]{color:var(--green)}
 footer{font-size:12px;text-align:center;padding:9px 0 12px}
 #close{display:none;margin-left:auto}
 #live-repairs:not(:empty){margin:15px 0}
