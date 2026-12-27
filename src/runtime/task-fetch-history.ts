@@ -1,4 +1,5 @@
 /** Explicit, selection-bound history recovery. No repository-provided command or credential helper is trusted. */
+import { withHistoryDestination } from './task-history-destination.ts';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { tmpdir } from 'node:os';
@@ -18,10 +19,14 @@ interface Offer {
 const offers = new WeakMap<ProjectLibrary, Map<string, Offer>>();
 
 async function source(project: Project, options: ProjectOptions) {
+  ensure(process.platform === 'win32' || process.platform === 'linux');
   const common = await inspectRepository(project);
   ensure(common === join(project.root, '.git') && project.head.length === 40);
   const boundary = await readRegular(common, 'shallow');
-  ensure(boundary?.length);
+  // The isolated fetch requests HEAD alone. Other shallow histories require manual recovery.
+  const tip = boundary?.toString('utf8').trimEnd();
+  ensure(tip && /^[a-f0-9]{40}$/u.test(tip));
+  if (tip !== project.head) await readGit(project.root, ['merge-base', '--is-ancestor', tip, project.head]);
   const head = await readRegular(common, 'HEAD', 4096);
   ensure(head);
   const config = await readGit(project.root, ['config', '--local', '--no-includes', '-z', '--get-regexp', '^remote\\.']);
@@ -35,7 +40,7 @@ async function source(project: Project, options: ProjectOptions) {
     mirrorId = await directoryId(options.historyMirror);
     ensure((await readGit(project.root, ['config', '--local', '--no-includes', 'core.bare'], undefined, options.historyMirror)).toString().trim() === 'true');
   } else ensure(/^https:\/\/github\.com\/[a-zA-Z0-9][a-zA-Z0-9-]{0,38}\/[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,99}$/u.test(url));
-  return { url, binding: JSON.stringify([project.identity, project.head, head.toString(), boundary.toString(), url, mirrorId]) };
+  return { url, binding: JSON.stringify([project.identity, project.head, head.toString(), tip, url, mirrorId]) };
 }
 
 export async function historyOffer(library: ProjectLibrary, selection: string, project: Project, options: ProjectOptions): Promise<{ status: 'shallow'; history?: string }> {
@@ -117,7 +122,7 @@ export async function confirmHistory(
     await git(scratch, origin.url.startsWith('https:') ? 'https' : 'file', [...fetch, origin.url, project.head + ':refs/heads/history']);
     const check = await current();
     ensure(check && (await source(check, options)).binding === origin.binding);
-    await git(check.admin, 'file', [...fetch, '--unshallow', pathToFileURL(scratch).href, check.head]);
+    await withHistoryDestination(check, directory => git(directory, 'file', [...fetch, '--unshallow', pathToFileURL(scratch).href, check.head]));
     const updated = await current();
     ensure(updated && updated.head === project.head && updated.identity === project.identity);
     await admitRepository(updated);
