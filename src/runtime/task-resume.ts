@@ -12,6 +12,7 @@ import { stableInput } from './project-capture.ts';
 import type { ProjectOptions } from './project-library.ts';
 import { IsolatedChecks } from './task-runner.ts';
 import { readRegular } from './project-source.ts';
+import { pendingApproval } from './task-commit.ts';
 
 async function hold(ctx: TaskContext, h: History) {
   if (h.progress.paused) return h.state.approval?.status;
@@ -49,12 +50,14 @@ interface Recovery {
   readonly sequence: number;
   readonly next: string;
   readonly budgets: History['state']['budgets'];
-  readonly diverged: boolean;
+  readonly diverged?: boolean;
+  readonly verification?: Awaited<ReturnType<typeof pendingApproval>>;
 }
-export async function recover(ctx: TaskContext, options: ProjectOptions): Promise<Recovery> {
-  const h = await readHistory(ctx, true);
+/** Thread inspection reads only the saved task. Classic Studio also compares current developer files. */
+export async function recover(ctx: TaskContext, compareCheckout?: ProjectOptions): Promise<Recovery> {
+  const h = await readHistory(ctx, Boolean(compareCheckout));
   const reason = await hold(ctx, h);
-  const current = await stableInput(ctx.project, ctx.current, options);
+  const current = compareCheckout && (await stableInput(ctx.project, ctx.current, compareCheckout));
   return {
     status: reason ? 'held' : 'recovered',
     reason,
@@ -63,7 +66,8 @@ export async function recover(ctx: TaskContext, options: ProjectOptions): Promis
     sequence: h.progress.sequence,
     next: h.state.next,
     budgets: h.state.budgets,
-    diverged: digest(current) !== digest(ctx.setup.intent.input),
+    ...(!compareCheckout && reason === 'claimed' && { verification: await pendingApproval(ctx, h) }),
+    ...(compareCheckout && { diverged: digest(current) !== digest(ctx.setup.intent.input) }),
   };
 }
 export async function resume(ctx: TaskContext, requested: string): Promise<Awaited<ReturnType<typeof runAndVerify>> | { status: 'held'; reason: 'permission' }> {

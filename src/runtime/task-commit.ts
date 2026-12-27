@@ -61,6 +61,17 @@ async function stored(ctx: TaskContext, history: History, host: VerificationHost
   await verifyChecks(ctx.location.folder, details.evidence);
   return current.review;
 }
+/** Inspect a pending proposal without reconciling a commit, recording a decision or retiring work. */
+export async function pendingApproval(ctx: TaskContext, history: History): Promise<{ status: 'approval'; passed: number; failed: number } | undefined> {
+  const { folder } = ctx.location;
+  const host = ctx.host.verification;
+  if (!ctx.host.released || !host?.released || !exists(folder, 'review.json')) return;
+  if (['decision.claim', 'decision.json', 'verified.intent.json', 'verified.json'].some(file => exists(folder, file))) return;
+  const review = await stored(ctx, history, host, inputsFor(ctx, history.progress, history.state));
+  if (!review.ordinary) return { status: 'approval', passed: review.passed, failed: review.failed };
+  return;
+}
+
 function planned(ctx: TaskContext, history: History, review: Review) {
   const { taskId } = ctx.location;
   const plan = baseline(history.progress.input, review.binding, ctx.setup.intent.commit, true);

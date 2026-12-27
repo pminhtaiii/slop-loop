@@ -15,6 +15,7 @@ import { recover, resume } from './task-resume.ts';
 export async function recoveryRoute(req: IncomingMessage, res: ServerResponse, library: ProjectLibrary, options: ProjectOptions): Promise<void> {
   const body = await readBody(req);
   const continuing = req.url === '/api/conversations/projects/resume';
+  const inspecting = !continuing && req.headers['x-studio-thread'] === '1';
   const caller = req.headers['x-studio-caller'] ?? '';
   if (req.method !== 'POST' || Array.isArray(body) || typeof caller !== 'string') return sendJson(res, 400, { ok: false, error: 'INVALID_INPUT' });
   const cursor = typeof body.cursor === 'string' && /^[0-9a-f]{64}$/u.test(body.cursor) ? body.cursor : undefined;
@@ -32,7 +33,8 @@ export async function recoveryRoute(req: IncomingMessage, res: ServerResponse, l
   if (options.taskSetup === false) return sendJson(res, 200, { ok: true, result: { status: 'held', reason: 'permission' } });
   const location = await taskLocation(options.directory, project, caller, { taskId });
   await directoryId(location.folder, true);
-  if (!continuing && (exists(join(location.folder, 'retire.intent.json')) || (host?.retirement && exists(join(location.folder, 'verified.json'))))) {
+  if (inspecting && exists(join(location.folder, 'retire.intent.json'))) return sendJson(res, 200, { ok: true, result: { status: 'held' } });
+  if (!continuing && !inspecting && (exists(join(location.folder, 'retire.intent.json')) || (host?.retirement && exists(join(location.folder, 'verified.json'))))) {
     const result = await withTaskLock(location.folder, () => retire({ location, project, current, host }), true);
     if (result.status === 'retired') return sendJson(res, 200, { ok: true, result });
   }
@@ -45,7 +47,7 @@ export async function recoveryRoute(req: IncomingMessage, res: ServerResponse, l
     const restored = options.taskPipeline ? restoreTask(options.taskPipeline, location, project.id, setup) : host;
     if (!restored) return { status: 'held', reason: 'permission' };
     const ctx = { location, setup, project, current, host: restored };
-    return continuing && revision ? resume(ctx, revision) : recover(ctx, options);
+    return continuing && revision ? resume(ctx, revision) : recover(ctx, inspecting ? undefined : options);
   });
   sendJson(res, 200, { ok: true, result });
 }
