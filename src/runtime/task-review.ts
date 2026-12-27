@@ -1,4 +1,6 @@
 /** Run the two read-only reviews on checked task trees, under the task writer fence. */
+import { reviewProgress, reviewerProgress, savedReview, startReview } from './task-review-journal.ts';
+import type { Report } from './task-commit.ts';
 import { reportFor } from './task-review-results.ts';
 import { admitRepository } from './task-admission.ts';
 import { directRef } from './task-refs.ts';
@@ -17,7 +19,7 @@ import { digest, ensure } from './task-state.ts';
 import type { Assessment, ReviewCandidate, ReviewPolicy, RoleReport } from './task-review-host.ts';
 import { prepare } from './task-review-reads.ts';
 
-interface Checks {
+export interface Checks {
   readonly policy: CheckPolicy;
   readonly evidence: readonly (Evidence | string)[];
 }
@@ -58,7 +60,7 @@ export function reviewBinding(ctx: TaskContext, history: History, details: Check
   return { candidate, policy, binding: digest([candidate, policy]) };
 }
 
-export async function assess(ctx: TaskContext, history: History, details: Checks): Promise<Assessment> {
+export async function assess(ctx: TaskContext, history: History, details: Checks, report: Report, resume?: string): Promise<Assessment> {
   const host = ctx.host.review;
   ensure(host);
   const { candidate, policy, binding } = reviewBinding(ctx, history, details);
@@ -100,10 +102,26 @@ export async function assess(ctx: TaskContext, history: History, details: Checks
     return { role, prepared, revision, contextDigest };
   });
   const reports: RoleReport[] = [];
-  const requests = new Set<string>();
-  for (const { role, prepared, revision, contextDigest } of roles) {
+
+  const { folder } = ctx.location;
+  const { sequence } = candidate;
+  const start = { binding, contexts: roles.map(r => r.contextDigest), details, report };
+  if (resume === undefined) await startReview(folder, sequence, start);
+  else ensure(digest(await savedReview(folder, sequence)) === digest(start));
+  const { requests, results, revision: savedRevision } = await reviewProgress(folder, sequence, start);
+  ensure(resume === undefined ? results.length === 0 : savedRevision === resume);
+  const previousUsage = results.map(r => r.usage);
+  for (const item of results) reports.push(item.report);
+  const pending = roles.filter(item => !reports.some(r => r.role === item.role));
+  if (host.firstRole === 'spec') pending.reverse();
+  for (const { role, prepared, revision, contextDigest } of pending) {
     await current();
-    const grant = await host.admit({ candidate: structuredClone(candidate), role, contextDigest });
+
+    const progress = reviewerProgress(folder, sequence, start, role);
+    await progress.begin();
+    await current();
+    const grant = await host.admit({ candidate: structuredClone(candidate), role, contextDigest, operation: progress.operation, previousUsage: structuredClone(previousUsage) });
+    if (!grant) await progress.declined();
     ensure(grant);
     const validated = validateProviderAdmissionV02(grant.context, grant.trustedContext);
     ensure(validated.ok);
@@ -111,11 +129,13 @@ export async function assess(ctx: TaskContext, history: History, details: Checks
     const req = admission.providerRequest;
     ensure(admission.runnableNode === 'Review' && admission.planApplicability === 'approved-plan' && req.contextDigest === contextDigest && !requests.has(req.providerRequestId));
     requests.add(req.providerRequestId);
+    await progress.grant(req.providerRequestId, req.reservationRef);
     const reviewer = createRuntimeReviewer({ model: host.model, resolveRepoDigest: () => revision, resolveReviewContext: () => prepared });
     await current();
     const result = await reviewer.review(task, diff, prepared.evidence, req, admission);
-    await current();
     const usage = validateProviderUsage(reviewer.lastObservedUsage);
+    if (usage.ok) await progress.charge(usage.value);
+    await current();
     ensure(
       usage.ok &&
         usage.value.costUsd <= req.maxCostUsd &&
@@ -123,8 +143,12 @@ export async function assess(ctx: TaskContext, history: History, details: Checks
         usage.value.outputTokens <= req.maxOutputTokens &&
         (usage.value.billableTokens ?? usage.value.inputTokens + usage.value.outputTokens) <= req.maxBillableTokens,
     );
-    reports.push(reportFor(role, result, candidate.revision));
+    const validatedReport = reportFor(role, result, candidate.revision);
+    await progress.finish(validatedReport);
+    reports.push(validatedReport);
+    previousUsage.push(usage.value);
   }
+  reports.sort((a, b) => (a.role === b.role ? 0 : a.role === 'standards' ? -1 : 1));
   ensure(reviewBinding(ctx, await readHistory(ctx), details).binding === binding);
   const reads = roles.flatMap(({ prepared, role }) => prepared.context.evidence.map(({ evidenceRef, contentDigest, path }) => ({ role, path, evidenceRef, contentDigest })));
   const omitted = profile.optionalEvidenceRefs.filter(ref => !reads.some(r => r.evidenceRef === ref));

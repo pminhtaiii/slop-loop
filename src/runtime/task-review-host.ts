@@ -1,5 +1,5 @@
 /** Server-selected review authority for a checked task. No paths or grants arrive from the browser. */
-import type { BugTask, ModelPortV02, ProviderAdmissionContextV02, ProviderAdmissionTrustedContextV02, ReviewFinding } from '../contracts/foundation/uc03.ts';
+import type { BugTask, ProviderUsage, ModelPortV02, ProviderAdmissionContextV02, ProviderAdmissionTrustedContextV02, ReviewFinding } from '../contracts/foundation/uc03.ts';
 import type { ReviewAuthorityV1, ReviewProfileV1 } from '../contracts/review.ts';
 import type { TaskIdentity } from './task-instruction.ts';
 import type { CheckPolicy } from './task-verify-host.ts';
@@ -29,15 +29,20 @@ export interface ReviewPolicy {
 
 export interface TaskReviewHost {
   readonly model: ModelPortV02;
+  /** Scheduling preference only. Each role keeps its own evidence and outcome. */
+  readonly firstRole?: ReviewRole;
   /** Lookup only. Return the original requirements and the current approved evidence limits. */
   policy(candidate: ReviewCandidate): ReviewPolicy | undefined;
   /** Recheck the complete binding and current grants before every dispatch and result. */
   permitted(candidate: ReviewCandidate, policy: ReviewPolicy): boolean;
-  /** The host reserves provider usage for this exact context. ModelPortV02 owns settlement, including failures. */
+  /** The host reserves provider usage for this exact context. ModelPortV02 owns settlement, including failures.
+   * Return undefined only for a definite refusal without a reservation. An uncertain admission must throw. */
   admit(input: {
     readonly candidate: ReviewCandidate;
     readonly role: ReviewRole;
     readonly contextDigest: string;
+    readonly operation: string;
+    readonly previousUsage: readonly ProviderUsage[];
   }): Promise<{ readonly context: ProviderAdmissionContextV02; readonly trustedContext: ProviderAdmissionTrustedContextV02 } | undefined>;
 }
 

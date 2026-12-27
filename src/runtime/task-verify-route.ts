@@ -8,6 +8,7 @@ import { withTaskLock } from './task-lock.ts';
 import { restoreTask } from './task-instruction.ts';
 import { progressReport } from './task-results.ts';
 import { afterCommit } from './task-retire.ts';
+import { pendingReview } from './task-review-resume.ts';
 import { decide } from './task-commit.ts';
 
 export async function verifyRoute(req: IncomingMessage, res: ServerResponse, library: ProjectLibrary, options: ProjectOptions): Promise<void> {
@@ -16,10 +17,13 @@ export async function verifyRoute(req: IncomingMessage, res: ServerResponse, lib
   const taskId = idOf(body.taskId),
     caller = req.headers['x-studio-caller'] ?? '';
   const { binding, decision } = body;
+  const resume = decision === 'resume-review' && typeof binding === 'string' ? binding : undefined;
   const request: { decision: 'approve' | 'reject' | 'finish'; binding: string } | undefined =
     (decision === 'approve' || decision === 'reject' || decision === 'finish') && typeof binding === 'string' ? { decision, binding } : undefined;
   ensure(
-    taskId && typeof caller === 'string' && only(body, request ? ['selection', 'taskId', 'decision', 'binding'] : body.watch === true ? ['selection', 'taskId', 'watch'] : ['selection', 'taskId']),
+    taskId &&
+      typeof caller === 'string' &&
+      only(body, request || resume !== undefined ? ['selection', 'taskId', 'decision', 'binding'] : body.watch === true ? ['selection', 'taskId', 'watch'] : ['selection', 'taskId']),
   );
   const current = () => library.resolve(req, body.selection);
   const project = await current();
@@ -32,8 +36,16 @@ export async function verifyRoute(req: IncomingMessage, res: ServerResponse, lib
   // A late progress read must neither take the writer lock nor show an approval after the run has ended.
   if (body.watch === true && !progress) return sendJson(res, 200, { ok: true, result: { status: 'finished' } });
   if (progress && !request) return sendJson(res, 200, { ok: true, result: { ...progress, status: 'checking' } });
-  ensure(lstatSync(join(location.folder, 'review.json'), { throwIfNoEntry: false }));
   const ctx = { location, project, setup, current, host };
+  if (!lstatSync(join(location.folder, 'review.json'), { throwIfNoEntry: false })) {
+    ensure(!request && host.review);
+    const result = await withTaskLock(location.folder, async () => {
+      ensure(!lstatSync(join(location.folder, 'review.json'), { throwIfNoEntry: false }));
+      return afterCommit(ctx, await pendingReview(ctx, resume));
+    }).catch(() => ({ status: 'held', reason: 'review' }));
+    return sendJson(res, 200, { ok: true, result });
+  }
+  ensure(resume === undefined);
   const result = await withTaskLock(location.folder, async () => afterCommit(ctx, await decide(ctx, request)));
   sendJson(res, 200, { ok: true, result });
 }

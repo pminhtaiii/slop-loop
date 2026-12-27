@@ -15,6 +15,25 @@ export const TASK_VERIFY_UI = String.raw`
     verifyPanel.hidden=!result;
     if(!result)return;
     if(result.retirement?.status==="retired"){showRetired(result.retirement);return;}
+    if(result.status==="held"&&result.reason==="review"){
+      verifyPanel.textContent="Review paused. Reconcile saved evidence, permissions and usage before continuing.";
+      return;
+    }
+    if(result.status==="review-paused"){
+      verifyPanel.append(h("span","","Review paused."));
+      result.completed.forEach(function(role){
+        verifyPanel.append(h("strong","",(role==="standards"?"Standards":"Spec")+" · Saved"));
+      });
+      var resumeReview=h("button","","Resume review"),reviewTask=workspaceId,reviewTarget=state.target;
+      resumeReview.type="button";
+      resumeReview.onclick=function(){
+        if(state.target!==reviewTarget||workspaceId!==reviewTask||state.preparing)return;
+        verifyPanel.textContent="Resuming review…";
+        void readVerification(reviewTarget,reviewTask,++verificationEpoch,{decision:"resume-review",binding:result.binding});
+      };
+      verifyPanel.append(resumeReview);
+      return;
+    }
     var title={changes:"Review requested changes.",checking:"Verifying repair…",approval:"Approval needed for this commit.",approved:"Approved commit interrupted.",unfinished:"Verified commit interrupted.",rejecting:"Rejection interrupted. Confirm rejection to finish.",confirm:"Approval interrupted. Confirm the exact proposal again.",committed:"Verified repair committed.",rejected:"Commit rejected. Task paused.",held:"Evidence or permission changed. Commit paused."}[result.status];
     verifyPanel.append(h("span","",title||"Verification paused."));
     if(result.assessment) result.assessment.reports.forEach(function(review){
@@ -50,7 +69,7 @@ export const TASK_VERIFY_UI = String.raw`
     try{
       var value=await apiCall("taskVerify",{},{selection:target.selection,taskId:id,...(poll?{watch:true}:decision)});
       if(tick!==verificationEpoch||state.target!==target||id!==workspaceId)return;
-      if(poll?value.status==="checking":decision||value.status!=="held")drawVerification(value);
+      if(poll?value.status==="checking":decision||value.status!=="held"||value.reason==="review")drawVerification(value);
     }catch(_){
       if(decision&&tick===verificationEpoch)drawVerification({status:"held"});
     }

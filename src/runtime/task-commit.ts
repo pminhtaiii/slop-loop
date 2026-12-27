@@ -1,3 +1,4 @@
+import { confirmReview } from './task-review-journal.ts';
 import { ready } from './task-review-results.ts';
 /** Only the task feature ref receives a verified commit. Reconcile an exact operation, never replay missing writes. */
 import { assess, reviewBinding } from './task-review.ts';
@@ -62,7 +63,10 @@ async function stored(ctx: TaskContext, history: History, host: VerificationHost
   // Only the owner can create these private records. Rebuild the exact proposal against live inputs before consuming it.
   const checked = { evidence: details.evidence, policy: checkedPolicy(host) };
   const assessment = review.assessment;
-  if (ctx.host.review || assessment !== undefined) ensure(isObj(assessment) && assessment.binding === reviewBinding(ctx, history, checked).binding && Array.isArray(assessment.reports));
+  if (ctx.host.review || assessment !== undefined) {
+    ensure(isObj(assessment) && typeof assessment.binding === 'string' && assessment.binding === reviewBinding(ctx, history, checked).binding && Array.isArray(assessment.reports));
+    await confirmReview(ctx.location.folder, history.progress.sequence, assessment.binding, assessment.reports);
+  }
   const current = proposal(ctx, history, host, inputs, checked, { passed, failed, unrelated }, assessment as Assessment | undefined);
   ensure(digest(current) === digest(value));
   await verifyChecks(ctx.location.folder, details.evidence);
@@ -153,10 +157,12 @@ export async function propose(
   inputs: Inputs,
   details: Proposal['details'],
   report: Report,
+  resume?: string,
 ): Promise<Review & { status: 'approval' | 'committed' | 'changes' }> {
   const history = await readHistory(ctx);
   ensure(digest(inputsFor(ctx, history.progress, history.state)) === digest(inputs));
-  const assessment = ctx.host.review ? await assess(ctx, history, details) : undefined;
+  ensure(resume === undefined || ctx.host.review);
+  const assessment = ctx.host.review ? await assess(ctx, history, details, report, resume) : undefined;
   const value = proposal(ctx, history, host, inputs, details, report, assessment);
   ensure(host.released === true && ctx.host.released === true && (await ctx.current()));
   // At most 160,000 ASCII failure IDs and one inline reproduction fit below the reader limit.
