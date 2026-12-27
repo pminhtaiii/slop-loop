@@ -6,7 +6,7 @@
 
 **Status:** pending-dependencies
 
-Part of #644 on map #641. See specs/029-studio-review/spec.md (story 4) and contracts/decisions.md in that feature. Planning only. Verify through Studio browser and authenticated HTTP with temporary Git, real local checkpoints and controlled model and runner responses.
+Part of #644 on map #641. See specs/029-studio-review/spec.md (story 4) and contracts/decisions.md in that feature. Released for source and controlled tests. Verify through Studio browser and authenticated HTTP with temporary Git, real local checkpoints and controlled model and runner responses.
 
 - [ ] After a saved correction passes fresh checks, observe both original sessions receive their own prior context and incremental diff, including the previously passing reviewer. Failed or unavailable checks prevent dispatch.
 - [ ] Resolve an earlier finding only after its reviewer confirms it. Introduce a regression in the other role and observe a new blocker. Keep full diff access and reject stale responses.
