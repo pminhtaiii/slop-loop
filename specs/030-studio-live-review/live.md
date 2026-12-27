@@ -13,3 +13,15 @@ Groq served openai/gpt-oss-120b for all three requests. Each returned HTTP 200 w
 | Spec | 2961 | 39 |
 
 Three of twelve permitted calls were used without retry or fallback. This single example covers initial review through approval. Neither reviewer found a blocker, so it provides no live evidence of corrections, restart recovery or general review quality.
+
+## Follow-up on the combined build
+
+On 2026-12-28 local time, the earlier task held after a change to the reviewer prompt invalidated its policy binding. The coordinator started a separate task at `2f567a763b5b32ae067ca7e5ed51b36061e30d2f` on the same example, under the original grant and SQLite ledger. Isolated checks reached review. Standards saved a pass. Spec recorded usage but no validated verdict. The evidence does not establish why the result was missing.
+
+| Request | Prompt tokens | Completion tokens |
+| --- | ---: | ---: |
+| Coder | 390 | 173 |
+| Standards | 3201 | 39 |
+| Spec | 3181 | 53 |
+
+All three requests returned HTTP 200. Chrome reopened the second task after a server restart with outbound requests blocked. Studio showed a review hold. The count stayed at six of twelve for both tasks combined. No uncertain call was replayed. The checkout, index and HEAD remained unchanged. No provider refused a request. This demonstrates a safe hold, with no live approval on the follow-up build. Correction and incremental review were exercised separately with controlled responses.
