@@ -131,13 +131,13 @@ function backendMessage(proc, message) {
 }
 
 async function child() {
-  const [{ registration, config, token, source, stateRoot, recovery }] = await once(process, 'message');
+  const [{ registration, config, token, source, stateRoot, recovery, history }] = await once(process, 'message');
   stage('registration');
   assert.ok(recovery === 'record' || recovery === 'reopen');
   assert.equal(config.selectedStore, join(stateRoot, 'store'));
   stage('transport');
   const { credential, model, openProvider } = await import('./repair-provider.mjs');
-  const provider = await openProvider(source);
+  const provider = await openProvider(source, history?.calls);
   globalThis.fetch = provider.transport;
   // Like the SAVE10 host, establish the external transport before the assessor captures fetch at module evaluation.
   stage('runtime');
@@ -157,6 +157,7 @@ async function child() {
   const issue = await createIssueReader(provider.source)(provider.url, AbortSignal.timeout(10000));
   assert.equal(issue.status, 'ready');
   const reportDigest = issue.report.digest;
+  if (history) assert.equal(history.digest, reportDigest);
   const questionModel = 'gemini-2.5-flash';
   const prices = Object.fromEntries([model, questionModel, 'gemini-decision-2'].map(key => [key, { input: 0, output: 0 }]));
   const permitsText = text => !text.includes(credential) && !text.includes(token);
@@ -188,6 +189,22 @@ async function child() {
   process.send({ stages, accepted, admissions, calls: provider.calls, review: provider.evidence.review, rejected: provider.rejected(), budget: studio.budget.snapshot() });
 }
 
+// Only simulated provider history crosses the process boundary. Studio must independently
+// recover owner state, costs and approval. Never copy previous counts into a fresh call ledger.
+const histories = new WeakMap();
+function rememberCalls(host, token, digest, observation) {
+  const { calls, budget } = observation;
+  assert.equal(observation.rejected, 0);
+  assert.deepEqual(observation.stages, ['start', 'decision', 'resume', 'decision']);
+  assert.equal(observation.accepted.length, 0);
+  assert.ok([3, 4].includes(calls.coder));
+  assert.deepEqual(calls, { decision: 1, triage: 2, coder: calls.coder, review: 0 });
+  assert.equal(budget.unknown, false);
+  assert.equal(budget.calls, calls.decision + calls.triage + calls.coder);
+  assert.equal(budget.entries.length, budget.calls);
+  histories.set(host, { token, digest, calls: { ...calls } });
+}
+
 export async function startRecoveryBackend(host, config, token, recovery) {
   const proc = fork(new URL(import.meta.url), ['backend'], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'], serialization: 'advanced' });
   proc.on('message', message => backendMessage(proc, message));
@@ -206,7 +223,10 @@ export async function startRecoveryBackend(host, config, token, recovery) {
   };
   try {
     const ready = receive();
-    proc.send({ registration: { ...host.registration, workspaceProvisioning: undefined }, config, token, recovery, source: host.source, stateRoot: host.stateRoot });
+    const original = histories.get(host);
+    const history = recovery === 'reopen' && original?.token === token ? { digest: original.digest, calls: original.calls } : undefined;
+    if (history) histories.delete(host);
+    proc.send({ registration: { ...host.registration, workspaceProvisioning: undefined }, config, token, recovery, source: host.source, stateRoot: host.stateRoot, history });
     const info = await ready;
     assert.equal(loopback(info.url).origin, info.url);
     assert.match(info.digest, /^[a-f0-9]{64}$/);
@@ -214,10 +234,12 @@ export async function startRecoveryBackend(host, config, token, recovery) {
       ...info,
       pid: proc.pid,
       kill,
-      snapshot() {
+      async snapshot() {
         const result = receive();
         proc.send('snapshot');
-        return result;
+        const observation = await result;
+        if (recovery === 'record') rememberCalls(host, token, info.digest, observation);
+        return observation;
       },
     };
   } catch (error) {
@@ -332,11 +354,15 @@ async function exercise(host, replay, config) {
     assert.notEqual(fresh.token, stale.token);
     stage('race');
     const results = await Promise.all([post(fresh), post(fresh)]);
+    const after = await replacement.snapshot();
+    if (after.rejected) console.error('Recovery provider rejected request');
+    else if (after.calls.review !== 1) console.error('Recovery review count mismatch');
+    else if (after.accepted.length !== 1) console.error('Recovery completion count mismatch');
+    else if (!results.some(row => row.outcome === 'delivered')) console.error('Recovery delivery projection unavailable');
     assert.deepEqual(results.map(r => r.message).sort(), ['Completed', 'Repair recovery unavailable. Check owner state.']);
     completed = results.find(row => row.outcome === 'delivered');
     assert.match(completed.details, /Review accepted/);
     stage('receipt');
-    const after = await replacement.snapshot();
     assert.equal(after.rejected, 0);
     assert.deepEqual(after.calls, { ...silent, review: 1 });
     assert.deepEqual(after.stages, ['resume']);

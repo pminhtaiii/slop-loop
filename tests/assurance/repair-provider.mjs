@@ -77,7 +77,14 @@ function proposal(prompt, turn) {
   return { kind: 'propose-patch', proposalId, diff: patch, targetPaths: paths, approvedPlanRef };
 }
 
-function response(path, body, calls, evidence) {
+function response(path, body, calls, evidence, prior) {
+  // In a replacement PID only a fresh review may follow the original, metered patch.
+  if (prior) {
+    assert.equal(path, '/model');
+    assert.equal(body.response_format.type, 'json_object');
+    assert.equal(body.response_format.json_schema, undefined);
+    assert.equal(calls.coder, 0);
+  }
   if (path === '/decision') {
     assert.equal(body.model, 'gemini-decision-2');
     assert.ok(body.input.includes('SAVE10'));
@@ -126,7 +133,7 @@ function response(path, body, calls, evidence) {
     }
   } else {
     assert.equal(body.response_format.type, 'json_object');
-    assert.ok([3, 4].includes(calls.coder));
+    assert.ok([3, 4].includes(prior ? prior.coder : calls.coder));
     const review = JSON.parse(prompt.slice(prompt.indexOf('{')));
     assert.equal(review.request.purpose, 'final-review');
     evidence.review = review;
@@ -143,7 +150,12 @@ function response(path, body, calls, evidence) {
   };
 }
 
-export async function openProvider(directory) {
+export async function openProvider(directory, previousCalls) {
+  const prior = previousCalls === undefined ? undefined : Object.freeze({ ...previousCalls });
+  if (prior) {
+    assert.ok([3, 4].includes(prior.coder));
+    assert.deepEqual(prior, { decision: 1, triage: 2, coder: prior.coder, review: 0 });
+  }
   const calls = { decision: 0, triage: 0, coder: 0, review: 0 };
   const evidence = {};
   const native = globalThis.fetch;
@@ -165,7 +177,7 @@ export async function openProvider(directory) {
         raw += chunk;
         assert.ok(raw.length <= 1048576);
       }
-      res.end(JSON.stringify(response(req.url, JSON.parse(raw), calls, evidence)));
+      res.end(JSON.stringify(response(req.url, JSON.parse(raw), calls, evidence, prior)));
     } catch {
       rejected++;
       res.writeHead(400).end();
