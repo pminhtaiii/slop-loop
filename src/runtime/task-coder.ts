@@ -1,5 +1,6 @@
 /** A single UC-03 patch turn over captured bytes. The trusted owner holds both provider and edit authority. */
-import type { ApplyPatchAction } from '../contracts/foundation/uc03.ts';
+import { isDeepStrictEqual } from 'node:util';
+import type { ApplyPatchAction, TaskState } from '../contracts/foundation/uc03.ts';
 import { computeCanonicalSha256 } from '../contracts/foundation/uc03.ts';
 import { computeFileDigest } from '../foundation/docker-workspace-policy.ts';
 import type { CoderProposal, CoderTurnInputV02 } from '../uc03/agent-types.ts';
@@ -18,16 +19,23 @@ export interface TaskCoder {
   grant(input: CoderTurnInputV02, proposal: Patch): Promise<ApplyPatchAction | undefined>;
 }
 
-export async function edit(request: TaskInstruction, files: TaskFiles, coder: TaskCoder, scope: readonly string[], permitted: () => boolean): Promise<Delta> {
-  ensure(permitted());
+export async function edit(
+  request: TaskInstruction,
+  files: TaskFiles,
+  coder: TaskCoder,
+  scope: readonly string[],
+  permitted: () => boolean | Promise<boolean>,
+  review?: NonNullable<TaskState['reviewFindings']>,
+): Promise<Delta> {
+  ensure(await permitted());
   const turn = await coder.turn(Object.freeze({ ...files }));
-  ensure(turn && permitted());
+  ensure(turn && (await permitted()));
   const { generation, input } = turn;
   const { task, state } = input;
   ensure(task.taskId === request.taskId && task.repositoryId === request.projectId && task.goal === request.instruction);
-  ensure(
-    state.taskId === task.taskId && state.repositoryId === task.repositoryId && state.goal === task.goal && state.node === 'Patch' && state.plan?.decisionRef && input.purpose === 'propose-patch',
-  );
+  ensure(state.taskId === task.taskId && state.repositoryId === task.repositoryId && state.goal === task.goal && state.plan?.decisionRef);
+  if (review) ensure(state.node === 'Repair' && input.purpose === 'propose-repair' && state.latestReviewRef === review.reviewId && isDeepStrictEqual(state.reviewFindings, review));
+  else ensure(state.node === 'Patch' && input.purpose === 'propose-patch');
   // Match the host filesystem's canonical revision without giving the agent a checkout path.
   const revision = computeCanonicalSha256(
     Object.entries(files)
@@ -44,11 +52,11 @@ export async function edit(request: TaskInstruction, files: TaskFiles, coder: Ta
   const agent = generation.agentFor ? generation.agentFor(input) : generation.agent;
   ensure(agent);
   const result = await generateV02(agent, input);
-  ensure(result.ok && result.proposal.kind === 'propose-patch' && permitted());
+  ensure(result.ok && result.proposal.kind === 'propose-patch' && (await permitted()));
   const patch = result.proposal;
   ensure(patch.targetPaths.length && patch.targetPaths.every(path => scope.includes(path) && state.plan?.scopedChanges.includes(path) && Object.hasOwn(files, path) && !isExistingTestPath(path)));
   const action = await coder.grant(input, structuredClone(patch));
-  ensure(action?.kind === 'apply_patch' && action.baseRevisionDigest === state.repositoryRevisionDigest && action.patchContent === patch.diff && permitted());
+  ensure(action?.kind === 'apply_patch' && action.baseRevisionDigest === state.repositoryRevisionDigest && action.patchContent === patch.diff && (await permitted()));
   ensure(action.targetPaths.length === patch.targetPaths.length && patch.targetPaths.every(path => action.targetPaths.includes(path)));
   const writes = await planWrites(
     {
