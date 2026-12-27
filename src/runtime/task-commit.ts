@@ -1,3 +1,4 @@
+import { changes, savedCorrection, type Corrected } from './task-review-repair.ts';
 import { ready } from './task-review-results.ts';
 /** Only the task feature ref receives a verified commit. Reconcile an exact operation, never replay missing writes. */
 import { assess, reviewBinding } from './task-review.ts';
@@ -62,11 +63,12 @@ async function stored(ctx: TaskContext, history: History, host: VerificationHost
   // Only the owner can create these private records. Rebuild the exact proposal against live inputs before consuming it.
   const checked = { evidence: details.evidence, policy: checkedPolicy(host) };
   const assessment = review.assessment;
-  if (ctx.host.review || assessment !== undefined) ensure(isObj(assessment) && assessment.binding === reviewBinding(ctx, history, checked).binding && Array.isArray(assessment.reports));
+  const bound = ctx.host.review || assessment !== undefined ? reviewBinding(ctx, history, checked) : undefined;
+  if (bound) ensure(isObj(assessment) && assessment.binding === bound.binding && Array.isArray(assessment.reports));
   const current = proposal(ctx, history, host, inputs, checked, { passed, failed, unrelated }, assessment as Assessment | undefined);
   ensure(digest(current) === digest(value));
   await verifyChecks(ctx.location.folder, details.evidence);
-  return current.review;
+  return { review: current.review, goal: bound?.policy.task.goal };
 }
 function planned(ctx: TaskContext, history: History, review: Review) {
   const { taskId } = ctx.location;
@@ -126,7 +128,7 @@ export async function readVerified(ctx: TaskContext): Promise<Awaited<ReturnType
   ensure(host);
   const history = await readHistory(ctx);
   const inputs = inputsFor(ctx, history.progress, history.state);
-  const review = await stored(ctx, history, host, inputs);
+  const { review } = await stored(ctx, history, host, inputs);
   return reconcile(ctx, history, review);
 }
 
@@ -138,7 +140,7 @@ async function commit(ctx: TaskContext, history: History, host: VerificationHost
   ensure(!exists(folder, 'verified.json'));
   await checkFeature(ctx, intent.ref);
   ensure((await ctx.current()) && ctx.host.released === true && host.released === true && digest((await readHistory(ctx)).progress) === digest(history.progress));
-  ensure((await stored(ctx, history, host, inputs)).binding === review.binding && host.permitted(structuredClone(inputs), 'commit', review.binding) === true);
+  ensure((await stored(ctx, history, host, inputs)).review.binding === review.binding && host.permitted(structuredClone(inputs), 'commit', review.binding) === true);
   if (exists(folder, 'verified.intent.json')) ensure(digest(await read(folder, 'verified.intent.json')) === digest(intent));
   else await publishRecord(folder, 'verified.intent.json', JSON.stringify(intent));
   await writeObjects(ctx.project.root, plan);
@@ -163,22 +165,39 @@ export async function propose(
   const bytes = JSON.stringify(value);
   ensure(Buffer.byteLength(bytes) <= 32 * 1024 * 1024);
   await publishRecord(ctx.location.folder, 'review.json', bytes);
-  if (!ready(assessment)) return { ...value.review, status: 'changes' };
+  if (!ready(assessment)) {
+    const result = await changes(ctx, history, value.review);
+    ensure(result.status === 'changes');
+    return result;
+  }
   if (!value.review.ordinary) return { ...value.review, status: 'approval' };
   return commit(ctx, history, host, inputs, value.review);
 }
 
 export async function decide(
   ctx: TaskContext,
-  requested?: { decision: 'approve' | 'reject' | 'finish'; binding: string },
-): Promise<{ status: 'rejected' } | (Review & { status: 'changes' | 'committed' | 'approval' | 'approved' | 'confirm' | 'rejecting' | 'unfinished' | 'held' })> {
+  requested?: { decision: 'approve' | 'reject' | 'finish' | 'repair'; binding: string },
+): Promise<Corrected | { status: 'rejected' } | (Review & { status: 'changes' | 'committed' | 'approval' | 'approved' | 'confirm' | 'rejecting' | 'unfinished' | 'held' })> {
   const { folder, owner } = ctx.location,
     host = ctx.host.verification;
   ensure(host && host.released === true && ctx.host.released === true);
   const history = await readHistory(ctx);
+  if (history.event !== 'verification' && (!requested || requested.decision === 'repair')) return savedCorrection(ctx, history, requested?.binding);
   const inputs = inputsFor(ctx, history.progress, history.state);
-  const review = await stored(ctx, history, host, inputs);
-  if (!ready(review.assessment)) return { ...review, status: 'changes' };
+  const { review, goal } = await stored(ctx, history, host, inputs);
+  if (requested?.decision === 'repair') {
+    ensure(!ready(review.assessment) && goal && requested.binding === review.binding);
+    const common = await admitRepository(ctx.project);
+    return changes(ctx, history, review, {
+      binding: requested.binding,
+      goal,
+      async revalidate() {
+        ensure((await directRef(common, 'refs/studio/' + ctx.location.taskId + '/checkpoint')) === history.progress.commit);
+        ensure((await stored(ctx, history, host, inputs)).review.binding === review.binding);
+      },
+    });
+  }
+  if (!ready(review.assessment)) return changes(ctx, history, review);
   const intended = exists(folder, 'verified.intent.json');
   if (intended) {
     const { intent } = planned(ctx, history, review);

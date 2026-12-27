@@ -15,7 +15,7 @@ export const TASK_VERIFY_UI = String.raw`
     verifyPanel.hidden=!result;
     if(!result)return;
     if(result.retirement?.status==="retired"){showRetired(result.retirement);return;}
-    var title={changes:"Review requested changes.",checking:"Verifying repair…",approval:"Approval needed for this commit.",approved:"Approved commit interrupted.",unfinished:"Verified commit interrupted.",rejecting:"Rejection interrupted. Confirm rejection to finish.",confirm:"Approval interrupted. Confirm the exact proposal again.",committed:"Verified repair committed.",rejected:"Commit rejected. Task paused.",held:"Evidence or permission changed. Commit paused."}[result.status];
+    var title={corrected:"Correction saved. Checks pending.",changes:"Review requested changes.",checking:"Verifying repair…",approval:"Approval needed for this commit.",approved:"Approved commit interrupted.",unfinished:"Verified commit interrupted.",rejecting:"Rejection interrupted. Confirm rejection to finish.",confirm:"Approval interrupted. Confirm the exact proposal again.",committed:"Verified repair committed.",rejected:"Commit rejected. Task paused.",held:"Evidence or permission changed. Commit paused."}[result.status];
     verifyPanel.append(h("span","",title||"Verification paused."));
     if(result.assessment) result.assessment.reports.forEach(function(review){
       var title=review.role==="standards"?"Standards":"Spec";
@@ -24,6 +24,23 @@ export const TASK_VERIFY_UI = String.raw`
         verifyPanel.append(h("div","",finding.severity+" · "+finding.file+":"+finding.line+" ("+finding.side+") · "+finding.message));
       });
     });
+    if(result.repair){
+      var repair=result.repair;
+      var summary=repair.actions+(repair.actions===1?" correction":" corrections")+" · "+repair.excluded+(repair.excluded===1?" advisory":" advisories")+" · "+repair.used+" of "+repair.limit+" rounds used";
+      verifyPanel.append(h("div","",summary));
+      var reason={exhausted:"Repair limit reached. Remaining findings need your attention.",permission:"Correction paused. Permission or budget unavailable.",uncertain:"Correction paused. Check the previous attempt before continuing."}[repair.status];
+      if(reason)verifyPanel.append(h("div","",reason));
+      if(result.status==="changes"&&repair.status==="available"){
+        var assign=h("button","","Assign corrections to coder");
+        assign.type="button";
+        assign.onclick=function(){
+          assign.disabled=true;
+          assign.textContent="Saving correction…";
+          void readVerification(state.target,workspaceId,++verificationEpoch,{decision:"repair",binding:result.binding});
+        };
+        verifyPanel.append(assign);
+      }
+    }
     if(typeof result.passed==="number"){
       verifyPanel.append(h("div","",result.passed+" passed · "+result.failed+" failed"));
       (result.unrelated||[]).forEach(function(test){

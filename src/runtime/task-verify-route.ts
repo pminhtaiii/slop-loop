@@ -16,8 +16,8 @@ export async function verifyRoute(req: IncomingMessage, res: ServerResponse, lib
   const taskId = idOf(body.taskId),
     caller = req.headers['x-studio-caller'] ?? '';
   const { binding, decision } = body;
-  const request: { decision: 'approve' | 'reject' | 'finish'; binding: string } | undefined =
-    (decision === 'approve' || decision === 'reject' || decision === 'finish') && typeof binding === 'string' ? { decision, binding } : undefined;
+  const request: { decision: 'approve' | 'reject' | 'finish' | 'repair'; binding: string } | undefined =
+    (decision === 'approve' || decision === 'reject' || decision === 'finish' || decision === 'repair') && typeof binding === 'string' ? { decision, binding } : undefined;
   ensure(
     taskId && typeof caller === 'string' && only(body, request ? ['selection', 'taskId', 'decision', 'binding'] : body.watch === true ? ['selection', 'taskId', 'watch'] : ['selection', 'taskId']),
   );
