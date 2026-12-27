@@ -61,8 +61,10 @@ export function prepare(candidate: ReviewCandidate, policy: ReviewPolicy, role: 
   const verification = {
     baselineRef: candidate.baseline,
     results: task.requiredChecks.map((c, i) => {
-      const receipt = candidate.receipts[i];
-      ensure(receipt && candidate.checks.checks[i]?.recipe === c.checkId);
+      const checked = candidate.receipts[i];
+      ensure(checked && candidate.checks.checks[i]?.recipe === c.checkId);
+      const comparison = candidate.comparisons?.find(item => item.recipe === c.checkId);
+      const receipt = comparison ? hash({ candidate: checked, compare: comparison.receipt }).slice('sha256:'.length) : checked;
       return {
         checkId: c.checkId,
         evidenceId: receipt,

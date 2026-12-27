@@ -1,8 +1,11 @@
 /** Each numbered task-private record claims a single assignment before the coder may run. */
-import { readdir } from 'node:fs/promises';
+import { readdir, rename } from 'node:fs/promises';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import type { Delta, Workflow } from './task-host.ts';
 import { readRegular } from './project-source.ts';
 import { digest, ensure } from './task-state.ts';
-import { publishRecord } from './task-durable.ts';
+import { publishRecord, syncDirectory } from './task-durable.ts';
 import { isObj } from './workspace-ui-repair-request.ts';
 import type { RepairAssignment } from './task-review-assignment.ts';
 import type { TaskContext } from './task-save.ts';
@@ -12,7 +15,7 @@ export interface Rounds {
   readonly used: number;
   readonly sequences: readonly number[];
   readonly limit: number;
-  readonly previous?: { binding: string; sequence: number; actions: number; excluded: number };
+  readonly previous?: { binding: string; sequence: number; actions: number; excluded: number; operation?: string };
 }
 export async function rounds(ctx: TaskContext, h: History): Promise<Rounds> {
   const { folder, taskId } = ctx.location;
@@ -37,15 +40,17 @@ export async function rounds(ctx: TaskContext, h: History): Promise<Rounds> {
     ensure(typeof binding === 'string' && Array.isArray(actions) && actions.length && Array.isArray(excluded));
     limit = Math.min(limit, record.limit);
     sequences.push(sequence);
-    previous = { binding, sequence, actions: actions.length, excluded: excluded.length };
+    const operation = record.nonce === undefined ? undefined : digest(record);
+    previous = { binding, sequence, actions: actions.length, excluded: excluded.length, ...(operation ? { operation } : {}) };
   }
   return { used: names.length, sequences, limit, ...(previous ? { previous } : {}) };
 }
 
-export async function claimRound(ctx: TaskContext, h: History, budget: Rounds, assignment: RepairAssignment): Promise<void> {
+export async function claimRound(ctx: TaskContext, h: History, budget: Rounds, assignment: RepairAssignment): Promise<string> {
   ensure(budget.used < budget.limit && budget.previous?.binding !== assignment.binding);
   const round = budget.used + 1;
   const record = {
+    nonce: randomUUID(),
     taskId: ctx.location.taskId,
     start: ctx.setup.intent.binding,
     round,
@@ -56,5 +61,32 @@ export async function claimRound(ctx: TaskContext, h: History, budget: Rounds, a
     actions: assignment.actions.map(a => a.sources),
     excluded: assignment.excluded,
   };
-  await publishRecord(ctx.location.folder, 'repair-round-' + round + '.json', JSON.stringify({ record, receipt: digest(record) }));
+  const operation = digest(record);
+  await publishRecord(ctx.location.folder, operation + '.coder-ready', operation);
+  await publishRecord(ctx.location.folder, 'repair-round-' + round + '.json', JSON.stringify({ record, receipt: operation }));
+  return operation;
+}
+
+// A missing marker is never proof of non-dispatch. Old claims and ambiguous effects stay held.
+type CorrectionProgress = { status: 'ready' } | { status: 'saved'; delta: Delta; state: string };
+export async function correctionProgress(folder: string, operation: string): Promise<CorrectionProgress | undefined> {
+  const ready = await readRegular(folder, operation + '.coder-ready', 64);
+  const started = await readRegular(folder, operation + '.coder-started', 64);
+  const result = await readRegular(folder, operation + '.coder-result', 8 * 1024 * 1024);
+  if (ready && !started && !result && ready.toString() === operation) return { status: 'ready' as const };
+  if (ready || started?.toString() !== operation || !result) return;
+  const value: unknown = JSON.parse(result.toString());
+  ensure(isObj(value) && isObj(value.delta) && typeof value.state === 'string' && value.seal === digest([operation, value.state, value.delta]));
+  ensure(Object.values(value.delta).every(text => typeof text === 'string'));
+  return { status: 'saved' as const, delta: value.delta as Delta, state: value.state };
+}
+
+export async function beginCorrection(folder: string, operation: string): Promise<void> {
+  await rename(join(folder, operation + '.coder-ready'), join(folder, operation + '.coder-started'));
+  await syncDirectory(folder);
+}
+
+export async function retainCorrection(folder: string, operation: string, current: Workflow, delta: Delta): Promise<void> {
+  const state = digest(current);
+  await publishRecord(folder, operation + '.coder-result', JSON.stringify({ state, delta, seal: digest([operation, state, delta]) }));
 }

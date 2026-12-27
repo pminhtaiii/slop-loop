@@ -21,6 +21,7 @@ import type { Assessment, ReviewCandidate, ReviewPolicy, RoleReport } from './ta
 import { prepare } from './task-review-reads.ts';
 
 export interface Checks {
+  readonly comparisons?: readonly string[];
   readonly policy: CheckPolicy;
   readonly evidence: readonly (Evidence | string)[];
 }
@@ -28,8 +29,21 @@ export interface Checks {
 export function reviewBinding(ctx: TaskContext, history: History, details: Checks): { candidate: ReviewCandidate; policy: ReviewPolicy; binding: string } {
   const host = ctx.host.review;
   ensure(host && history.event === 'verification' && !history.progress.paused);
-  const [baseline, ...receipts] = details.evidence;
-  ensure(baseline && typeof baseline !== 'string' && baseline.phase === 'reproduce' && receipts.every(r => typeof r === 'string') && receipts.length === details.policy.checks.length);
+  const [baseline, ...records] = details.evidence;
+  ensure(baseline && typeof baseline !== 'string' && baseline.phase === 'reproduce' && records.every(r => typeof r === 'string'));
+  const comparisons: { recipe: string; receipt: string }[] = [];
+  let index = 0;
+  const receipts = details.policy.checks.map(({ recipe, mandatory }) => {
+    const candidate = records[index++];
+    ensure(candidate);
+    if (details.comparisons?.[comparisons.length] === recipe) {
+      const receipt = records[index++];
+      ensure(receipt && !mandatory && details.policy.allowUnrelated);
+      comparisons.push({ recipe, receipt });
+    }
+    return candidate;
+  });
+  ensure(index === records.length && comparisons.length === (details.comparisons?.length ?? 0));
   const { intent } = ctx.setup;
   const candidate: ReviewCandidate = {
     taskId: ctx.location.taskId,
@@ -45,6 +59,7 @@ export function reviewBinding(ctx: TaskContext, history: History, details: Check
     scope: history.scope,
     checks: details.policy,
     receipts,
+    ...(comparisons.length ? { comparisons } : {}),
     baseline: digest(baseline),
   };
   const policy = structuredClone(host.policy(structuredClone(candidate)));

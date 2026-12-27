@@ -6,7 +6,7 @@ import { readBody, only, idOf, sendJson } from './workspace-ui-repair-request.ts
 import { taskLocation, loadSetup, ensure } from './task-state.ts';
 import { withTaskLock } from './task-lock.ts';
 import { restoreTask } from './task-instruction.ts';
-import { progressReport } from './task-results.ts';
+import { finishReport, progressReport } from './task-results.ts';
 import { afterCommit } from './task-retire.ts';
 import { pendingReview } from './task-review-resume.ts';
 import { recheck } from './task-review-recheck.ts';
@@ -45,7 +45,13 @@ export async function verifyRoute(req: IncomingMessage, res: ServerResponse, lib
   const ctx = { location, project, setup, current, host };
 
   const result = await withTaskLock(location.folder, async () => {
-    if (check !== undefined) return afterCommit(ctx, await recheck(ctx, check));
+    if (check !== undefined) {
+      try {
+        return await afterCommit(ctx, await recheck(ctx, check));
+      } finally {
+        finishReport(location);
+      }
+    }
     const history = await readHistory(ctx);
     if (history.event === 'verification' && !lstatSync(join(location.folder, proposalFile(ctx, history)), { throwIfNoEntry: false })) {
       ensure(!request && host.review);

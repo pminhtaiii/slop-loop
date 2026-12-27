@@ -15,7 +15,8 @@ export async function evaluate(
   policy: CheckPolicy,
   last: Progress,
   inputs: Inputs,
-): Promise<{ results: string[]; unrelated: string[]; regressions: string[]; passed: number; failed: number }> {
+): Promise<{ results: string[]; comparisons: string[]; unrelated: string[]; regressions: string[]; passed: number; failed: number }> {
+  const comparisons: string[] = [];
   const results: string[] = [],
     unrelated: string[] = [],
     regressions: string[] = [];
@@ -33,6 +34,7 @@ export async function evaluate(
       continue;
     }
     const comparison = await check(ctx, host, policy, last, inputs, 'compare', recipe);
+    comparisons.push(recipe.recipe);
     results.push(await retainCheck(ctx.location, last.sequence, inputs, policy, recipe, comparison));
     ensure(digest(selected(comparison)) === digest(selected(result)));
     const passedBefore = new Set(comparison.passed);
@@ -52,5 +54,5 @@ export async function evaluate(
     }
     report(ctx.location, { passed, failed, unrelated });
   }
-  return { results, unrelated, regressions, passed, failed };
+  return { results, comparisons, unrelated, regressions, passed, failed };
 }

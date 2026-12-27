@@ -41,7 +41,7 @@ async function compare(root: string, candidate: ReviewCandidate, target: string)
   return { reviewed: candidate.revision, target, start: start.tree, tree: result.tree };
 }
 
-export async function squashEvidence(ctx: TaskContext, history: History, details: Parameters<typeof reviewBinding>[2], assessmentBinding: string): Promise<Equivalence> {
+export async function squashEvidence(ctx: TaskContext, history: History, details: Parameters<typeof reviewBinding>[2], assessmentBinding: string): Promise<Equivalence | undefined> {
   const { folder } = ctx.location;
   function select(live: History) {
     const { candidate, policy, binding } = reviewBinding(ctx, live, details);
@@ -62,7 +62,7 @@ export async function squashEvidence(ctx: TaskContext, history: History, details
   const name = 'equivalence-' + assessmentBinding + '.json';
   const record = JSON.stringify({ assessmentBinding, ...proof });
   const previous = await readRegular(folder, name);
-  ensure(!previous || previous.toString() === record);
+  if (previous && previous.toString() !== record) return;
   await verifyChecks(folder, details.evidence);
   const current = await readHistory(ctx);
   ensure((await ctx.current()) && select(current).target === target);

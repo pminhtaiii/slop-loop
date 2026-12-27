@@ -4,7 +4,7 @@ import { changes, savedCorrection, type Corrected } from './task-review-repair.t
 import { squashEvidence } from './task-review-squash.ts';
 import { ready } from './task-review-results.ts';
 /** Only the task feature ref receives a verified commit. Reconcile an exact operation, never replay missing writes. */
-import { assess, reviewBinding } from './task-review.ts';
+import { assess, reviewBinding, type Checks } from './task-review.ts';
 import type { Assessment } from './task-review-host.ts';
 import { verifyChecks } from './task-attempts.ts';
 import { directRef } from './task-refs.ts';
@@ -16,8 +16,8 @@ import { baseline, writeObjects } from './task-git.ts';
 import { admitRepository } from './task-admission.ts';
 import { readHistory, type History } from './task-history.ts';
 import type { TaskContext } from './task-save.ts';
-import type { Inputs, VerificationHost, CheckPolicy } from './task-verify-host.ts';
-import { inputsFor, checkedPolicy, type Evidence } from './task-evidence.ts';
+import type { Inputs, VerificationHost } from './task-verify-host.ts';
+import { inputsFor, checkedPolicy } from './task-evidence.ts';
 import { describe } from './task-risk.ts';
 import { publishRecord } from './task-durable.ts';
 import { readDecision, recordDecision, interruptedDecision } from './task-decision.ts';
@@ -38,7 +38,7 @@ export interface Review extends Report {
 }
 interface Proposal {
   readonly review: Review;
-  readonly details: { readonly evidence: readonly (Evidence | string)[]; readonly policy: CheckPolicy };
+  readonly details: Checks;
 }
 const exists = (folder: string, file: string) => !!lstatSync(join(folder, file), { throwIfNoEntry: false });
 
@@ -59,7 +59,8 @@ function proposal(ctx: TaskContext, history: History, host: VerificationHost, in
 }
 
 export function proposalFile(ctx: TaskContext, history: History): string {
-  return ctx.host.review && history.verifications.length > 1 ? 'review-' + history.progress.sequence + '.proposal.json' : 'review.json';
+  const later = 'review-' + history.progress.sequence + '.proposal.json';
+  return history.verifications.length > 1 && (exists(ctx.location.folder, later) || exists(ctx.location.folder, 'repair-round-1.json')) ? later : 'review.json';
 }
 async function stored(ctx: TaskContext, history: History, host: VerificationHost, inputs: Inputs) {
   const value = await read(ctx.location.folder, proposalFile(ctx, history));
@@ -68,9 +69,15 @@ async function stored(ctx: TaskContext, history: History, host: VerificationHost
   const { passed, failed, unrelated } = review;
   ensure(typeof passed === 'number' && typeof failed === 'number' && Array.isArray(unrelated) && unrelated.every(v => typeof v === 'string'));
   // Only the owner can create these private records. Rebuild the exact proposal against live inputs before consuming it.
-  const checked = { evidence: details.evidence, policy: checkedPolicy(host) };
+  const comparisons = details.comparisons;
+  ensure(comparisons === undefined || (Array.isArray(comparisons) && comparisons.every(name => typeof name === 'string')));
+  const checked = { evidence: details.evidence, policy: checkedPolicy(host), ...(comparisons ? { comparisons } : {}) };
   const assessment = review.assessment;
-  const bound = ctx.host.review || assessment !== undefined ? reviewBinding(ctx, history, checked) : undefined;
+  // Preserve an already-issued legacy proposal across rollout. Never downgrade a reviewed task.
+  if (assessment === undefined) {
+    ensure(!exists(ctx.location.folder, 'review-' + history.progress.sequence + '.start.json') && !exists(ctx.location.folder, 'checked-' + history.operationId + '.json'));
+  }
+  const bound = assessment !== undefined ? reviewBinding(ctx, history, checked) : undefined;
   if (bound) {
     ensure(isObj(assessment) && typeof assessment.binding === 'string' && assessment.binding === bound.binding && Array.isArray(assessment.reports));
     await lineage(ctx, history, bound.policy);
@@ -179,7 +186,7 @@ export async function propose(
   details: Proposal['details'],
   report: Report,
   resume?: string,
-): Promise<Review & { status: 'approval' | 'committed' | 'changes' | 'equivalent' }> {
+): Promise<Review & { status: 'approval' | 'committed' | 'changes' | 'equivalent' | 'held' }> {
   const history = await readHistory(ctx);
   ensure(digest(inputsFor(ctx, history.progress, history.state)) === digest(inputs));
   ensure(resume === undefined || ctx.host.review);
@@ -195,9 +202,14 @@ export async function propose(
     ensure(result.status === 'changes');
     return result;
   }
-  if (assessment && ctx.host.review?.proposedSquash) return { ...value.review, status: 'equivalent', equivalence: await squashEvidence(ctx, history, details, assessment.binding) };
+  if (assessment && ctx.host.review?.proposedSquash) return compareProposal(ctx, history, value.review, details, assessment.binding);
   if (!value.review.ordinary) return { ...value.review, status: 'approval' };
   return commit(ctx, history, host, inputs, value.review);
+}
+
+async function compareProposal(ctx: TaskContext, history: History, review: Review, details: Checks, binding: string) {
+  const equivalence = await squashEvidence(ctx, history, details, binding);
+  return equivalence ? { ...review, status: 'equivalent' as const, equivalence } : { ...review, status: 'held' as const };
 }
 
 export async function decide(
@@ -226,7 +238,7 @@ export async function decide(
   if (!ready(review.assessment)) return changes(ctx, history, review);
   if (review.assessment && ctx.host.review?.proposedSquash) {
     ensure(!requested);
-    return { ...review, status: 'equivalent', equivalence: await squashEvidence(ctx, history, details, review.assessment.binding) };
+    return compareProposal(ctx, history, review, details, review.assessment.binding);
   }
   const intended = exists(folder, 'verified.intent.json');
   if (intended) {

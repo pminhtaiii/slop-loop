@@ -1,5 +1,7 @@
 import { checkBudgets, exhausted, paused, workflow } from './task-journal.ts';
 import { evaluate } from './task-comparison.ts';
+import { randomUUID } from 'node:crypto';
+import { stageReview } from './task-review-journal.ts';
 import { execute } from './task-events.ts';
 import { save, type Progress, type TaskContext } from './task-save.ts';
 import type { TaskRun } from './task-host.ts';
@@ -31,7 +33,11 @@ export async function verifyRepair(
     ensure(Object.keys(inputs.delta).length);
     const outcome = await evaluate(ctx, host, policy, last, inputs);
     const { results, passed, failed, unrelated, regressions } = outcome;
-    const progress = await save(ctx, run, last, 'verification', {});
+    const operationId = randomUUID();
+    const details = { evidence: [reproduced, ...results], policy, ...(ctx.host.review && outcome.comparisons.length ? { comparisons: outcome.comparisons } : {}) };
+    const report = { passed, failed, unrelated };
+    if (!regressions.length && ctx.host.review) await stageReview(ctx.location.folder, operationId, details, report);
+    const progress = await save(ctx, run, last, 'verification', {}, operationId);
     ensure(!progress.paused);
     if (regressions.length) {
       if (host instanceof IsolatedChecks) throw new CheckHold('checks-failed');
@@ -44,7 +50,7 @@ export async function verifyRepair(
       last = await execute(ctx, { scope: run.scope, authorize: run.authorize.bind(run), state: run.state.bind(run), run: repair }, retry);
       continue;
     }
-    const verification = await propose(ctx, host, inputs, { evidence: [reproduced, ...results], policy }, { passed, failed, unrelated });
+    const verification = await propose(ctx, host, inputs, details, report);
     return { status: 'saved' as const, sequence: progress.sequence, verification };
   }
 }

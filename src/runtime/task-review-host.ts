@@ -16,6 +16,7 @@ export interface ReviewCandidate extends TaskIdentity {
   readonly scope: readonly string[];
   readonly checks: CheckPolicy;
   readonly receipts: readonly string[];
+  readonly comparisons?: readonly { recipe: string; receipt: string }[];
   readonly baseline: string;
 }
 

@@ -1,6 +1,6 @@
 /** Private, per-checkpoint review progress. Call under the task lock.
  * A claim survives an uncertain provider effect. Only a definite admission refusal can release it. */
-import { unlink } from 'node:fs/promises';
+import { readdir, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { validateProviderUsage, type ProviderUsage } from '../contracts/foundation/uc03.ts';
 import { readRegular } from './project-source.ts';
@@ -33,6 +33,20 @@ async function read(folder: string, name: string) {
 }
 
 const intent = (sequence: number) => 'review-' + sequence + '.start.json';
+
+// Only the operation selected by the durable verification checkpoint may consume this handoff.
+export async function stageReview(folder: string, operationId: string, details: Checks, report: Report): Promise<void> {
+  await record(folder, 'checked-' + operationId + '.json', { details, report });
+}
+
+export async function pendingStart(folder: string, sequence: number, operationId: string): Promise<Pick<ReviewStart, 'details' | 'report'> | undefined> {
+  const names = await readdir(folder);
+  if (names.includes(intent(sequence))) return;
+  ensure(!names.some(name => name.startsWith('review-' + sequence + '-')));
+  const staged = await read(folder, 'checked-' + operationId + '.json');
+  ensure(staged && isObj(staged.details) && isObj(staged.report));
+  return staged as unknown as Pick<ReviewStart, 'details' | 'report'>;
+}
 
 export async function startReview(folder: string, sequence: number, start: ReviewStart): Promise<void> {
   await record(folder, intent(sequence), start);
