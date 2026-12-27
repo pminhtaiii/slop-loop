@@ -6,7 +6,14 @@ function localOutcome(result) {
     const summary = checks.status === 'approval' ? tr('Approval needed for this commit.', 'Cần phê duyệt commit này.')
       : checks.status === 'committed' ? tr('Verified repair committed.', 'Đã commit bản sửa được xác minh.')
       : tr('Verification paused. Inspect the saved repair.', 'Tạm dừng xác minh. Kiểm tra tác vụ đã lưu.');
-    return summary + (typeof checks.passed === 'number' ? ' ' + checks.passed + tr(' passed · ', ' đạt · ') + checks.failed + tr(' failed', ' lỗi') : '');
+    const verdicts = (checks.assessment?.reports || []).map(report => {
+      const role = report.role === 'standards' ? tr('Standards', 'Tiêu chuẩn') : tr('Spec', 'Đặc tả');
+      const status = report.status === 'pass' ? tr('Passed', 'Đạt') : tr('Blocked', 'Bị chặn');
+      return [role + ' · ' + status, ...report.findings.map(finding => finding.file + ':' + finding.line + ' ' + finding.message)].join(' ');
+    });
+    const outcome = checks.status === 'changes' ? tr('Review requested changes.', 'Cần sửa theo đánh giá.') : summary;
+    const counts = typeof checks.passed === 'number' ? ' ' + checks.passed + tr(' passed · ', ' đạt · ') + checks.failed + tr(' failed', ' lỗi') : '';
+    return [outcome + counts, ...verdicts].join(' — ');
   }
   if (result.status === 'saved') return tr('Progress saved. Check results are unavailable.', 'Đã lưu tiến độ. Chưa có kết quả kiểm thử.');
   if (result.status === 'denied') return tr('Repair denied. Check runner access and reopen the saved repair.', 'Từ chối sửa lỗi. Kiểm tra quyền chạy và mở lại tác vụ.');

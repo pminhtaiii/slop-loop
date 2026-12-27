@@ -1,5 +1,6 @@
 import { retireRoute } from './task-retire-route.ts';
 import { composeProjects } from './task-pipeline.ts';
+import { liveOwners } from './task-live.ts';
 import { CheckHold } from './task-runner.ts';
 import { progressRoute } from './task-actions.ts';
 import { verifyRoute } from './task-verify-route.ts';
@@ -53,7 +54,12 @@ export function studioProjects(
   excerpts?: StudioExcerpts,
 ): ProjectRoutes {
   const live = options.live && !options.studio;
-  const config = composeProjects(options.studio?.projects ?? (live ? { directory: join(homedir(), '.slop-loop', 'projects') } : undefined));
+  const projectsConfig = options.studio?.projects ?? (live ? { directory: join(homedir(), '.slop-loop', 'projects') } : undefined);
+  const repairOwners =
+    projectsConfig && !projectsConfig.taskHost && !projectsConfig.taskPipeline && !projectsConfig.repairOwners
+      ? liveOwners(projectsConfig.directory, env, options.fetch ? { fetch: options.fetch } : {})
+      : undefined;
+  const config = composeProjects(repairOwners && projectsConfig ? { ...projectsConfig, repairOwners } : projectsConfig);
   // A trusted host can supply studio.projects.baseline in live mode while
   // keeping the default question service. Never derive a runner from user input.
   const owners =
