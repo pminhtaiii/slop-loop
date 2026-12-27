@@ -2,23 +2,17 @@
 
 ## Dependency-install check added to CI - 2026-10-31
 
-`repository-policy` now runs `check-dependency-install.mjs`, the last local gate with no CI counterpart, so push-only publication defers verification rather than dropping it. No remote run backs this.
+`repository-policy` runs `check-dependency-install.mjs`, the final local gate missing from CI. Remote execution remains unverified.
 
 ## Merge-gating narrowed to four checks - 2026-10-30
 
-The user asked that only static analysis and PR metadata be required for merging.
-Source now activates `ci-v5`, whose four names are `static-lint`,
-`static-types`, `repository-policy` and `pr-metadata`. The `build`,
-`contributor-tooling-tests` and `runtime-tests` lanes keep running and keep
-being validated by `tests/ci/workflow-contracts.test.mjs`, but they no longer
-gate a merge. `ci-v4` stays immutable so merged heads assessed under it remain
-reproducible, and `.github/branch-protection.json` mirrors the four `ci-v5`
-names.
+At the user's request, `ci-v5` and `.github/branch-protection.json` list four required checks
+(`static-lint`, `static-types`, `repository-policy` and `pr-metadata`).
+`tests/ci/workflow-contracts.test.mjs` still validates the nonblocking `build`,
+`contributor-tooling-tests` and `runtime-tests` jobs. Immutable `ci-v4` preserves prior assessments.
 
-The live development protection rule still requires the seven `ci-v4` names.
-Moving it to the four `ci-v5` names is a separate, explicitly authorized
-external change with read-back; this batch makes no remote change and claims
-no remote enforcement.
+At rollout, live development protection still required all seven `ci-v4` checks.
+Changing it requires separate authorization and read-back. No remote rule changed.
 
 ## Ubuntu-only replacement — 2026-10-30
 
@@ -143,9 +137,9 @@ guessed, never branch-prefix matches, never the private submission repository.
 Audit method for a retained entry: read the public PR with `gh api repos/pminhtaiii/slop-loop/pulls/<n>`,
 require `state: closed`, `merged_at` non-null, then record `repositoryId`, `number`, `head`,
 `head.repo.id`, and the source tree from `gh api repos/pminhtaiii/slop-loop/git/commits/<head>`.
-Bindings needed for paired-ticket completion are those whose resolving PRs are merged while their
-paired tickets remain open. At this revision no open public issue body references a resolving PR URL
-and no retained completion record binds an open pair, so the audited binding list starts empty.
+The historical audit checked merged resolving PRs for which linked issues remained open
+across both repositories. At this revision no open public issue body references a resolving PR URL
+and no retained completion record binds such a set of open issues, so the audited binding list starts empty.
 Populate it when a specific merged resolving head is claimed, using the method above.
 
 ## Stage A1 â€” preparation (superseded by A2)
