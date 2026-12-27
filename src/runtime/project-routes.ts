@@ -7,7 +7,7 @@ import { verifyRoute } from './task-verify-route.ts';
 import { taskRoute } from './task-routes.ts';
 import { captureHandler } from './project-capture.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import type { ProjectLibrary } from './project-library.ts';
+import type { ProjectLibrary, ProjectOptions } from './project-library.ts';
 import { readBody, sendJson } from './workspace-ui-repair-request.ts';
 
 import { recoveryRoute } from './task-recovery-route.ts';
@@ -44,8 +44,18 @@ interface ProjectRoutes {
   handle(req: IncomingMessage, res: ServerResponse, path: string): boolean;
   render(req: IncomingMessage, workflow: InitialConversationWorkflow, root: string, target?: { id: string; name: string }): string;
 }
+/** Validate live grants before the launcher opens any embedded server. */
+export function prepareProjects(options: WorkspaceUiCliArgs, env: Record<string, string | undefined>): ProjectOptions | undefined {
+  const live = options.live && !options.studio;
+  const projectsConfig = options.studio?.projects ?? (live ? { directory: join(homedir(), '.slop-loop', 'projects') } : undefined);
+  const automatic = options.live && projectsConfig && !projectsConfig.taskHost && !projectsConfig.taskPipeline && !projectsConfig.repairOwners;
+  if (automatic && env.STUDIO_LIVE_REVIEW && !env.GROQ_API_KEY?.trim()) throw Error('STUDIO_LIVE_REVIEW requires GROQ_API_KEY');
+  const repairOwners = automatic ? liveOwners(projectsConfig.directory, env, options.fetch ? { fetch: options.fetch } : {}) : undefined;
+  return composeProjects(repairOwners && projectsConfig ? { ...projectsConfig, repairOwners } : projectsConfig);
+}
 export function studioProjects(
   options: WorkspaceUiCliArgs,
+  config: ProjectOptions | undefined,
   operatorToken: string,
   generated: boolean,
   env: Record<string, string | undefined>,
@@ -54,12 +64,6 @@ export function studioProjects(
   excerpts?: StudioExcerpts,
 ): ProjectRoutes {
   const live = options.live && !options.studio;
-  const projectsConfig = options.studio?.projects ?? (live ? { directory: join(homedir(), '.slop-loop', 'projects') } : undefined);
-  const repairOwners =
-    projectsConfig && !projectsConfig.taskHost && !projectsConfig.taskPipeline && !projectsConfig.repairOwners
-      ? liveOwners(projectsConfig.directory, env, options.fetch ? { fetch: options.fetch } : {})
-      : undefined;
-  const config = composeProjects(repairOwners && projectsConfig ? { ...projectsConfig, repairOwners } : projectsConfig);
   // A trusted host can supply studio.projects.baseline in live mode while
   // keeping the default question service. Never derive a runner from user input.
   const owners =

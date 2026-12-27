@@ -1,3 +1,5 @@
+import { join } from 'node:path';
+import { publishRecord } from './task-durable.ts';
 import { hasSavedCoderTurn } from './task-live-ledger.ts';
 import type { RepairOwners } from './task-pipeline.ts';
 import type { TaskFiles } from './task-host.ts';
@@ -18,6 +20,11 @@ export function liveOwners(directory: string, env: Record<string, string | undef
   if (!config) return;
   const key = env.GROQ_API_KEY;
   if (!key?.trim()) return;
+  try {
+    configuration(config);
+  } catch {
+    throw Error('Invalid STUDIO_LIVE_REVIEW configuration');
+  }
   const send = services.fetch ?? fetch;
   return {
     resolve(id) {
@@ -47,7 +54,10 @@ export function liveOwners(directory: string, env: Record<string, string | undef
         },
         async admit(request) {
           if (request.instruction !== scope.instruction || !host.current()) return;
-          return coderPlan(host, key, send);
+          const plan = coderPlan(host, key, send);
+          const { taskId, owner, projectId, tree, binding } = id;
+          await publishRecord(join(directory, 'tasks', taskId), 'live-owner.json', JSON.stringify({ taskId, owner, projectId, tree, binding }));
+          return plan;
         },
         verification: {
           released: true,

@@ -9,9 +9,9 @@ import type { Authority } from './task-live-config.ts';
 import type { Approved } from './task-live-plan.ts';
 import type { ReviewRole } from './task-review-host.ts';
 import { ensure } from './task-state.ts';
-import { reserve } from './task-live-ledger.ts';
+import { reserve, reservedReview } from './task-live-ledger.ts';
 
-export function admitProvider(host: Authority, plan: Approved, specialist: 'coder' | ReviewRole, operation: string, contextDigest: string): UC03CoderAdmission | undefined {
+export function admitProvider(host: Authority, plan: Approved, specialist: 'coder' | ReviewRole, operation: string, contextDigest: string, reservedRequestId?: string): UC03CoderAdmission | undefined {
   const { task, state, owner, decision, binding } = plan;
   ensure(host.current() && state.plan && state.plan.decisionRef === decision && binding);
   const role = specialist === 'coder' ? 'coder' : 'reviewer';
@@ -21,7 +21,7 @@ export function admitProvider(host: Authority, plan: Approved, specialist: 'code
   const identity = { providerId: 'provider-groq', modelId: host.scope.model };
   const finiteBounds = { maxInputTokens: 16384, maxOutputTokens: 4096, maxBillableTokens: 20480, maxCostUsd: 0, ...(role === 'reviewer' ? { maxReviewerIterations: 8 } : {}) };
   const { maxInputTokens, maxOutputTokens, maxBillableTokens, maxCostUsd } = finiteBounds;
-  const providerRequestId = role + '-' + randomUUID();
+  const providerRequestId = reservedRequestId ?? role + '-' + randomUUID();
   const request: ProviderRequest = {
     taskId,
     runId,
@@ -82,6 +82,8 @@ export function admitProvider(host: Authority, plan: Approved, specialist: 'code
     trustedContext: { ...common, providerAdmissionReceiptRef: receiptId, providerAdmissionReceiptDigest: receiptDigest, requestLimits: { timeoutMs: request.timeoutMs, ...finiteBounds } },
   };
   ensure(validateProviderAdmissionV02(admission.context, admission.trustedContext).ok);
-  if (!reserve(host, request, specialist, operation)) return;
+  if (reservedRequestId !== undefined) {
+    if (specialist === 'coder' || reservedReview(host, specialist, operation, contextDigest) !== reservedRequestId) return;
+  } else if (!reserve(host, request, specialist, operation)) return;
   return admission;
 }

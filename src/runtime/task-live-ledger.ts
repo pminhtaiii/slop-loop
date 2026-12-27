@@ -1,20 +1,35 @@
 /** Reserve on disk before every network effect. A lost response consumes its slot permanently. */
 import { DatabaseSync } from 'node:sqlite';
-import { lstatSync } from 'node:fs';
+import { lstatSync, readFileSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import type { ProviderRequest, ProviderUsage } from '../contracts/foundation/uc03.ts';
 import type { Authority } from './task-live-config.ts';
+import type { ReviewRole } from './task-review-host.ts';
 import { ensure } from './task-state.ts';
 
 export function ledger<T>(host: Authority, fn: (db: DatabaseSync) => T, readOnly = false): T {
   const path = host.config + '.sqlite';
+  const marker = path + '.id';
+  const anchor = lstatSync(marker, { throwIfNoEntry: false });
   const stat = lstatSync(path, { throwIfNoEntry: false });
+  ensure(!anchor || (anchor.isFile() && anchor.nlink === 1 && anchor.size === 36 && stat && stat.size > 0));
   ensure(!stat || (stat.isFile() && stat.nlink === 1));
   const db = new DatabaseSync(path, { readOnly });
   try {
-    if (!readOnly)
+    db.exec('PRAGMA busy_timeout=2500');
+    if (!readOnly) db.exec('PRAGMA synchronous=FULL');
+    if (!anchor && !readOnly) {
+      // Bootstrap under the SQLite writer lock. A lost database must not create a fresh allowance.
+      db.exec('BEGIN IMMEDIATE');
+      const id = randomUUID();
       db.exec(
-        'PRAGMA synchronous=FULL; PRAGMA busy_timeout=2500; CREATE TABLE IF NOT EXISTS calls (request TEXT PRIMARY KEY, operation TEXT UNIQUE NOT NULL, task TEXT NOT NULL, role TEXT NOT NULL, approval TEXT NOT NULL, context TEXT NOT NULL, status TEXT NOT NULL, input INTEGER, output INTEGER, ceiling INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS review_turns (request TEXT PRIMARY KEY, revision TEXT NOT NULL, turn TEXT NOT NULL, seal TEXT NOT NULL)',
+        'CREATE TABLE ledger_identity (id TEXT PRIMARY KEY); CREATE TABLE IF NOT EXISTS calls (request TEXT PRIMARY KEY, operation TEXT UNIQUE NOT NULL, task TEXT NOT NULL, role TEXT NOT NULL, approval TEXT NOT NULL, context TEXT NOT NULL, status TEXT NOT NULL, input INTEGER, output INTEGER, ceiling INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS review_turns (request TEXT PRIMARY KEY, revision TEXT NOT NULL, turn TEXT NOT NULL, seal TEXT NOT NULL)',
       );
+      db.prepare('INSERT INTO ledger_identity VALUES (?)').run(id);
+      writeFileSync(marker, id, { mode: 0o600, flag: 'wx', flush: true });
+      db.exec('COMMIT');
+    }
+    ensure(db.prepare('SELECT id FROM ledger_identity').get()?.id === readFileSync(marker, 'utf8'));
     return fn(db);
   } finally {
     db.close();
@@ -35,15 +50,38 @@ export function reserve(host: Authority, request: ProviderRequest, role: string,
     return result.changes === 1;
   });
 }
-export function begin(host: Authority, request: ProviderRequest): string {
+/** A crashed admission can continue only before the atomic reserved → dispatched transition. */
+export function reservedReview(host: Authority, role: ReviewRole, operation: string, context: string): string | undefined {
+  if (!host.current() || !lstatSync(host.config + '.sqlite', { throwIfNoEntry: false })) return;
+  const row = ledger(
+    host,
+    db =>
+      db.prepare("SELECT request FROM calls WHERE operation=? AND task=? AND role=? AND approval=? AND context=? AND status='reserved'").get(operation, host.id.taskId, role, host.approval, context),
+    true,
+  );
+  return typeof row?.request === 'string' ? row.request : undefined;
+}
+export function reservedRole(host: Authority, request: ProviderRequest): string {
   ensure(host.current() && request.modelId === host.scope.model && request.taskId === host.id.taskId);
-  const row = ledger(host, db =>
-    db
-      .prepare("UPDATE calls SET status='dispatched' WHERE request=? AND context=? AND task=? AND approval=? AND status='reserved' RETURNING role")
-      .get(request.providerRequestId, request.contextDigest, host.id.taskId, host.approval),
+  const row = ledger(
+    host,
+    db =>
+      db
+        .prepare("SELECT role FROM calls WHERE request=? AND context=? AND task=? AND approval=? AND status='reserved'")
+        .get(request.providerRequestId, request.contextDigest, host.id.taskId, host.approval),
+    true,
   );
   ensure(row && typeof row.role === 'string');
   return row.role;
+}
+export function begin(host: Authority, request: ProviderRequest, role: string, permitted: boolean): void {
+  ensure(host.current());
+  const result = ledger(host, db =>
+    db
+      .prepare("UPDATE calls SET status=? WHERE request=? AND context=? AND task=? AND approval=? AND role=? AND status='reserved'")
+      .run(permitted ? 'dispatched' : 'refused', request.providerRequestId, request.contextDigest, host.id.taskId, host.approval, role),
+  );
+  ensure(result.changes === 1);
 }
 export function settle(host: Authority, request: ProviderRequest, status: 'observed' | 'refused' | 'uncertain', usage?: ProviderUsage): void {
   const result = ledger(host, db =>

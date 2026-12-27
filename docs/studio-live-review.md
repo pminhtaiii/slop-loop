@@ -115,9 +115,17 @@ The server runs pytest in a disposable network-disabled container using only app
 
 ### Calls and recovery
 
-Each model request uses the pinned Groq model once. No fallback or transport retry is configured. The private SQLite ledger adjacent to the JSON file records reservations, role, input and output counts when known, and settlement status. Every reservation counts toward the shared ceiling across tasks and server restarts, including refusals and lost responses. Preserve the ledger and its path for the entire grant. Moving or deleting it destroys accounting. Never place these files under version control.
+Only a live launcher reads the grant automatically. Startup rejects a missing key or invalid grant before opening embedded services. Studio revalidates the grant when resolving tasks and authorizing operations.
 
-To disable the grant, remove `STUDIO_LIVE_REVIEW` and restart Studio. An unavailable check runner, denied admission, stale selection, malformed result or exhausted budget must be investigated before further work. Never replay an uncertain operation.
+The isolated runner loads the image's installed pytest before exposing project imports. It disables automatic plugin and conftest loading. A separate supervisor checks the reported collection count, completed tests and exit status. A shadowing `pytest.py` cannot replace the test command, and an early zero exit without a complete report holds the repair. The tests and candidate still share a Python interpreter. This check cannot attest to test integrity against malicious code in that interpreter. Use trusted test files and inspect the diff before approval.
+
+Each model request uses the pinned Groq model once. No fallback or transport retry is configured. Studio checks the bytes of both messages, including restored history, with an allowance for chat formatting before dispatch. The response stream is limited to 64 KiB.
+
+The private SQLite ledger adjacent to the JSON file records reservations, role, input and output counts when known, and settlement status. Every reservation counts toward the shared ceiling across tasks and server restarts, including refusals and lost responses. Preserve the grant, `.sqlite` ledger and `.sqlite.id` identity file together in the same private directory. A missing or mismatched ledger stops further calls. Losing both accounting files removes the local evidence that this grant was used. Stop the exercise in that case. Never place these files under version control.
+
+To disable the grant, remove `STUDIO_LIVE_REVIEW` and restart Studio. With no other repair host installed, the original operator can still discard an admitted repair whose private ownership record matches the task. This cleanup grants no execution or provider access. Investigate an unavailable check runner, denied admission, stale selection, malformed result or exhausted budget before continuing.
+
+An explicit review resume may use a reservation that the ledger proves never reached dispatch. It uses the same request ID and slot after revalidating the role, task, operation, context and grant. Never replay an uncertain operation. Changing the review prompt or policy can invalidate a saved approval. Preserve the compatible runtime for tasks in progress.
 
 ### Reproduce the Chrome exercise
 
