@@ -85,5 +85,7 @@
     "job": "excluded",
     "owner": "Studio maintainers",
     "reason": "Parameterized Chrome driver owned by the workspace UI conversation triage runtime test"
-  }
+  },
+  { "path": "tests/assurance/answers.mjs", "job": "assurance-answers", "ids": ["answer-reopen", "answer-revoked"] },
+  { "path": "tests/assurance/repair.mjs", "job": "assurance-repair", "ids": ["SAVE10"] }
 ]
