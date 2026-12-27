@@ -7,7 +7,51 @@ import { randomUUID } from 'node:crypto';
 import { relevant } from '../../scripts/ci/e2e-policy.mjs';
 import { openProvider, credential, model } from './repair-provider.mjs';
 
-const reasons = ['startup', 'isolation', 'images', 'provision', 'lifecycle', 'registration', 'baseline', 'studio', 'chrome', 'import', 'plan', 'patch', 'delivery', 'receipt'];
+const reasons = [
+  'startup',
+  'isolation',
+  'images',
+  'provision',
+  'lifecycle',
+  'registration',
+  'baseline',
+  'studio',
+  'chrome',
+  'import',
+  'plan',
+  'patch',
+  'delivery',
+  'receipt',
+  'baseline-quote',
+  'baseline-suite',
+  'receipt-workspace',
+  'receipt-files',
+  'receipt-diff',
+  'receipt-owner',
+  'receipt-review',
+  'receipt-checks',
+  'receipt-reproduction',
+  'receipt-focused',
+  'receipt-regression',
+  'receipt-negative',
+  'receipt-bound',
+  'replay-quote',
+  'replay-suite',
+  'transport',
+  'accounting',
+];
+export function failureLine(error) {
+  if (typeof error?.stack === 'string')
+    for (const frame of error.stack.split('\n').slice(1)) {
+      if (!frame.startsWith('    at ')) continue;
+      for (const file of ['repair.mjs', 'repair-host.mjs', 'repair-provider.mjs']) {
+        const tail = frame.split(new URL(file, import.meta.url).href)[1];
+        const line = tail?.match(/^:(\d{1,6}):\d+\)?$/)?.[1];
+        if (line) return file + ':' + line;
+      }
+    }
+  return 'unknown';
+}
 export function failureCategory(error) {
   if (error?.code === 'ETIMEDOUT' || error?.name === 'TimeoutError') return 'timeout';
   if (error?.code === 'ERR_ASSERTION') return 'assertion';
@@ -15,6 +59,10 @@ export function failureCategory(error) {
   if (error?.code === 'EACCES') return 'permissions';
   if (error?.code === 'ERR_MODULE_NOT_FOUND') return 'dependency';
   if (Number.isInteger(error?.status)) return 'process-failed';
+  if (error instanceof SyntaxError) return 'syntax';
+  if (error instanceof TypeError) return 'type';
+  if (error instanceof RangeError) return 'range';
+  if (error instanceof Error) return 'error';
   return 'unexpected';
 }
 
@@ -33,7 +81,7 @@ export const selected = paths => relevant(paths) || paths.some(path => /^(tests\
 async function exercise(host, provider, replay, stage) {
   const { startPilotStudio } = await import('../../scripts/pilot/studio.mjs');
   const { createIssueReader } = await import('../../src/runtime/issue-pilot-import.ts');
-  const { workspace, compareFiles, verifyDelivery } = await import('./repair-host.mjs');
+  const { workspace, compareFiles, verifyDelivery, observeDelivery } = await import('./repair-host.mjs');
   const { chromium } = await import('playwright');
   const { source, url, approved, calls } = provider;
   const issue = await createIssueReader(source)(url, AbortSignal.timeout(10000));
@@ -118,19 +166,23 @@ async function exercise(host, provider, replay, stage) {
     assert.equal((await workspace(host)).revision, applied.revision);
     assert.equal(calls.review, 0);
     stage('delivery');
-    await button('Resume').click();
-    await journey.locator('h2').waitFor();
+    const accepted = await observeDelivery(async () => {
+      await button('Resume').click();
+      await journey.locator('h2').waitFor();
+    });
     assert.equal(await journey.locator('h2').innerText(), 'Completed');
     assert.match(await journey.innerText(), /Targeted and required regression checks passed\. Review accepted\./);
     assert.deepEqual(stages, ['start', 'decision', 'resume', 'decision', 'resume']);
     stage('receipt');
-    const path = await verifyDelivery(host, initial, provider.evidence.review);
+    const path = await verifyDelivery(host, initial, provider.evidence.review, stage, accepted);
     replay(path, 900);
+    stage('transport');
     assert.equal(blocked, 0);
     assert.equal(provider.rejected(), 0);
     assert.equal(calls.review, 1);
     assert.equal(calls.triage, 2);
     assert.equal(calls.decision, 1);
+    stage('accounting');
     assert.equal(studio.budget.snapshot().unknown, false);
     assert.equal(
       studio.budget.snapshot().calls,
@@ -202,7 +254,7 @@ async function main(mode) {
       });
       writeFileSync(file, JSON.stringify(report('passed', 'verified')), { flag: 'wx' });
     } catch (error) {
-      console.error('SAVE10 failure', reason, failureCategory(error));
+      console.error('SAVE10 failure', reason, failureCategory(error), failureLine(error));
       writeFileSync(file, JSON.stringify(report('failed', reason)), { flag: 'wx' });
       process.exitCode = 1;
     }

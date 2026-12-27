@@ -106,3 +106,40 @@ test('SAVE10 failure diagnostics suppress raw strings and unknown values', async
   assert.equal(failureCategory({ code: 'private', message: 'private' }), 'unexpected');
   assert.equal(failureCategory('private'), 'unexpected');
 });
+
+test('SAVE10 emits only a known failure class and a harness line', async () => {
+  const { failureCategory, failureLine } = await import('./repair.mjs');
+  assert.equal(failureCategory(new TypeError('private')), 'type');
+  assert.equal(failureCategory(new SyntaxError('private')), 'syntax');
+  const stack = 'Error: private\n    at caller (file:///private/input:1:2)\n    at check (' + new URL('./repair-host.mjs', import.meta.url).href + ':314:9)';
+  assert.equal(failureLine({ stack }), 'repair-host.mjs:314');
+  assert.equal(failureLine({ stack: 'Error: private\n    at caller (file:///private/repair-host.mjs:1:2)' }), 'unknown');
+});
+
+test('pilot completion checks reject stale verification, missing checks and a different run', async () => {
+  const { verifyRequired, observeDelivery } = await import('./repair-host.mjs');
+  const { DurableStatePortV02 } = await import('../../src/persistence/adapters/state-port-v02.ts');
+  const task = { taskId: 'task', requiredChecks: ['reproduction', 'focused', 'regression'].map(purpose => ({ purpose, checkId: purpose })) };
+  const state = { runId: 'run', repositoryRevisionDigest: 'current' };
+  const checks = task.requiredChecks.map(({ purpose, checkId }) => ({
+    taskId: task.taskId,
+    runId: state.runId,
+    repoDigest: 'current',
+    diffDigest: 'patch',
+    testedIds: [checkId],
+    outcome: 'pass',
+    phase: purpose === 'reproduction' ? 'focused' : purpose,
+  }));
+  verifyRequired(task, state, 'patch', checks);
+  assert.throws(() => verifyRequired(task, state, 'other', checks));
+  assert.throws(() => verifyRequired(task, state, 'patch', checks.slice(1)));
+  assert.throws(() => verifyRequired(task, { ...state, runId: 'other' }, 'patch', checks));
+  const original = DurableStatePortV02.prototype.stageCompletionReceipt;
+  await assert.rejects(
+    observeDelivery(async () => {
+      throw Error('aborted');
+    }),
+    /aborted/,
+  );
+  assert.equal(DurableStatePortV02.prototype.stageCompletionReceipt, original);
+});

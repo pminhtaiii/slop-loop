@@ -21,6 +21,9 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { computeCanonicalSha256 as hash, computeCheckSetDigest } from '../../src/contracts/foundation/uc03.ts';
 import { DurableStore } from '../../src/persistence/store.ts';
 import { DurableStatePortV02 } from '../../src/persistence/adapters/state-port-v02.ts';
+import { StatePortStore } from '../../src/persistence/adapters/state-port-v02-storage.ts';
+import { requiredChecksPassed } from '../../src/uc03/graph-validation.ts';
+import { computeAttemptOutcomeDigest } from '../../src/contracts/foundation/uc03/v02/attempt.ts';
 import { createDurableReviewEvidenceStore } from '../../src/persistence/adapters/review-evidence-store.ts';
 import { currentReviewAuthority } from '../../src/uc03/verification-review-authority.ts';
 import { withWorkingCopyRecord } from '../../src/runtime/real-tier-working-copy.ts';
@@ -186,14 +189,14 @@ export async function isolatedHost(root, stage, run) {
     stage('registration');
     const host = await prepare(root, { base, imageId }, lifecycle);
     host.registration.workspaceProvisioning = capability;
-    return await run(host, (path, expected) => replay(imageId, path, expected));
+    return await run(host, (path, expected) => replay(imageId, path, expected, stage));
   } finally {
     docker('rm', '-f', issued.containerId);
   }
 }
 
 /** Check exactly the mounted repository with a fresh, read-only container, independent of the agent. */
-function replay(imageId, path, expected) {
+function replay(imageId, path, expected, stage) {
   const args = [
     'run',
     '--rm',
@@ -214,9 +217,11 @@ function replay(imageId, path, expected) {
     imageId,
   ];
   const python = (...command) => spawnSync('docker', [...args, 'python3', ...command], { timeout: 60000, encoding: 'utf8' });
+  stage(expected === 810 ? 'baseline-quote' : 'replay-quote');
   const quote = python('-c', 'from orders import Store; print(Store().checkout([500, 500], "SAVE10"))');
   assert.equal(quote.status, 0);
   assert.equal(quote.stdout.trim(), String(expected));
+  stage(expected === 810 ? 'baseline-suite' : 'replay-suite');
   const suite = python('-m', 'pytest', '-q', '-p', 'no:cacheprovider', 'tests/test_checkout.py');
   assert.equal(suite.status, expected === 810 ? 1 : 0);
   assert.match(suite.stdout, expected === 810 ? /\b1 failed, 2 passed\b/ : /\b3 passed\b/);
@@ -264,17 +269,77 @@ export function compareFiles(host, path, patched) {
   assert.deepEqual(readdirSync(join(path, 'tests')), ['test_checkout.py']);
 }
 
-export async function verifyDelivery(host, before, request) {
+// The pilot consumes the staged completion on transition. Observe it without
+// replacing the owner or changing its arguments, result or failure behavior.
+export async function observeDelivery(resume) {
+  const owner = DurableStatePortV02.prototype;
+  const original = owner.stageCompletionReceipt;
+  const accepted = [];
+  owner.stageCompletionReceipt = async function (...args) {
+    const result = await original.apply(this, args);
+    if (result) accepted.push(structuredClone(args[0].completion));
+    return result;
+  };
+  try {
+    await resume();
+    return accepted;
+  } finally {
+    owner.stageCompletionReceipt = original;
+  }
+}
+
+async function settled(journal, state, id) {
+  const claimId = 'claim-' + id;
+  const { taskId, runId } = state;
+  const claim = await journal.readClaim(taskId, claimId);
+  assert.equal(claim.status, 'settled');
+  assert.equal(claim.receipt.taskId, taskId);
+  assert.equal(claim.receipt.runId, runId);
+  assert.equal(claim.receipt.claimId, claimId);
+  assert.equal(claim.taskSnapshot.repositoryRevisionDigest, state.repositoryRevisionDigest);
+  const attempt = await journal.readAttempt(taskId, claim.attemptId);
+  assert.equal(attempt.status, 'settled');
+  const outcome = await journal.readOutcome(taskId, attempt.outcomeReceiptId);
+  assert.equal(outcome.outcome, 'observed');
+  assert.equal(outcome.receiptId, claim.settlementResult.receiptId);
+  assert.equal(outcome.receiptDigest, computeAttemptOutcomeDigest(outcome));
+  assert.equal(outcome.claimId, claimId);
+  assert.equal(outcome.claimDigest, claim.receipt.claimDigest);
+  assert.equal(outcome.attemptId, attempt.receipt.attemptId);
+  return { claim, outcome };
+}
+
+export function verifyRequired(task, state, diffDigest, results) {
+  assert.equal(requiredChecksPassed(task, state, diffDigest, results), true);
+  assert.equal(requiredChecksPassed(task, state, hash('stale'), results), false);
+  for (const result of results)
+    assert.equal(
+      requiredChecksPassed(
+        task,
+        state,
+        diffDigest,
+        results.filter(other => other !== result),
+      ),
+      false,
+    );
+}
+
+export async function verifyDelivery(host, before, request, stage, accepted) {
+  stage('receipt-workspace');
   const current = await workspace(host);
   const { state, task, revision, path, port, store } = current;
   assert.deepEqual(current.ids, before.ids);
   assert.equal(path, before.path);
   assert.equal(state.node, 'Deliver');
   assert.notEqual(revision, task.initialRevisionDigest);
+  stage('receipt-files');
   compareFiles(host, path, true);
-  const get = key => request.untrustedEvidence.find(item => item.path === key).content;
-  const diff = get('review/diff.patch');
-  const context = JSON.parse(get('review/context.json'));
+  stage('receipt-diff');
+  assert.equal(request.task.taskId, task.taskId);
+  assert.equal(request.task.runId, state.runId);
+  const item = request.untrustedEvidence.find(entry => entry.path === 'review/diff.patch');
+  assert.equal(item.revisionDigest, revision);
+  const diff = item.content;
   const lines = folder => readFileSync(join(folder, 'orders.py'), 'utf8').trimEnd().split('\n');
   const base = lines(host.repository);
   const changed = lines(path);
@@ -286,6 +351,62 @@ export async function verifyDelivery(host, before, request) {
     ...changed.map(line => '+' + line),
     '',
   ]);
+  stage('receipt-owner');
+  assert.equal(accepted.length, 1);
+  const [completion] = accepted;
+  const { checks, review } = completion;
+  const digest = hash(diff);
+  assert.equal(state.outcome, 'COMPLETED');
+  assert.equal(completion.taskId, task.taskId);
+  assert.equal(completion.runId, state.runId);
+  assert.equal(completion.repositoryRevisionDigest, revision);
+  assert.equal(completion.diffDigest, digest);
+  assert.equal(completion.authorizedDiffDigest, digest);
+  assert.equal(completion.checkSetDigest, computeCheckSetDigest(task.requiredChecks));
+  assert.equal(completion.baselineRef, state.plan.baselineRef);
+  assert.equal(completion.protectedTestsDigest, completion.originalProtectedTestsDigest);
+  const journal = new StatePortStore(store, task.taskId);
+  stage('receipt-review');
+  const id = request.request.providerRequestId;
+  assert.equal(review.status, 'accepted');
+  assert.equal(review.reviewId, 'review-' + id);
+  assert.equal(review.reviewId, state.latestReviewRef);
+  assert.ok(state.reviewRefs.includes(review.reviewId));
+  assert.equal(review.repoDigest, revision);
+  assert.equal(review.diffDigest, digest);
+  assert.equal(review.checkSetDigest, completion.checkSetDigest);
+  const reviewer = await settled(journal, state, id);
+  assert.equal(reviewer.outcome.role, 'reviewer');
+  assert.equal(reviewer.outcome.providerRequestId, id);
+  assert.ok(reviewer.claim.receipt.reservationRefs.includes(review.iterationReservationRef));
+  stage('receipt-checks');
+  assert.equal(checks.length, task.requiredChecks.length);
+  for (const check of task.requiredChecks) {
+    stage('receipt-' + check.purpose);
+    const result = checks.find(r => r.testedIds.includes(check.checkId));
+    assert.equal(result.outcome, 'pass');
+    assert.equal(result.evidenceId, 'evidence-verif-' + check.checkId + '-' + hash([state.runId, check.checkId, revision, digest]));
+    assert.ok(state.evidenceRefs.includes(result.evidenceId));
+    assert.ok(state.evidenceRefs.includes(result.actionId));
+    const { claim, outcome } = await settled(journal, state, result.actionId);
+    assert.equal(outcome.repositoryOperation, 'run-command');
+    assert.equal(outcome.planDecisionRef, state.plan.decisionRef);
+    assert.equal(claim.context.runnableNode, 'Verify');
+    assert.equal(claim.context.checkId, check.checkId);
+    assert.equal(claim.context.canonicalRevision, revision);
+    assert.equal(claim.context.action.actionId, result.actionId);
+    assert.equal(claim.context.action.executable, check.executable);
+    assert.deepEqual(claim.context.action.argv, check.argv);
+    assert.equal(outcome.actionDigest, claim.context.actionDigest);
+  }
+  stage('receipt-negative');
+  verifyRequired(task, state, digest, checks);
+  // UC06 adds an observation ledger only on routes that supply bound context.
+  // The pilot's UC03 settlement checks above are mandatory on both routes.
+  const bound = request.untrustedEvidence.find(entry => entry.path === 'review/context.json');
+  if (!bound) return path;
+  stage('receipt-bound');
+  const context = JSON.parse(bound.content);
   const authority = await currentReviewAuthority(port, task, state);
   assert.ok(authority);
   const ledger = createDurableReviewEvidenceStore(store.baseDir);
