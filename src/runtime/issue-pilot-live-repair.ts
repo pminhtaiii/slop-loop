@@ -1,6 +1,8 @@
 /** Route an explicitly consented repair through the registered UC-03 console and its UC-05 owner. */
 import { observeLocalRepair } from './repair-progress.ts';
 import { randomUUID } from 'node:crypto';
+import { issueRecovery } from './issue-pilot-recovery.ts';
+import { resumeIssue } from './issue-pilot-routing.ts';
 import { openLiveExperiment, type ExperimentOptions } from './issue-pilot-live-experiment.ts';
 import { createRepairLane, type RepairConfig } from './issue-pilot-repair.ts';
 import { isObj } from './workspace-ui-repair-request.ts';
@@ -9,6 +11,8 @@ import type { ExperimentView } from './evaluation-service-types.ts';
 type LiveRepairOptions = ExperimentOptions &
   Pick<RepairConfig, 'assess' | 'source' | 'commit'> & {
     readonly reportDigest: string;
+    /** Only the original isolated host may record a checkpoint. Replacement hosts must use reopen. */
+    readonly recovery?: 'record' | 'reopen';
     readonly preauthorized?: Omit<NonNullable<RepairConfig['preauthorized']>, 'reportDigest'>;
     readonly timeoutMs?: number;
     readonly bugInput: Readonly<{ goal: string; observedBehavior: string; expectedBehavior: string; reproduction: string; acceptanceCriteria: readonly string[] }>;
@@ -46,7 +50,8 @@ export function createLiveRepair(input: LiveRepairOptions): ReturnType<typeof cr
   let owner: Owner | undefined;
   const admitted = new Map<string, string>();
   let approved: { id: string; ref: string; task: number; control: number } | undefined;
-  const lane = createRepairLane({
+  const recovery = options.recovery ? issueRecovery(options) : undefined;
+  const config: RepairConfig = {
     async confirmResume(id, direction) {
       const receipt = approved;
       if (!owner || !receipt || receipt.id !== id || receipt.ref !== direction['decisionRef']) return false;
@@ -116,8 +121,10 @@ export function createLiveRepair(input: LiveRepairOptions): ReturnType<typeof cr
                 request['decision'] === 'approve' && result.value['outcome'] === 'ok' && typeof ref === 'string' && versions
                   ? { id, ref, task: versions.taskVersion, control: versions.controlVersion }
                   : undefined;
+              if (approved && recovery) await recovery.pause(command.report, snapshot.value, approved);
               return { experiment: { ...snapshot.value }, decision: { ...result.value, expectedTaskVersion: versions?.taskVersion, expectedControlVersion: versions?.controlVersion } };
             }
+            if (command.kind === 'resume' && options.recovery === 'record') await recovery?.claim(command.report, request['decisionRef']);
             approved = undefined;
             options.onStage?.(command.kind);
             const direction = await service.issueDirection({ ...request, id });
@@ -131,6 +138,7 @@ export function createLiveRepair(input: LiveRepairOptions): ReturnType<typeof cr
             });
             if (!resumed.ok) throw Error('Continuation unavailable');
             view = resumed.value.experiment;
+            if (recovery && view.status === 'completed') await recovery.finish(command.report, view, active.receipt(id), active.deliveredDiff(id));
           }
           options.onStage?.('experiment', view.status);
           return { experiment: { ...view }, ...(view.status === 'waiting-approval' ? { approval: await presentation(active, view) } : {}) };
@@ -142,7 +150,36 @@ export function createLiveRepair(input: LiveRepairOptions): ReturnType<typeof cr
         if (experimentId && binding) observe({ id: experimentId, ...binding, ...event });
       }, execute);
     },
-  });
+  };
+  if (options.recovery === 'reopen' && recovery) {
+    const reopen = recovery.handler(async (saved, report, signal) => {
+      if (owner) throw Error('Already attached');
+      options.budget.restore(saved.budget);
+      owner = openLiveExperiment(options);
+      signal.throwIfAborted();
+      // Claim before acquiring a replacement workspace writer. A lost reply or dead host stays held.
+      await recovery.claim(report, saved.ref);
+      await owner.attach(saved, bugInput);
+      const id = saved.experimentId;
+      const taskId = saved.taskId;
+      admitted.set(taskId, id);
+      approved = { id, ref: saved.ref, task: saved.taskVersion, control: saved.controlVersion };
+      const request = { kind: 'resume', expectedTaskVersion: saved.taskVersion, expectedControlVersion: saved.controlVersion, decisionRef: saved.ref, idempotencyKey: randomUUID() };
+      if (!(await config.confirmResume?.(id, request))) throw Error('Approval no longer valid');
+      const result = await config.execute({ kind: 'resume', taskId, report, experimentId: id, request }, signal);
+      const receipt = owner.receipt(id);
+      const patch = owner.deliveredDiff(id);
+      if (!receipt || result.experiment['status'] !== 'completed' || !patch) throw Error('Verification incomplete');
+      return { message: 'Completed', outcome: 'delivered', details: 'Targeted and required regression checks passed. Review accepted.\n' + patch };
+    });
+    const handler: ReturnType<typeof createRepairLane> = async (report, action, signal, _cancel, observer) => {
+      if (observer || report.digest !== reportDigest || report.commit !== commit) return { message: 'Repair registration changed.' };
+      return reopen(report, action, signal);
+    };
+    resumeIssue.set(handler, handler);
+    return handler;
+  }
+  const lane = createRepairLane(config);
   return async (report, action, signal, registerCancel, observer) => {
     if (report.digest !== reportDigest) return { message: 'Repair registration changed.' };
     const result = await lane(report, action, signal, registerCancel, observer);

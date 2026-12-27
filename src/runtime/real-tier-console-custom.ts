@@ -34,7 +34,7 @@ export interface CreateCustomConsoleRouteInput {
   readonly sessions: ReadonlyMap<string, RealConsoleSession>;
   readonly pendingCustomTasks: Map<string, PendingCustomTask>;
   readonly allowRevise: boolean;
-  readonly bindCustomCase: (input: { readonly experimentId: string; readonly entry: CatalogEntry; readonly customTask: BugTask }) => Promise<EvaluationCaseBinding>;
+  readonly bindCustomCase: (input: { readonly experimentId: string; readonly entry: CatalogEntry; readonly customTask: BugTask; readonly restoring?: boolean }) => Promise<EvaluationCaseBinding>;
   readonly markSessionTerminal: (experimentId: string) => void;
   readonly releaseSession: (experimentId: string) => Promise<void>;
 }
@@ -101,13 +101,14 @@ export function createCustomConsoleRoute(input: CreateCustomConsoleRouteInput): 
       pendingCustomTasks.set(experimentId, { submissionDigest: source.submissionDigest, task });
       return task;
     },
-    bindCase: async ({ experimentId, source, task }): Promise<EvaluationCaseBinding> => {
+    bindCase: async ({ experimentId, source, task, priorState }): Promise<EvaluationCaseBinding> => {
       pendingCustomTasks.delete(experimentId);
       if (source.kind !== 'bug' || source.status !== 'complete') return { ok: false, reasonCode: 'INVALID_CUSTOM_SOURCE' };
       const template = templatesByRepo.get(source.repositoryId);
       if (!template) return { ok: false, reasonCode: 'MISSING_CUSTOM_TEMPLATE' };
       if (!isCustomTaskOnTemplate(template.task, task, source)) return { ok: false, reasonCode: 'INVALID_CUSTOM_TASK' };
-      return bindCustomCase({ experimentId, entry: template.entry, customTask: task });
+      if (priorState && task.taskId !== priorState.taskId) return { ok: false, reasonCode: 'INVALID_CUSTOM_TASK' };
+      return bindCustomCase({ experimentId, entry: template.entry, customTask: task, ...(priorState ? { restoring: true } : {}) });
     },
     resolveDirection: dirInput => resolveRealConsoleDirection(sessions, allowRevise, dirInput),
     resolveClarificationResume: resumeInput => resolveRealConsoleClarificationResume(sessions, resumeInput),

@@ -57,7 +57,37 @@ function open({ prices, maxMicroUsd, maxCalls, maxMs }: PilotAuthorization) {
     charged = 0,
     unknown = false;
   const entries: { model: string; usage: Tokens | 'unknown'; reservedMicroUsd: number; chargedMicroUsd: number | null }[] = [];
+  let expiresAt = Date.now() + maxMs;
+  function checkpoint() {
+    if (maxMicroUsd !== 0 || unknown || reserved || charged || entries.some(row => row.usage === 'unknown')) throw Error('Unsettled pilot budget');
+    return { expiresAt, maxCalls, maxMs, entries: structuredClone(entries), unknown };
+  }
+  function restore(value: unknown) {
+    if (
+      !isObj(value) ||
+      maxMicroUsd !== 0 ||
+      entries.length ||
+      value['unknown'] !== false ||
+      value['maxCalls'] !== maxCalls ||
+      value['maxMs'] !== maxMs ||
+      !natural(value['expiresAt']) ||
+      value['expiresAt'] > expiresAt ||
+      value['expiresAt'] <= Date.now()
+    )
+      throw Error('Invalid pilot budget');
+    const rows: unknown = value['entries'];
+    if (!Array.isArray(rows) || !rows.length || rows.length > maxCalls) throw Error('Invalid pilot history');
+    const settled = rows.map((row: unknown) => {
+      if (!isObj(row) || typeof row['model'] !== 'string' || !valid(row['usage']) || row['chargedMicroUsd'] !== 0 || row['reservedMicroUsd'] !== 0) throw Error('Unsettled pilot budget');
+      const rate = check(row['model']);
+      if (rate.input || rate.output) throw Error('Pilot tariff changed');
+      return { model: row['model'], usage: { input: row['usage'].input, output: row['usage'].output }, chargedMicroUsd: 0, reservedMicroUsd: 0 };
+    });
+    entries.push(...settled);
+    expiresAt = value['expiresAt'];
+  }
   function check(model: string) {
+    if (Date.now() >= expiresAt) throw Error('pilot deadline');
     if (signal.aborted || performance.now() - start >= maxMs) throw Error('pilot deadline');
     const rate = Object.hasOwn(prices, model) ? prices[model] : undefined;
     if (!rate) throw Error('pilot price');
@@ -66,13 +96,15 @@ function open({ prices, maxMicroUsd, maxCalls, maxMs }: PilotAuthorization) {
   async function bounded<T>(parent: AbortSignal, send: (signal: AbortSignal) => Promise<T>) {
     parent.throwIfAborted();
     if (signal.aborted || performance.now() - start >= maxMs) throw Error('pilot deadline');
-    const stop = AbortSignal.any([signal, parent]);
+    const remaining = expiresAt - Date.now();
+    if (remaining <= 0) throw Error('pilot deadline');
+    const stop = AbortSignal.any([signal, parent, AbortSignal.timeout(Math.min(maxMs, remaining))]);
     const failed = Promise.withResolvers<never>();
     const cancel = () => failed.reject(Error(signal.aborted ? 'pilot deadline' : 'pilot cancelled'));
     stop.addEventListener('abort', cancel, { once: true });
     try {
       const result = await Promise.race([failed.promise, send(stop)]);
-      if (signal.aborted || performance.now() - start >= maxMs) throw Error('pilot deadline');
+      if (stop.aborted || Date.now() >= expiresAt || performance.now() - start >= maxMs) throw Error('pilot deadline');
       parent.throwIfAborted();
       return result;
     } finally {
@@ -104,6 +136,8 @@ function open({ prices, maxMicroUsd, maxCalls, maxMs }: PilotAuthorization) {
     }
   }
   return {
+    checkpoint,
+    restore,
     bounded,
     signal,
     dispatch,

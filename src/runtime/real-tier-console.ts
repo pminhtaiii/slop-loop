@@ -26,7 +26,7 @@ import { createRealTierGraderCapability } from './real-tier-grader.ts';
 import { REAL_TIER_DELIVERY_CONTRACT } from './real-tier-owners.ts';
 import { expectedBindingsOf, matchesDigests } from './real-tier-production-lifecycle.ts';
 import type { RealTierEnvironment } from './real-tier-profile.ts';
-import { bindRealTierTask } from './real-tier-task-binding.ts';
+import { attachRealTierTask, bindRealTierTask } from './real-tier-task-binding.ts';
 import type { UC03HostInputs } from './uc03-host-bootstrap.ts';
 
 export const REAL_CONSOLE_TOKEN_ENV = 'UC03_REAL_CONSOLE_TOKEN';
@@ -156,8 +156,10 @@ export function createRealTierConsoleFactory(
       readonly entry: CatalogEntry;
       readonly requirePinnedGrader: boolean;
       readonly customTask?: BugTask | undefined;
+      readonly restoring?: boolean;
     }): Promise<EvaluationCaseBinding> => {
-      const { experimentId, entry, requirePinnedGrader, customTask } = input;
+      const { experimentId, entry, requirePinnedGrader, customTask, restoring } = input;
+      if (restoring && (!dependencies.workspaceProvisioning || !customTask || sessions.has(experimentId))) return { ok: false, reasonCode: 'RECOVERY_UNAVAILABLE' };
       for (const [expId, prior] of sessions) {
         if (expId !== experimentId && prior.terminal) {
           prior.cleanupCopy();
@@ -194,19 +196,19 @@ export function createRealTierConsoleFactory(
         if (graderErr !== undefined) return { ok: false, reasonCode: graderErr };
       }
 
-      const workingCopyRoot = mkdtempSync(join(tmpdir(), 'uc03-real-console-copy-'));
-      const cleanupUnallocated = unallocatedCopyCleanup(workingCopyRoot);
+      const workingCopyRoot = restoring ? undefined : mkdtempSync(join(tmpdir(), 'uc03-real-console-copy-'));
+      const cleanupUnallocated = workingCopyRoot ? unallocatedCopyCleanup(workingCopyRoot) : undefined;
       let keepCopy = false;
       let boundIds: { readonly taskId: string; readonly workspaceId: string } | undefined;
       try {
-        const bound = await bindRealTierTask(fresh, {
+        const bound = await (restoring ? attachRealTierTask : bindRealTierTask)(fresh, {
           caseId: entry.caseId,
           // Catalog restarts must still detect retained originals. Only new exploratory submissions get fresh IDs.
           ids: customTask ? (kind, caseId) => `${kind}-${caseId}-${runNonce}-${caseSeq}` : undefined,
           expectedEntry: { caseDigest: entry.caseDigest, fixtureDigest: entry.fixtureDigest },
           pins,
           identity: configuration.identity,
-          workingCopyRoot,
+          ...(workingCopyRoot ? { workingCopyRoot } : {}),
           retainedRoot: fresh.profile.artifacts.retainRoot,
           ...(customTask === undefined ? {} : { customTask }),
         });
@@ -259,7 +261,7 @@ export function createRealTierConsoleFactory(
         return { ok: true, task: bound.task, ports: bound.ports, config: bound.config, workflowEvidence };
       } finally {
         if (!keepCopy) {
-          cleanupUnallocated();
+          cleanupUnallocated?.();
           // A failed binding may already have durable owner or workspace effects; preserve its copy.
           if (boundIds) {
             const cleanup = await observeWorkspaceCleanup(fresh.workspaceManager, boundIds.taskId, boundIds.workspaceId);
@@ -303,7 +305,7 @@ export function createRealTierConsoleFactory(
       sessions,
       pendingCustomTasks,
       allowRevise,
-      bindCustomCase: ({ experimentId, entry, customTask }) => bindConsoleCase({ experimentId, entry, requirePinnedGrader: false, customTask }),
+      bindCustomCase: input => bindConsoleCase({ ...input, requirePinnedGrader: false }),
       markSessionTerminal,
       releaseSession,
     });

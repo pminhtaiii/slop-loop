@@ -30,7 +30,7 @@ import {
   type SubmissionView,
 } from './evaluation-service-types.ts';
 
-export function createEvaluationService(deps: EvaluationServiceDeps): EvaluationService {
+export function createEvaluationService(deps: EvaluationServiceDeps, restored?: ExperimentRecord): EvaluationService {
   if (typeof deps !== 'object' || deps === null || typeof deps.control?.issue !== 'function' || typeof deps.graph?.run !== 'function' || typeof deps.graph?.portsFor !== 'function') {
     throw new Error('Invalid evaluation service dependencies');
   }
@@ -42,6 +42,11 @@ export function createEvaluationService(deps: EvaluationServiceDeps): Evaluation
   const receipts = new Map<string, Readonly<{ fingerprint: string; receipt: ExperimentReceipt }>>();
   const consumedDirections = new Set<string>();
   let activeId: string | undefined;
+  if (restored) {
+    if (restored.scope !== 'exploratory' || !restored.task || restored.status !== 'waiting-approval') throw Error('Invalid repair checkpoint');
+    experiments.set(restored.id, restored);
+    activeId = restored.id;
+  }
 
   /** Callers deny a conflicting or stale replay before reaching here. */
   const remember = (key: string, fingerprint: string, receipt: ExperimentReceipt): ExperimentReceipt => {

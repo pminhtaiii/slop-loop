@@ -8,7 +8,10 @@ import { confirmedFreeProfile, type RealTierProfile } from './real-tier-profile.
 import { createHostAssembly, type RealTierDependencies } from './real-tier-assembly.ts';
 import { entryOf, loadFixture } from './real-tier-fixture.ts';
 import { createEvaluationService, type EvaluationService } from './evaluation-service.ts';
-import { createUC03EvaluationGraph } from './evaluation-graph.ts';
+import { createUC03EvaluationGraph, type EvaluationCaseBinding } from './evaluation-graph.ts';
+import { bindEvaluationSource } from './evaluation-profile.ts';
+import type { ExperimentRecord } from './evaluation-service-types.ts';
+import type { PausedIssue } from './issue-pilot-recovery.ts';
 import type { EvaluationConsoleAssembly } from './evaluation-console-host.ts';
 import { matchesRepairStore } from './issue-pilot-checkout.ts';
 import { isObj } from './workspace-ui-repair-request.ts';
@@ -32,6 +35,7 @@ export interface ExperimentOptions extends Pick<RealTierDependencies, 'workspace
   readonly onStage?: RepairConfig['onStage'];
 }
 interface Owner {
+  attach(saved: PausedIssue, bugInput: unknown): Promise<void>;
   revisionAvailable(id: string): Promise<boolean>;
   binding(id: string): { taskId: string; runId: string } | undefined;
   readonly deliveredDiff: (id: string) => string | undefined;
@@ -144,6 +148,7 @@ export function openLiveExperiment(options: ExperimentOptions): Owner {
   const completed = new Map<string, { taskId: string; runId: string; workspaceId: string; patch: string | undefined }>();
   const revisionChecks = new Map<string, () => Promise<boolean>>();
   const bindings = new Map<string, { taskId: string; runId: string }>();
+  let attached: EvaluationCaseBinding | undefined;
   const graph = createUC03EvaluationGraph({
     // The catalog supplies a trusted bug template. Only benchmark runs own graded routes.
     catalogRoutes: new Map(),
@@ -151,7 +156,8 @@ export function openLiveExperiment(options: ExperimentOptions): Owner {
       ...customRoute,
       async bindCase(input) {
         options.onStage?.('bind');
-        const bound = await bind(input);
+        const bound = attached ?? (await bind(input));
+        attached = undefined;
         if (!bound.ok) {
           options.onStage?.('bind-refused', /^[A-Za-z][A-Za-z0-9_-]{0,79}$/u.test(bound.reasonCode) ? bound.reasonCode : 'unavailable');
           return bound;
@@ -202,7 +208,8 @@ export function openLiveExperiment(options: ExperimentOptions): Owner {
       },
     },
   });
-  const service = createEvaluationService({ profile, catalog, repositoryIds, checkSetIds, control, graph });
+  const deps = { profile, catalog, repositoryIds, checkSetIds, control, graph };
+  let service = createEvaluationService(deps);
   const receipt: RepairConfig['receipt'] = id => {
     const proof = completed.get(id);
     const current = service.getExperiment(id);
@@ -219,10 +226,63 @@ export function openLiveExperiment(options: ExperimentOptions): Owner {
     return { experimentDigest: computeCanonicalSha256(view), requiredApprovals: 'approved', targeted: 'pass', requiredRegressions: 'pass', review: 'accepted' };
   };
   return {
+    async attach(saved, bugInput) {
+      const { repositoryId, checkSetId } = options;
+      const result = bindEvaluationSource({ kind: 'bug', repositoryId, checkSetId, bugInput }, deps);
+      if (attached || bindings.size || !result.ok || result.value.kind !== 'bug' || result.value.status !== 'complete' || result.value.submissionDigest !== saved.submissionDigest)
+        throw Error('Issue recovery source changed');
+      const source = result.value;
+      const { taskId, workspaceId, runId, experimentId } = saved;
+      const priorState = { taskId, workspaceId, runId };
+      const request = { experimentId, source, answers: [] };
+      // Reconstruct the original task from the same server catalog. Attachment never seeds a workspace.
+      const task = await customRoute.resolveTask({ ...request, priorState: null });
+      if (task.taskId !== taskId) throw Error('Issue recovery task changed');
+      const binding = await bind({ ...request, task, priorState });
+      if (!binding.ok || !matchesTariff(free, binding.task)) throw Error('Issue reattachment refused');
+      const state = await binding.ports.statePort.loadTask(taskId);
+      const versions = await control.versions?.(experimentId);
+      if (
+        state?.node !== 'Verify' ||
+        state.runId !== runId ||
+        state.workspaceId !== workspaceId ||
+        state.taskId !== taskId ||
+        versions?.taskVersion !== saved.taskVersion ||
+        versions.controlVersion !== saved.controlVersion
+      )
+        throw Error('Issue approval changed');
+      const restored: ExperimentRecord = {
+        id: experimentId,
+        scope: 'exploratory',
+        bindings: [],
+        submission: {
+          submissionId: source.submissionId,
+          submissionDigest: source.submissionDigest,
+          repositoryId,
+          checkSetId,
+          questions: [],
+        },
+        task: priorState,
+        startedSource: source,
+        version: saved.version,
+        status: 'waiting-approval',
+        milestones: saved.milestones,
+        usage: saved.usage,
+        answers: [],
+        directions: [],
+        workflowReport: null,
+        workflowClarification: null,
+      };
+      attached = binding;
+      bindings.set(experimentId, { taskId, runId });
+      service = createEvaluationService(deps, restored);
+    },
     revisionAvailable: async id => (await revisionChecks.get(id)?.()) === true,
     binding: id => bindings.get(id),
     profileId: profile.profileId,
-    service,
+    get service() {
+      return service;
+    },
     control,
     approval,
     receipt,
