@@ -1,3 +1,4 @@
+import { squashEvidence } from './task-review-squash.ts';
 import { ready } from './task-review-results.ts';
 /** Only the task feature ref receives a verified commit. Reconcile an exact operation, never replay missing writes. */
 import { assess, reviewBinding } from './task-review.ts';
@@ -26,6 +27,7 @@ export interface Report {
 }
 export interface Review extends Report {
   readonly assessment?: Assessment;
+  readonly equivalence?: Awaited<ReturnType<typeof squashEvidence>>;
   readonly binding: string;
   readonly message: string;
   readonly changes: readonly { path: string; kind: string }[];
@@ -66,7 +68,7 @@ async function stored(ctx: TaskContext, history: History, host: VerificationHost
   const current = proposal(ctx, history, host, inputs, checked, { passed, failed, unrelated }, assessment as Assessment | undefined);
   ensure(digest(current) === digest(value));
   await verifyChecks(ctx.location.folder, details.evidence);
-  return current.review;
+  return current;
 }
 function planned(ctx: TaskContext, history: History, review: Review) {
   const { taskId } = ctx.location;
@@ -126,7 +128,7 @@ export async function readVerified(ctx: TaskContext): Promise<Awaited<ReturnType
   ensure(host);
   const history = await readHistory(ctx);
   const inputs = inputsFor(ctx, history.progress, history.state);
-  const review = await stored(ctx, history, host, inputs);
+  const { review } = await stored(ctx, history, host, inputs);
   return reconcile(ctx, history, review);
 }
 
@@ -138,7 +140,7 @@ async function commit(ctx: TaskContext, history: History, host: VerificationHost
   ensure(!exists(folder, 'verified.json'));
   await checkFeature(ctx, intent.ref);
   ensure((await ctx.current()) && ctx.host.released === true && host.released === true && digest((await readHistory(ctx)).progress) === digest(history.progress));
-  ensure((await stored(ctx, history, host, inputs)).binding === review.binding && host.permitted(structuredClone(inputs), 'commit', review.binding) === true);
+  ensure((await stored(ctx, history, host, inputs)).review.binding === review.binding && host.permitted(structuredClone(inputs), 'commit', review.binding) === true);
   if (exists(folder, 'verified.intent.json')) ensure(digest(await read(folder, 'verified.intent.json')) === digest(intent));
   else await publishRecord(folder, 'verified.intent.json', JSON.stringify(intent));
   await writeObjects(ctx.project.root, plan);
@@ -153,7 +155,7 @@ export async function propose(
   inputs: Inputs,
   details: Proposal['details'],
   report: Report,
-): Promise<Review & { status: 'approval' | 'committed' | 'changes' }> {
+): Promise<Review & { status: 'approval' | 'committed' | 'changes' | 'equivalent' }> {
   const history = await readHistory(ctx);
   ensure(digest(inputsFor(ctx, history.progress, history.state)) === digest(inputs));
   const assessment = ctx.host.review ? await assess(ctx, history, details) : undefined;
@@ -164,6 +166,7 @@ export async function propose(
   ensure(Buffer.byteLength(bytes) <= 32 * 1024 * 1024);
   await publishRecord(ctx.location.folder, 'review.json', bytes);
   if (!ready(assessment)) return { ...value.review, status: 'changes' };
+  if (assessment && ctx.host.review?.proposedSquash) return { ...value.review, status: 'equivalent', equivalence: await squashEvidence(ctx, history, details, assessment.binding) };
   if (!value.review.ordinary) return { ...value.review, status: 'approval' };
   return commit(ctx, history, host, inputs, value.review);
 }
@@ -171,14 +174,18 @@ export async function propose(
 export async function decide(
   ctx: TaskContext,
   requested?: { decision: 'approve' | 'reject' | 'finish'; binding: string },
-): Promise<{ status: 'rejected' } | (Review & { status: 'changes' | 'committed' | 'approval' | 'approved' | 'confirm' | 'rejecting' | 'unfinished' | 'held' })> {
+): Promise<{ status: 'rejected' } | (Review & { status: 'changes' | 'committed' | 'approval' | 'approved' | 'confirm' | 'rejecting' | 'unfinished' | 'held' | 'equivalent' })> {
   const { folder, owner } = ctx.location,
     host = ctx.host.verification;
   ensure(host && host.released === true && ctx.host.released === true);
   const history = await readHistory(ctx);
   const inputs = inputsFor(ctx, history.progress, history.state);
-  const review = await stored(ctx, history, host, inputs);
+  const { review, details } = await stored(ctx, history, host, inputs);
   if (!ready(review.assessment)) return { ...review, status: 'changes' };
+  if (review.assessment && ctx.host.review?.proposedSquash) {
+    ensure(!requested);
+    return { ...review, status: 'equivalent', equivalence: await squashEvidence(ctx, history, details, review.assessment.binding) };
+  }
   const intended = exists(folder, 'verified.intent.json');
   if (intended) {
     const { intent } = planned(ctx, history, review);
