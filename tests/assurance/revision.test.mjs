@@ -47,8 +47,7 @@ test('exhaustion requires both repair calls, a full ledger and no further edit',
   const state = { node: 'Repair', budgetLedgers: [ledger] };
   const evidence = { repairs: ['inspect', 'propose-patch'], edits: [{}, {}], failures: [{}] };
   verifyExhaustion(state, evidence);
-  for (const change of [{ consumed: 1 }, { limit: 3 }, { scope: 'run' }])
-    assert.throws(() => verifyExhaustion({ ...state, budgetLedgers: [{ ...ledger, ...change }] }, evidence));
+  for (const change of [{ consumed: 1 }, { limit: 3 }, { scope: 'run' }]) assert.throws(() => verifyExhaustion({ ...state, budgetLedgers: [{ ...ledger, ...change }] }, evidence));
   for (const change of [{ repairs: ['inspect'] }, { repairs: [...evidence.repairs, 'inspect'] }, { edits: [{}, {}, {}] }, { failures: [] }])
     assert.throws(() => verifyExhaustion(state, { ...evidence, ...change }));
 });
