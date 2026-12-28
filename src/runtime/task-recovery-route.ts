@@ -1,4 +1,5 @@
 import { retire } from './task-retire.ts';
+import { readLocalDelivery } from './task-delivery-receipt.ts';
 import { exists } from './task-cleanup.ts';
 import { visible } from './task-discovery.ts';
 import { join } from 'node:path';
@@ -33,6 +34,10 @@ export async function recoveryRoute(req: IncomingMessage, res: ServerResponse, l
   if (options.taskSetup === false) return sendJson(res, 200, { ok: true, result: { status: 'held', reason: 'permission' } });
   const location = await taskLocation(options.directory, project, caller, { taskId });
   await directoryId(location.folder, true);
+  if (!continuing && options.localDelivery?.permitted()) {
+    const offer = await readLocalDelivery(location, project);
+    if (offer) return sendJson(res, 200, { ok: true, result: { status: 'delivered', ...offer } });
+  }
   if (inspecting && exists(join(location.folder, 'retire.intent.json'))) return sendJson(res, 200, { ok: true, result: { status: 'held' } });
   if (!continuing && !inspecting && (exists(join(location.folder, 'retire.intent.json')) || (host?.retirement && exists(join(location.folder, 'verified.json'))))) {
     const result = await withTaskLock(location.folder, () => retire({ location, project, current, host }), true);

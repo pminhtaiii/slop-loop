@@ -205,7 +205,34 @@ function localProject(target, signal) {
     status.textContent=tr('Checking local delivery…','Đang kiểm tra bàn giao cục bộ…');
     const value=await post('deliver',{taskId,...decision}).catch(()=>({status:'held'}));
     if(signal.aborted||saved.value!==taskId)return;
-    deliveryPanel(status,value,fields=>perform(tr('Checking local delivery…','Đang kiểm tra bàn giao cục bộ…'),()=>runDelivery(taskId,fields)),tr);
+    deliveryPanel(status,value,fields=>perform(tr('Checking local delivery…','Đang kiểm tra bàn giao cục bộ…'),()=>runDelivery(taskId,fields)),tr,lifecycle);
+  }
+  function lifecycle(value,panel){
+    const continuation=el('button',tr('Continue on this branch','Tiếp tục trên nhánh này'));
+    const hint=el('div',tr('Describe the next repair below. Continuing creates a fresh workspace on this delivered revision.','Mô tả thay đổi mới bên dưới. Tạo môi trường mới từ bản đã bàn giao.'));
+    continuation.type='button';
+    panel.append(hint,continuation);
+    continuation.onclick=()=>{
+      const instruction=$('prompt').value;
+      if(!continuation.isConnected||busy||localPanel.inert||signal.aborted||saved.value!==value.taskId)return;
+      if(!instruction.trim()||$('prompt').disabled||new TextEncoder().encode(instruction).length>4096||/(?:https?:\/\/|github\.com\/)/i.test(instruction)){
+        hint.textContent=tr('Enter a repair instruction without links (up to 4096 bytes).','Nhập yêu cầu không có liên kết (tối đa 4096 byte).');
+        return;
+      }
+      void perform(tr('Preparing a fresh workspace…','Đang tạo môi trường mới…'),async()=>{
+        const child=await post('continue',{taskId:value.taskId,binding:value.binding,instruction});
+        if(signal.aborted||saved.value!==value.taskId)return;
+        if(child.status!=='isolated'){
+          status.textContent=tr('Cannot continue. Check the branch tip, other worktrees and permissions. Reopen saved repairs to find an existing continuation.','Không thể tiếp tục. Kiểm tra nhánh, thư mục làm việc và quyền. Mở lại tác vụ đã lưu.');
+          return;
+        }
+        saved.add(new Option(tr('Repair ','Tác vụ ')+child.taskId.slice(0,8),child.taskId));
+        saved.hidden=false;
+        saved.value=child.taskId;
+        draft={taskId:child.taskId,text:instruction};
+        ready(child);
+      });
+    };
   }
   async function showReview(taskId, checks) {
     if (signal.aborted || taskId !== saved.value) return;
@@ -263,6 +290,8 @@ function localProject(target, signal) {
     if (signal.aborted || taskId !== saved.value) return;
     if (result.taskId !== taskId) {
       status.textContent = localOutcome(result);
+    } else if(result.status==='delivered'){
+      deliveryPanel(status,result,null,tr,lifecycle);
     } else if (result.status === 'isolated') {
       ready(result);
     } else if (result.status === 'recovered' && result.revision) {

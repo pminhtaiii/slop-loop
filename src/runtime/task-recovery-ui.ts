@@ -57,6 +57,11 @@ export const TASK_RECOVERY_UI = String.raw`
           var info=await apiCall("recoverTask",{},{selection:target.selection,taskId:id});
           if(epoch!==recoveryEpoch||state.target!==target||attempt!==generation||workspaceRequest)return;
           if(info.status==="retired"){label.textContent=retirementText(info);return;}
+          if(info.status==='delivered'&&info.taskId===id){
+            workspaceId=id;progressStatus.textContent='Delivered locally.';label.textContent='';
+            verifyPanel.hidden=false;deliveryPanel(verifyPanel,info,null,en=>en,continueDelivery);
+            renderPreparation(target);return;
+          }
           if(info.status==="isolated"&&info.taskId===id){
             workspaceReceipt=info.receipt?{taskId:id,receipt:info.receipt}:null;
             workspaceId=id;renderPreparation(target);

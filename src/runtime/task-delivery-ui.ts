@@ -1,6 +1,6 @@
 /** Shared local delivery panel. All rendered strings are text nodes. */
 export const DELIVERY_UI = String.raw`
-function deliveryPanel(panel,value,submit,tr){
+function deliveryPanel(panel,value,submit,tr,lifecycle){
  panel.replaceChildren();
  function line(text){const row=document.createElement('div');row.textContent=text;panel.append(row);}
  if(value.status==='held'){
@@ -14,6 +14,7 @@ function deliveryPanel(panel,value,submit,tr){
  if(value.status==='delivered'){
  line(tr('Delivered locally · ','Đã bàn giao cục bộ · ')+value.branch+' · '+value.commit);
  if(value.diverged)line(tr('Your checkout has changed independently.','Thư mục của bạn đã thay đổi riêng.'));
+ lifecycle?.(value,panel);
  return;
  }
  if(value.status!=='delivery-approval')return;

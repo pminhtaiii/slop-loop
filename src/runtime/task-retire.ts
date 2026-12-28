@@ -16,9 +16,11 @@ import { readHistory } from './task-history.ts';
 import { readVerified } from './task-commit.ts';
 import { adminName, exists, deletions, removeRefs, type Refs } from './task-cleanup.ts';
 import { inventory, finishRemoval } from './task-retirement.ts';
-import { confirmed } from './task-delivery.ts';
+import { confirmed, type RetirementHost } from './task-delivery.ts';
 
 interface Context {
+  readonly localRetirement?: RetirementHost;
+  readonly checkpoint?: () => void;
   readonly location: TaskLocation;
   readonly project: Project;
   readonly host: TaskHost | undefined;
@@ -68,7 +70,7 @@ async function inspect(ctx: Context) {
 }
 
 function allowed(ctx: Context, plan: Retirement) {
-  const policy = ctx.host?.retirement;
+  const policy = ctx.localRetirement ?? ctx.host?.retirement;
   ensure(plan.managed === !!policy);
   ensure(policy ? policy.released === true || policy.approved?.(ctx.location.taskId, plan.revision) === true : !plan.delivery);
 }
@@ -78,7 +80,7 @@ async function prepare(ctx: Context, key: string, prior: Retirement | undefined,
   const { taskId, folder, workspace } = location;
   const { revision, verified, refs, setup, input, common, admin } = await inspect(ctx);
   if (discard !== undefined) ensure(discard === revision);
-  const owner = host?.retirement;
+  const owner = ctx.localRetirement ?? host?.retirement;
   const delivery = prior ? prior.delivery : discard === undefined && verified && owner ? await confirmed(owner, taskId, verified.commit) : undefined;
   if (!prior && discard === undefined && !delivery) return { status: 'active' as const, revision };
   const verification = verified ? { commit: verified.commit, passed: verified.review.passed, failed: verified.review.failed, unrelated: verified.review.unrelated } : null;
@@ -95,6 +97,7 @@ async function prepare(ctx: Context, key: string, prior: Retirement | undefined,
   if (!prior) {
     plan = { ...plan, inventory: entries.map(entry => entry.fingerprint) };
     await journal(folder, key, plan);
+    ctx.checkpoint?.();
   }
   // The journal write can yield to an external writer. Verify the inventory again
   // and remove entries individually so a newly created file always survives.
@@ -121,6 +124,7 @@ export async function retire(ctx: Context, discard?: string): Promise<Record<str
     const result = await summary(folder, key, taskId, prior);
     if (result) return result;
   } else ensure(!exists(join(folder, 'retired.json')));
+  if (exists(join(folder, 'delivery.json'))) ensure(ctx.localRetirement);
   let plan = prior;
   if (exists(workspace) && !prior?.inventory) {
     const result = await prepare(ctx, key, prior, discard);
@@ -141,6 +145,10 @@ export async function retire(ctx: Context, discard?: string): Promise<Record<str
   }
   ensure(!exists(workspace) && !exists(join(common, 'worktrees', plan.admin)));
   const commands = await deletions(common, taskId, plan.refs, true);
+  if (ctx.localRetirement) {
+    ensure(await ctx.current());
+    allowed(ctx, plan);
+  }
   await removeRefs(project, commands);
   const result = await summary(folder, key, taskId, plan, true);
   ensure(result);
@@ -149,7 +157,7 @@ export async function retire(ctx: Context, discard?: string): Promise<Record<str
 
 /** Never turn a successfully committed repair into a failed repair if its delivery record is uncertain. */
 export async function afterCommit<T extends { status: string }>(ctx: TaskContext, result: T): Promise<T> {
-  if (result.status !== 'committed' || !ctx.host.retirement) return result;
+  if (result.status !== 'committed' || !ctx.host.retirement || ctx.setup.intent.start) return result;
   const retirement = await retire(ctx).catch(() => ({ status: 'held' }));
   return { ...result, retirement };
 }

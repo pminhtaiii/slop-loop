@@ -72,7 +72,8 @@ function layerDigests(input: ProjectSnapshot) {
 }
 
 export interface IntegrationStart {
-  readonly source: 'main' | 'current' | 'working';
+  readonly source: 'main' | 'current' | 'working' | 'delivered';
+  readonly previous?: string;
   readonly branch: string;
   readonly observed: string;
   readonly checkout: string;
@@ -83,9 +84,13 @@ function integrationStart(value: unknown, taskId: string): IntegrationStart | un
   if (value === undefined) return;
   ensure(isObj(value));
   const { source, branch, observed, checkout, instruction } = value;
-  ensure((source === 'main' || source === 'current' || source === 'working') && branch === 'refs/heads/studio/' + taskId);
+  const previous = value.previous;
+  if (source === 'delivered') {
+    ensure(typeof previous === 'string' && /^[a-f0-9]{64}$/u.test(previous) && previous !== taskId);
+    ensure(typeof branch === 'string' && /^refs\/heads\/studio\/[a-f0-9]{64}$/u.test(branch));
+  } else ensure((source === 'main' || source === 'current' || source === 'working') && branch === 'refs/heads/studio/' + taskId && previous === undefined);
   ensure(typeof observed === 'string' && typeof checkout === 'string' && typeof instruction === 'string' && [observed, checkout, instruction].every(s => /^[0-9a-f]{64}$/u.test(s)));
-  return { source, branch, observed, checkout, instruction };
+  return { source, branch, observed, checkout, instruction, ...(typeof previous === 'string' ? { previous } : {}) };
 }
 
 async function intentFor(location: TaskLocation, project: Project, input: ProjectSnapshot, start?: IntegrationStart) {

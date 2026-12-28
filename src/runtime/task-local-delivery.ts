@@ -28,6 +28,7 @@ async function proposal(ctx: TaskContext) {
     taskId: location.taskId,
     projectId: project.id,
     source: start.source,
+    ...(start.previous ? { previous: start.previous } : {}),
     branch: start.branch,
     parent: input.head,
     tree: plan.treeId,
