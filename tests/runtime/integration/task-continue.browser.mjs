@@ -28,12 +28,14 @@ test('Reopen a local delivery after cleanup and continue only on its original ti
     await page.fill('#token', token);
     const recover = r => r.url().endsWith('/projects/recover');
     const [listed, recovered] = await Promise.all([
-      page.waitForResponse(r => recover(r) && !r.request().postDataJSON()?.taskId).then(async response => {
-        assert.equal(response.status(), 200);
-        const body = await response.json();
-        assert.deepEqual(body.result.tasks, [taskId]);
-        return body;
-      }),
+      page
+        .waitForResponse(r => recover(r) && !r.request().postDataJSON()?.taskId)
+        .then(async response => {
+          assert.equal(response.status(), 200);
+          const body = await response.json();
+          assert.deepEqual(body.result.tasks, [taskId]);
+          return body;
+        }),
       page.waitForResponse(r => recover(r) && r.request().postDataJSON()?.taskId === taskId),
       page.press('#token', 'Enter'),
     ]);
