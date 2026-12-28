@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { ProjectLibrary, ProjectOptions } from './project-library.ts';
 import { idOf, only, readBody, sendJson } from './workspace-ui-repair-request.ts';
-import { taskLocation, loadSetup } from './task-state.ts';
+import { taskLocation, loadSetup, digest } from './task-state.ts';
 import { withTaskLock } from './task-lock.ts';
 import { startRun } from './task-runtime.ts';
 import { containsCredential } from './project-source.ts';
@@ -22,6 +22,8 @@ export async function progressRoute(req: IncomingMessage, res: ServerResponse, l
   if (options.taskSetup === false || (!taskPipeline && options.taskHost?.released !== true)) return deny();
   const location = await taskLocation(options.directory, project, caller, { taskId });
   const setup = await loadSetup(location, project);
+  const start = setup.intent.start;
+  if (start && (options.localDelivery?.permitted() !== true || (taskPipeline && (!body.instruction || digest(body.instruction) !== start.instruction)))) return deny();
   const context = { location, project, setup, current };
   let bind = () => options.taskHost;
   if (taskPipeline) {

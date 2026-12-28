@@ -48,10 +48,14 @@ interface ProjectRoutes {
 export function prepareProjects(options: WorkspaceUiCliArgs, env: Record<string, string | undefined>): ProjectOptions | undefined {
   const live = options.live && !options.studio;
   const projectsConfig = options.studio?.projects ?? (live ? { directory: join(homedir(), '.slop-loop', 'projects') } : undefined);
+  const delivery =
+    projectsConfig && !projectsConfig.localDelivery && env.STUDIO_LOCAL_DELIVERY === '1'
+      ? { ...projectsConfig, localDelivery: { permitted: () => env.STUDIO_LOCAL_DELIVERY === '1' } }
+      : projectsConfig;
   const automatic = options.live && projectsConfig && !projectsConfig.taskHost && !projectsConfig.taskPipeline && !projectsConfig.repairOwners;
   if (automatic && env.STUDIO_LIVE_REVIEW && !env.GROQ_API_KEY?.trim()) throw Error('STUDIO_LIVE_REVIEW requires GROQ_API_KEY');
   const repairOwners = automatic ? liveOwners(projectsConfig.directory, env, options.fetch ? { fetch: options.fetch } : {}) : undefined;
-  return composeProjects(repairOwners && projectsConfig ? { ...projectsConfig, repairOwners } : projectsConfig);
+  return composeProjects(repairOwners && delivery ? { ...delivery, repairOwners } : delivery);
 }
 export function studioProjects(
   options: WorkspaceUiCliArgs,

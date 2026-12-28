@@ -23,6 +23,8 @@ export interface ProjectOptions {
   readonly taskPipeline?: TaskPipeline;
   /** Trusted host opt-out of the released Studio workspace setup permission. */
   readonly taskSetup?: boolean;
+  /** Trusted host permission. A preview or model suggestion cannot authorize a local branch. */
+  readonly localDelivery?: { permitted(): boolean };
   readonly baseline?: BaselineHost;
   readonly beforeCompare?: () => void;
   readonly onCapture?: (input: ProjectSnapshot) => void;
@@ -118,7 +120,15 @@ export function projectLibrary(options: ProjectOptions, operator: string, live?:
     );
   }
   function row(req: IncomingMessage, p: Profile) {
-    return { name: p.name, group: 'Local', questions: true, repair: false, selection: sign(req, p, now() + 900000), ...(options.taskPipeline ? { instructionRequired: true } : {}) };
+    return {
+      name: p.name,
+      group: 'Local',
+      questions: true,
+      repair: false,
+      selection: sign(req, p, now() + 900000),
+      ...(options.taskPipeline ? { instructionRequired: true } : {}),
+      ...(options.localDelivery && !p.identity.endsWith(':absent') ? { localDelivery: true } : {}),
+    };
   }
   let picking = false;
   return {

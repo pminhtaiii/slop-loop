@@ -88,9 +88,10 @@ export async function writeObjects(root: string, plan: Baseline): Promise<void> 
     if (actual.toString().trim() !== id) throw Error('OBJECT_MISMATCH');
   }
 }
-export async function createBaseline(root: string, workspace: string, taskId: string, plan: Baseline): Promise<void> {
+export async function createBaseline(root: string, workspace: string, taskId: string, plan: Baseline, integration?: () => Promise<void>): Promise<void> {
   await writeObjects(root, plan);
-  await readGit(root, ['update-ref', '--no-deref', 'refs/studio/' + taskId + '/baseline', plan.commit, '0'.repeat(plan.commit.length)]);
+  if (integration) await integration();
+  else await readGit(root, ['update-ref', '--no-deref', 'refs/studio/' + taskId + '/baseline', plan.commit, '0'.repeat(plan.commit.length)]);
   await readGit(root, ['worktree', 'add', '--detach', '--no-checkout', workspace, plan.commit]);
 }
 

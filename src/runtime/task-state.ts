@@ -71,7 +71,24 @@ function layerDigests(input: ProjectSnapshot) {
   return (['base', 'staged', 'working', 'untracked'] as const).map(key => digest([input[key], input.modes?.[key]]));
 }
 
-async function intentFor(location: TaskLocation, project: Project, input: ProjectSnapshot) {
+export interface IntegrationStart {
+  readonly source: 'main' | 'current' | 'working';
+  readonly branch: string;
+  readonly observed: string;
+  readonly checkout: string;
+  readonly instruction: string;
+}
+
+function integrationStart(value: unknown, taskId: string): IntegrationStart | undefined {
+  if (value === undefined) return;
+  ensure(isObj(value));
+  const { source, branch, observed, checkout, instruction } = value;
+  ensure((source === 'main' || source === 'current' || source === 'working') && branch === 'refs/heads/studio/' + taskId);
+  ensure(typeof observed === 'string' && typeof checkout === 'string' && typeof instruction === 'string' && [observed, checkout, instruction].every(s => /^[0-9a-f]{64}$/u.test(s)));
+  return { source, branch, observed, checkout, instruction };
+}
+
+async function intentFor(location: TaskLocation, project: Project, input: ProjectSnapshot, start?: IntegrationStart) {
   const { folder, workspace, taskId, owner } = location;
   const intent = {
     taskId,
@@ -83,6 +100,7 @@ async function intentFor(location: TaskLocation, project: Project, input: Projec
     input,
     layers: layerDigests(input),
     policy: 1,
+    ...(start ? { start } : {}),
   };
   const binding = digest(intent);
   const plan = baseline(input, binding);
@@ -91,12 +109,12 @@ async function intentFor(location: TaskLocation, project: Project, input: Projec
 
 export type Setup = Awaited<ReturnType<typeof intentFor>>;
 
-export async function beginSetup(location: TaskLocation, project: Project, input: ProjectSnapshot): Promise<Setup> {
+export async function beginSetup(location: TaskLocation, project: Project, input: ProjectSnapshot, start?: IntegrationStart): Promise<Setup> {
   await mkdir(location.folder, { mode: 0o700 });
   await directoryId(location.folder, true);
   await mkdir(location.workspace, { mode: 0o700 });
   ensure(admitted(input, project));
-  const setup = await intentFor(location, project, input);
+  const setup = await intentFor(location, project, input, start);
   await writeFile(join(location.folder, 'intent.json'), JSON.stringify(setup.intent), { flag: 'wx', mode: 0o600, flush: true });
   return setup;
 }
@@ -107,7 +125,7 @@ export async function loadSetup(location: TaskLocation, project: Project): Promi
   ensure(record);
   const value: unknown = JSON.parse(record.toString());
   ensure(isObj(value) && value.owner === location.owner && admitted(value.input, project));
-  const setup = await intentFor(location, project, value.input);
+  const setup = await intentFor(location, project, value.input, integrationStart(value.start, location.taskId));
   ensure(JSON.stringify(setup.intent) === record.toString());
   return setup;
 }

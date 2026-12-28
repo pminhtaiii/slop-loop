@@ -1,8 +1,10 @@
+import { START_UI } from './task-start-ui.ts';
 import { threadLocalUi } from './thread-local-ui.ts';
 
 // Local repair is a separate, explicit action. Ordinary Send keeps the existing question and issue routes.
 export const threadLocal = String.raw`
 ${threadLocalUi}
+${START_UI}
 const addLocal = el('button');
 $('project').after(addLocal);
 const localPanel = el('section');
@@ -115,12 +117,27 @@ function localProject(target, signal) {
   const start = action('Start isolated repair', 'Tạo môi trường cô lập', () => perform(tr('Preparing workspace…', 'Đang chuẩn bị…'), async () => {
     next?.remove();
     requestId ??= crypto.randomUUID();
-    const result = await post('task', { requestId });
+    if(target.localDelivery&&target.instructionRequired&&!$('prompt').value.trim()){
+      status.textContent=tr('Enter the repair instruction before choosing a source.','Nhập yêu cầu sửa trước khi chọn nguồn.');
+      requestId=null;
+      return;
+    }
+    const result = target.localDelivery ? await startChoices(status,$('prompt'),fields=>post('task',fields),()=>!signal.aborted,tr,requestId,'unspecified',signal) : await post('task', { requestId });
+    if(signal.aborted)return;
+    if(target.localDelivery&&result.status!=='isolated'){
+      requestId=null;
+      status.textContent=result.status==='cancelled'?tr('Setup cancelled.','Đã hủy thiết lập.'):
+        result.status==='changed'?tr('Source or prompt changed. Choose again.','Nguồn hoặc yêu cầu thay đổi. Chọn lại.'):
+        result.status==='denied'?tr('Setup disabled. Check operator permission.','Kiểm tra quyền tạo nhánh.'):
+        tr('Setup held. Check for conflicts, unsupported files or a missing branch before retrying.','Kiểm tra xung đột, tệp không hỗ trợ hoặc nhánh bị thiếu.');
+      return;
+    }
     if (result.status === 'isolated') {
       requestId = null;
       saved.add(new Option(tr('Repair ', 'Tác vụ ') + result.taskId.slice(0, 8), result.taskId));
       saved.hidden = false;
       saved.value = result.taskId;
+      if(result.branch)draft={taskId:result.taskId,text:$('prompt').value};
       ready(result);
     } else if (result.status === 'shallow') {
       status.textContent = tr('Shallow clone. Full history is required. Questions remain available.', 'Bản sao nông. Cần toàn bộ lịch sử. Bạn vẫn có thể đặt câu hỏi.');
@@ -146,6 +163,7 @@ function localProject(target, signal) {
   let next;
   function ready(result) {
     const { taskId, receipt } = result;
+    if(result.branch)report.textContent=tr('Integration branch · ','Nhánh tích hợp · ')+result.branch;
     start.hidden = true;
     if (!receipt || !target.instructionRequired) {
       status.textContent = tr('Workspace ready. Ask the operator to configure an isolated runner.', 'Môi trường đã sẵn sàng. Cần cấu hình bộ chạy cô lập.');
@@ -184,7 +202,9 @@ function localProject(target, signal) {
     perform(tr('Running repair with checkpoints…', 'Đang sửa và lưu tiến độ…'), async () => {
       const result = await post(path, fields);
       if (path === 'verify' || result.verification) showReview(fields.taskId, result.verification || result);
-      else status.textContent = localOutcome(result);
+      else if(target.localDelivery&&result.reason==='prerequisite'){
+        status.textContent=tr('The bug did not reproduce on the chosen source. Select New repair to choose a different starting point.','Không tái hiện được lỗi. Chọn tác vụ mới để chọn lại nguồn.');
+      }else status.textContent = localOutcome(result);
     });
   }
   async function reopen() {
