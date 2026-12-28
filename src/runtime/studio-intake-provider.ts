@@ -36,10 +36,8 @@ export function createIntakeCall<T>(
   config: IntakeProvider | undefined,
   encode: (input: string) => string,
   decode: (raw: unknown) => T,
+  budget = { active: 0, calls: 0, tokens: 0 },
 ): (input: string, id: string, signal: AbortSignal, onFailure?: (reason: DecisionFailure) => void) => Promise<T | undefined> {
-  let active = 0,
-    calls = 0,
-    tokens = 0;
   if (config && (![config.maxCalls, config.maxTokens, config.timeoutMs, config.maxConcurrent].every(n => Number.isSafeInteger(n) && n > 0) || typeof config.complete !== 'function'))
     throw new Error('INVALID_INTAKE_LIMITS');
   return async (input, id, signal, onFailure) => {
@@ -50,13 +48,13 @@ export function createIntakeCall<T>(
     const body = encode(input);
     // Reserve a conservative byte-per-token bound, including the full output allowance even on failure.
     const charge = Buffer.byteLength(body) + outputLimit;
-    if (active >= config.maxConcurrent || calls >= config.maxCalls || tokens + charge > config.maxTokens) {
+    if (budget.active >= config.maxConcurrent || budget.calls >= config.maxCalls || budget.tokens + charge > config.maxTokens) {
       onFailure?.('budget');
       return;
     }
-    calls++;
-    active++;
-    tokens += charge;
+    budget.calls++;
+    budget.active++;
+    budget.tokens += charge;
     const start = Date.now();
     const timeout = AbortSignal.timeout(Math.min(60000, config.timeoutMs));
     const stop = AbortSignal.any([signal, timeout]);
@@ -65,7 +63,7 @@ export function createIntakeCall<T>(
       const pending = Promise.resolve()
         .then(() => config.complete(body, stop))
         .finally(() => {
-          active--;
+          budget.active--;
         });
       const raw = await Promise.race([pending, new Promise<undefined>(resolve => stop.addEventListener('abort', () => resolve(undefined), { once: true }))]);
       if (stop.aborted) {
@@ -80,7 +78,7 @@ export function createIntakeCall<T>(
       return undefined;
     } finally {
       try {
-        config.record?.({ correlation: id, durationMs: Date.now() - start, calls, tokens, outcome: stop.aborted ? 'aborted' : outcome });
+        config.record?.({ correlation: id, durationMs: Date.now() - start, calls: budget.calls, tokens: budget.tokens, outcome: stop.aborted ? 'aborted' : outcome });
       } catch {
         // Optional telemetry cannot change the provider outcome.
       }

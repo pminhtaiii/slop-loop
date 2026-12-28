@@ -31,7 +31,7 @@ function startChoices(parent, field, post, active, tr, requestId, initial, signa
    container.append(b);
   }
   const valid=()=>active()&&field.value===instruction&&chooser.isConnected;
-  async function show(source,approval){
+  async function show(source,approval,suggestion){
    if(!valid())return cancel();
    choices.replaceChildren();
    title.textContent=approval?tr('Creating branch…','Đang tạo nhánh…'):tr('Checking the source…','Đang kiểm tra nguồn…');
@@ -40,11 +40,18 @@ function startChoices(parent, field, post, active, tr, requestId, initial, signa
     field.removeEventListener('input',cancel);
    }
    try {
-    const result=await post({requestId,source,instruction,...(approval?{approval}:{})});
+    const result=suggestion??await post({requestId,source,instruction,...(approval?{approval}:{})});
     if(done)return;
     if(approval)return end(result);
     if(!valid())return cancel();
-    if(result.status==='choose'||result.status==='missing-main'){
+    if(result.status==='manual'){
+      title.textContent=tr('Confirm you want to fix this bug, then choose a starting point. ','Xác nhận sửa lỗi, sau đó chọn điểm bắt đầu. ');
+      button(choices,tr('Confirm repair','Xác nhận sửa lỗi'),()=>{
+        title.textContent=tr('Choose a starting point. ','Chọn điểm bắt đầu. ');
+        choices.replaceChildren();
+        Object.keys(labels).forEach(id=>button(choices,labels[id],()=>show(id)));
+      });
+    }else if(result.status==='choose'||result.status==='missing-main'){
       title.textContent=result.status==='choose'?tr('You have unfinished work. ','Bạn còn công việc chưa hoàn tất. '):tr('Local main is missing. Choose a source. ','Không có nhánh main cục bộ. Hãy chọn nguồn. ');
       result.choices.forEach(id=>button(choices,labels[id],()=>show(id)));
     }else if(result.status==='preview'){
@@ -60,7 +67,7 @@ function startChoices(parent, field, post, active, tr, requestId, initial, signa
   button(chooser,tr('Cancel setup','Hủy thiết lập'),cancel);
   field.addEventListener('input',cancel);
   signal?.addEventListener('abort',cancel);
-  void show(initial);
+  if(typeof initial==='string')void show(initial);else void show(null,null,initial);
  });
 }
 `;

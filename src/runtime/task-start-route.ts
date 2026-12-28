@@ -1,5 +1,6 @@
 import { join } from 'node:path';
-import { digest, ensure, loadSetup, taskLocation, type IntegrationStart } from './task-state.ts';
+import { previewStart, currentPreview } from './task-start-preview.ts';
+import { digest, ensure, loadSetup, taskLocation } from './task-state.ts';
 import { withWriterLock } from './task-lock.ts';
 import { isolatedTask, type TaskSummary } from './task-workspace.ts';
 import { existsSync } from 'node:fs';
@@ -42,20 +43,18 @@ export async function startRoute(context: Start, body: Record<string, unknown>):
   if (!project) return { status: 'changed' };
   const resolved = await inspectSource(project, source);
   if (resolved.status !== 'resolved') return resolved;
-  const { commit, observed, checkout } = resolved;
-  const taskId = digest([digest([project.id, caller]), requestId]);
-  const branch = 'refs/heads/studio/' + taskId;
-  const start: IntegrationStart = { source: resolved.source, branch, observed, checkout, instruction: digest(instruction) };
-  const approval = library.taskReceipt(selection, taskId, digest(['integration', start]));
-  if (!('approval' in body)) return { status: 'preview', source: resolved.source, commit, branch, approval };
-  if (source !== resolved.source || body.approval !== approval) return { status: 'changed' };
+  const { commit, observed } = resolved;
+  const { taskId, start, preview } = previewStart({ library, selection, requestId, caller, project, instruction }, resolved);
+  const { approval, branch } = preview;
+  if (!('approval' in body)) return preview;
+  if (!currentPreview(library, selection, requestId) || source !== resolved.source || body.approval !== approval) return { status: 'changed' };
   return withWriterLock<Reply>(join(options.directory, 'start-' + project.id + '.writer'), async () => {
     const verify = async () => {
       const next = await current();
       ensure(next && next.identity === project.identity);
       const recheck = await inspectSource(next, start.source);
       ensure(recheck.status === 'resolved' && recheck.observed === observed && digest(recheck.input) === digest(resolved.input));
-      ensure(options.taskSetup !== false && options.localDelivery?.permitted() === true);
+      ensure(currentPreview(library, selection, requestId) && options.taskSetup !== false && options.localDelivery?.permitted() === true);
       return recheck;
     };
     options.beforeCompare?.();

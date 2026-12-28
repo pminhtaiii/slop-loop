@@ -62,6 +62,14 @@ export const CONVERSATION_AUTO = String.raw`
     if(action==="status"&&["extracting","clarify"].includes(result?.state))return submitAuto("cancel");
     q.routing=false;
     auto.checked=false;
+    if(result?.localStart){
+      clearAuto(q);
+      if(!action&&input.value===original&&state.workflow==="questions"&&state.target?.localDelivery){
+        renderAll();
+        await inspectWorkspace(false,{key:key,preview:result.localStart});
+      }
+      return;
+    }
     if(result?.state==="manual"||result?.state==="cancelled"){
       clearAuto(q);
       if(state.workflow==="questions"){

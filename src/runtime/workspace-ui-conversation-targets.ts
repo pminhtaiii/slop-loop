@@ -171,11 +171,12 @@ export const CONVERSATION_TARGETS = String.raw`
       renderPreparation(state.target);
     }
   }
-  async function inspectWorkspace(refresh){
+  async function inspectWorkspace(refresh,routed){
     var active=state,target=state.target;
     if(!target||active.preparing)return;
     active.preparing=true;
     if(!refresh&&recoveryPanel){recoveryEpoch++;recoveryPanel.hidden=true;}
+    if(routed)workspaceRequest=routed.key;
     if(!refresh&&!workspaceRequest)workspaceRequest=crypto.randomUUID();
     var key=refresh?{taskId:workspaceId}:{requestId:workspaceRequest};
     renderPreparation(target);
@@ -187,7 +188,7 @@ export const CONVERSATION_TARGETS = String.raw`
         return;
       }
       var result=!refresh&&target.localDelivery?
-        await startChoices(workspaceStatus,byId("conv-prompt-input"),fields=>apiCall("workspace",{},{selection:target.selection,...fields}),()=>state===active&&state.target===target,en=>en,workspaceRequest,"unspecified"):
+        await startChoices(workspaceStatus,byId("conv-prompt-input"),fields=>apiCall("workspace",{},{selection:target.selection,...fields}),()=>state===active&&state.target===target,en=>en,workspaceRequest,routed?.preview??"unspecified"):
         await apiCall("workspace",{},{selection:target.selection,...key});
       if(active!==state||target!==state.target||(refresh&&workspaceId!==key.taskId))return;
       if(result.status==="isolated"){
@@ -200,6 +201,7 @@ export const CONVERSATION_TARGETS = String.raw`
         if(result.branch)workspaceStatus.append(" Integration branch · "+result.branch);
       }else if(result.status==="cancelled"){
         workspaceRequest=null;
+        if(routed)void apiCall("auto",{},{action:"cancel",idempotencyKey:routed.key}).catch(()=>{});
         workspaceStatus.textContent="Setup cancelled.";
       }else if(result.status==="shallow"){
         showHistoryOffer(active,target,result.history);

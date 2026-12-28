@@ -14,7 +14,10 @@ import { createClassifier, explicitRepair, uncertain, affirmativeRepair, singleS
 import { pendingQuestion, reserveAutoQuestion, currentSubject, trackerFor, type Tracked } from './studio-question-sessions.ts';
 import { startIntakeQuestion } from './workspace-ui-activity-questions.ts';
 
+import { reserveAutoPreview } from './task-start-preview.ts';
+import { suggestSource, type LocalStart } from './studio-source-intake.ts';
 interface Draft {
+  localStart?: LocalStart;
   reference?: Tracked;
   readonly mode: 'auto' | 'repair';
   confirm?: boolean;
@@ -26,7 +29,7 @@ interface Draft {
   readonly hashes: string[];
   text: string;
   facts: Facts;
-  state: 'extracting' | 'clarify' | 'manual' | 'cancelled' | 'started' | 'unknown';
+  state: 'extracting' | 'clarify' | 'manual' | 'cancelled' | 'started' | 'unknown' | 'local';
   target?: string;
   experimentId?: string;
   stopping?: Promise<string>;
@@ -50,10 +53,12 @@ export function createIntake(
   // A navigation can deliver its cancellation before the original POST body.
   const cancelled = new Set<string>();
   const classify = createClassifier(auto);
+  const localDrafts = new Map<string, Draft>();
   const extract = createExtractor(provider);
   function stop(d: Draft, state: 'manual' | 'cancelled') {
     d.state = state;
     d.controller.abort();
+    if (state === 'cancelled') delete d.localStart;
     d.spans = undefined;
     d.text = '';
     d.facts = {};
@@ -90,6 +95,7 @@ export function createIntake(
           canStop: targets.stopExperiment && !d.sessionId ? true : undefined,
           sessionId: d.sessionId,
           suggestion: d.suggestion,
+          localStart: d.localStart,
           reselect: d.reselect,
         },
       });
@@ -116,7 +122,7 @@ export function createIntake(
         if (cancelled.has(identity)) return sendJson(res, 202, { ok: true, result: { state: 'cancelled' } });
         return refuse(404);
       }
-      if (b['action'] === 'cancel' && ['extracting', 'clarify'].includes(draft.state)) stop(draft, 'cancelled');
+      if (b['action'] === 'cancel' && (draft.localStart || ['extracting', 'clarify'].includes(draft.state))) stop(draft, 'cancelled');
       if (draft.state === 'unknown' && b['action'] === 'status') await draft.reconcile?.();
       return reply(draft);
     }
@@ -203,6 +209,22 @@ export function createIntake(
       if (!signal.aborted) stop(d, 'manual');
       reply(d);
     };
+    if (mode === 'auto' && version === 1 && !reference && targets.projects?.localDelivery && selection.startsWith('local.') && /^(?:please )?(?:fix|repair)\b/iu.test(input)) {
+      const previous = localDrafts.get(scope);
+      if (previous) stop(previous, 'cancelled');
+      localDrafts.set(scope, d);
+      reserveAutoPreview(targets.projects, selection, key, signal);
+      if (eligible() && permitted(input)) {
+        const localStart = await suggestSource({ library: targets.projects, req, selection, requestId: key, instruction: input, signal, classify: classify.local, activityId: d.activityId }).catch(
+          () => ({ status: 'held' as const }),
+        );
+        if (eligible()) d.localStart = localStart;
+      } else d.localStart = { status: 'manual' };
+      if (!d.localStart || signal.aborted) return manual();
+      d.state = 'local';
+      activity.emit(d.activityId, { kind: 'waiting', stage: 'source', summary: 'Review the repair and starting point before setup.' });
+      return reply(d);
+    }
     if (!eligible() || !permitted(input)) return manual();
     const initial = await targets.resolve(req, selection).catch(() => undefined);
     if (mode === 'auto' && version === 1) {
@@ -211,7 +233,7 @@ export function createIntake(
       const q = d.reference;
       const sourceUrl = questionUrl();
       if (affirmative && (!q || !sourceUrl || !(await currentSubject(q, sourceUrl, token).catch(() => false)))) return manual();
-      const decision = await classify(input, d.activityId, signal).catch(() => undefined);
+      const decision = await classify.standard(input, d.activityId, signal).catch(() => undefined);
       if (!eligible()) return manual();
       if (decision === 'question') {
         if (affirmative || !questionUrl() || uncertain(input)) return manual();

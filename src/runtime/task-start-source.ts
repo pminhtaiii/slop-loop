@@ -22,13 +22,18 @@ type Resolution =
       readonly input: ProjectSnapshot;
     };
 export async function inspectSource(project: Project, choice: Source | 'unspecified'): Promise<Resolution> {
+  const resolve = await surveySource(project, choice === 'working');
+  return resolve(choice);
+}
+
+export async function surveySource(project: Project, strict = false): Promise<(choice: Source | 'unspecified') => Promise<Resolution>> {
   const { root, head } = project;
   ensure(!unborn(head));
   const common = await admitRepository(project);
   const branch = (await readGit(root, ['symbolic-ref', '--no-recurse', 'HEAD'])).toString().trim();
   ensure(branch.startsWith('refs/heads/') && (await directRef(common, branch)) === head);
   const main = await directRef(common, 'refs/heads/main');
-  const capture = await snapshot(project, choice === 'working');
+  const capture = await snapshot(project, strict);
   ensure(capture);
   const { input: work, stamp } = capture;
   const dirty =
@@ -37,24 +42,27 @@ export async function inspectSource(project: Project, choice: Source | 'unspecif
     digest(work.modes?.staged) !== digest(work.modes?.working) ||
     capture.hasExcludedStaging ||
     capture.hasUntracked;
-  if (!main && (choice === 'main' || choice === 'unspecified')) return { status: 'missing-main' as const, choices: ['current', 'working'] };
-  if (choice === 'unspecified' && dirty) return { status: 'choose' as const, choices: ['main', 'working'] };
-  const source = choice === 'unspecified' ? 'main' : choice;
-  const commit = source === 'main' ? main : head;
-  ensure(commit);
-  const base = await committedSnapshot(project, commit);
-  const tree = (await readGit(root, ['rev-parse', '--verify', commit + '^{tree}'])).toString().trim();
-  ensure(baseline(base, '').treeId === tree);
-  if (source === 'working') ensure(digest(work.base) === digest(base.base) && digest(work.modes?.base) === digest(base.modes?.base));
-  return {
-    status: 'resolved' as const,
-    source,
-    commit,
-    branch,
-    head,
-    main,
-    checkout: digest(work),
-    input: source === 'working' ? work : base,
-    observed: digest([project.identity, branch, head, main, stamp, tree]),
+  return async choice => {
+    if (choice === 'working') ensure(!capture.hasExcludedStaging);
+    if (!main && (choice === 'main' || choice === 'unspecified')) return { status: 'missing-main' as const, choices: ['current', 'working'] };
+    if (choice === 'unspecified' && dirty) return { status: 'choose' as const, choices: ['main', 'working'] };
+    const source = choice === 'unspecified' ? 'main' : choice;
+    const commit = source === 'main' ? main : head;
+    ensure(commit);
+    const base = await committedSnapshot(project, commit);
+    const tree = (await readGit(root, ['rev-parse', '--verify', commit + '^{tree}'])).toString().trim();
+    ensure(baseline(base, '').treeId === tree);
+    if (source === 'working') ensure(digest(work.base) === digest(base.base) && digest(work.modes?.base) === digest(base.modes?.base));
+    return {
+      status: 'resolved' as const,
+      source,
+      commit,
+      branch,
+      head,
+      main,
+      checkout: digest(work),
+      input: source === 'working' ? work : base,
+      observed: digest([project.identity, branch, head, main, stamp, tree]),
+    };
   };
 }

@@ -24,7 +24,7 @@ export interface ProjectOptions {
   /** Trusted host opt-out of the released Studio workspace setup permission. */
   readonly taskSetup?: boolean;
   /** Trusted host permission. A preview or model suggestion cannot authorize a local branch. */
-  readonly localDelivery?: { permitted(): boolean };
+  readonly localDelivery?: { permitted(): boolean; inspected?(): Promise<void> };
   readonly baseline?: BaselineHost;
   readonly beforeCompare?: () => void;
   readonly onCapture?: (input: ProjectSnapshot) => void;
@@ -71,6 +71,7 @@ interface Row {
   readonly selection: string;
 }
 export interface ProjectLibrary {
+  readonly localDelivery?: ProjectOptions['localDelivery'];
   taskReceipt(selection: string, taskId: string, binding: string): string;
   readonly checks: readonly RecipeId[];
   questions(): RefreshQuestions | undefined;
@@ -132,6 +133,7 @@ export function projectLibrary(options: ProjectOptions, operator: string, live?:
   }
   let picking = false;
   return {
+    localDelivery: options.localDelivery,
     taskReceipt(selection, taskId, binding) {
       return createHmac('sha256', key)
         .update(JSON.stringify(['repair', selection, taskId, binding]))

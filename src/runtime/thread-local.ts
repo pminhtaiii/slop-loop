@@ -10,9 +10,10 @@ $('project').after(addLocal);
 const localPanel = el('section');
 localPanel.id = 'local-project';
 $('compose').before(localPanel);
-let localController;
+let localController, offerAutoStart;
 
 function clearLocal() {
+  offerAutoStart=null;
   localController?.abort();
   localPanel.replaceChildren();
   localPanel.inert = false;
@@ -117,7 +118,16 @@ function localProject(target, signal) {
   }, { signal });
   const more = action('Load more repairs', 'Xem thêm tác vụ', () => inspect(false));
   more.hidden = true;
-  const start = action('Start isolated repair', 'Tạo môi trường cô lập', () => perform(tr('Preparing workspace…', 'Đang chuẩn bị…'), async () => {
+  const start = action('Start isolated repair', 'Tạo môi trường cô lập', () => prepareStart());
+  offerAutoStart=(thread,text,key,suggestion)=>{
+    if(current!==thread||thread.project!==target||!target.localDelivery||busy||signal.aborted||localPanel.inert||saved.value)return false;
+    $('prompt').value=text;
+    requestId=key;
+    void prepareStart(suggestion);
+    return true;
+  };
+  function prepareStart(suggestion){
+    return perform(tr('Preparing workspace…', 'Đang chuẩn bị…'), async () => {
     next?.remove();
     requestId ??= crypto.randomUUID();
     if(target.localDelivery&&target.instructionRequired&&!$('prompt').value.trim()){
@@ -125,7 +135,8 @@ function localProject(target, signal) {
       requestId=null;
       return;
     }
-    const result = target.localDelivery ? await startChoices(status,$('prompt'),fields=>post('task',fields),()=>!signal.aborted,tr,requestId,'unspecified',signal) : await post('task', { requestId });
+    const result = target.localDelivery ? await startChoices(status,$('prompt'),fields=>post('task',fields),()=>!signal.aborted,tr,requestId,suggestion??'unspecified',signal) : await post('task', { requestId });
+    if(result.status==='cancelled'&&suggestion&&!signal.aborted)void request('conversations/intake',{action:'cancel',idempotencyKey:requestId}).catch(()=>{});
     if(signal.aborted)return;
     if(target.localDelivery&&result.status!=='isolated'){
       requestId=null;
@@ -162,7 +173,8 @@ function localProject(target, signal) {
       status.textContent = result.status === 'denied' ? tr('Setup disabled. Ask the operator to enable workspace creation.', 'Hãy yêu cầu bật quyền tạo môi trường.')
         : tr('Workspace paused. Check files and Git configuration before retrying.', 'Tạm dừng. Kiểm tra tệp và cấu hình Git.');
     }
-  }));
+  });
+  }
   let next;
   function ready(result) {
     const { taskId, receipt } = result;
