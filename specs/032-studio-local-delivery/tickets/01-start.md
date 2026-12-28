@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** in-progress
 
 Part of #645 under #641. See ../spec.md stories 1–3, 5 and ../contracts/decisions.md. Planning only until separately released. Verify through Studio browser and authenticated HTTP with temporary real Git repositories and controlled provider and runner responses. Add independent coverage.
 
