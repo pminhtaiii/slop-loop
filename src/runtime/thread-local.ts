@@ -165,11 +165,26 @@ function localProject(target, signal) {
     });
     next.className = 'primary';
   }
+  function showReview(taskId, checks) {
+    if (signal.aborted || taskId !== saved.value) return;
+    status.textContent = localOutcome({verification: checks});
+    if (!checks.binding) return;
+    const decide = decision => run('verify', {taskId, binding: checks.binding, decision});
+    if (checks.status === 'review-paused') {
+      next = action('Resume review', 'Tiếp tục đánh giá', () => decide('resume-review'));
+    } else if (checks.status === 'changes' && checks.repair?.status === 'available') {
+      next = action('Assign corrections to coder', 'Giao yêu cầu sửa lỗi', () => decide('repair'));
+    } else if (checks.status === 'corrected' && checks.canRecheck) {
+      next = action('Check correction and resume reviewers', 'Kiểm thử và tiếp tục đánh giá', () => decide('recheck'));
+    }
+  }
   function run(path, fields) {
     if (saved.value !== fields.taskId) return;
     next.remove();
     perform(tr('Running repair with checkpoints…', 'Đang sửa và lưu tiến độ…'), async () => {
-      status.textContent = localOutcome(await post(path, fields));
+      const result = await post(path, fields);
+      if (path === 'verify' || result.verification) showReview(fields.taskId, result.verification || result);
+      else status.textContent = localOutcome(result);
     });
   }
   async function reopen() {
@@ -189,6 +204,8 @@ function localProject(target, signal) {
     } else if (result.status === 'recovered' && result.revision) {
       status.textContent = tr('Recovered · Next step: ', 'Đã khôi phục · Bước tiếp theo: ') + result.next;
       next = action('Resume saved repair', 'Tiếp tục tác vụ', () => run('resume', { taskId, revision: result.revision }));
+    } else if (!result.verification && result.status === 'held' && ['claimed','verification'].includes(result.reason)) {
+      showReview(taskId, await post('verify', {taskId}));
     } else status.textContent = localOutcome(result);
   }
   saved.onchange = () => {
