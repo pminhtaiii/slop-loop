@@ -155,3 +155,11 @@ A durable progress record tracking completed, pending, and quota-paused runs acr
 ## Human adjudication record
 
 A person's bound semantic verdict and rationale for one observed evaluation turn, cryptographically tied to the exact case, observation, report, and rubric identities. It cannot be forged by a model or reused after those inputs change.
+
+## Integration branch
+
+A fresh branch the orchestrator creates for each task, separate from the developer's branch even when both start at the same commit. The merger combines the coders' changes there so the reviewers can assess the complete result.
+
+## Local delivery
+
+Making the verified and approved revision on the integration branch available to the developer. The original checkout stays untouched. Opening a pull request is a separate action the developer can request.
