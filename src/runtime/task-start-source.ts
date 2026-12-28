@@ -35,6 +35,7 @@ export async function inspectSource(project: Project, choice: Source | 'unspecif
     [work.staged, work.working, work.untracked].some(layer => Object.keys(layer).length) ||
     digest(work.modes?.base) !== digest(work.modes?.staged) ||
     digest(work.modes?.staged) !== digest(work.modes?.working) ||
+    capture.hasExcludedStaging ||
     capture.hasUntracked;
   if (!main && (choice === 'main' || choice === 'unspecified')) return { status: 'missing-main' as const, choices: ['current', 'working'] };
   if (choice === 'unspecified' && dirty) return { status: 'choose' as const, choices: ['main', 'working'] };

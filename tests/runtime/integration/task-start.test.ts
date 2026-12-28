@@ -157,3 +157,20 @@ test('failed reproduction on main stops before edits and a fresh decision can se
   assert.equal((await f.request({ requestId: 'next', source: 'current' })).commit, f.git('rev-parse', 'HEAD'));
   assert.deepEqual(f.state(), before);
 });
+
+test('a staged excluded file alone prompts for a source without exposing it or accepting unsafe work', async t => {
+  const f = await startFixture();
+  t.after(f.close);
+  f.save('.env', 'password=EXCLUDED_CANARY');
+  f.git('add', '-f', '.env');
+  const before = f.state();
+  const refs = f.git('for-each-ref');
+  assert.deepEqual(await f.request(), { status: 'choose', choices: ['main', 'working'] });
+  assert.deepEqual(await f.request({ source: 'working' }), { status: 'held' });
+  const preview = await f.request({ source: 'main' });
+  assert.equal(preview.status, 'preview');
+  assert.doesNotMatch(JSON.stringify(preview), /EXCLUDED_CANARY|\.env/u);
+  assert.equal(existsSync(join(f.directory, 'tasks')), false);
+  assert.deepEqual(f.state(), before);
+  assert.equal(f.git('for-each-ref'), refs);
+});
