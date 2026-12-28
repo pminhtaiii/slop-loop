@@ -65,7 +65,9 @@ export const TASK_RECOVERY_UI = String.raw`
           if(info.taskId===id){
             workspaceId=id;
             progressStatus.textContent="Checkpoint "+info.sequence+".";
-            renderPreparation(target);
+            // Initial verification takes the same task lock as Resume.
+            await renderPreparation(target);
+            if(epoch!==recoveryEpoch||state.target!==target||attempt!==generation||workspaceRequest||workspaceId!==id)return;
           }
           label.textContent=(info.status==="recovered"?"Recovered · Next step: "+info.next:taskHold(info.reason))+
             (info.diverged?" Developer checkout changed. Task baseline preserved.":"");

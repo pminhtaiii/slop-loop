@@ -212,11 +212,12 @@ readinessButton.hidden=!local;
       if(recoveryPanel)void findRepairs(target,++recoveryEpoch);
       preparation.textContent="";
     }
-    syncVerification(target);syncDiscard();
+    var verification=syncVerification(target);syncDiscard();
     startWorkspace.hidden=workspaceNote.hidden=!local;
     runTask.hidden=!local||!workspaceId||!!progressStatus.textContent&&retryTask!==workspaceId;
     refreshWorkspace.hidden=!local||!workspaceId;
     runTask.disabled=startWorkspace.disabled=refreshWorkspace.disabled=readinessButton.disabled=prepareButton.disabled=!local||state.preparing||state.pendingSubmit||state.picking;
+    return verification;
   }
   if(addProject){
     routes.prepare={method:"POST",path:"/api/conversations/projects/prepare"};
