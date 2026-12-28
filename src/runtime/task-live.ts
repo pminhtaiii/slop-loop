@@ -70,7 +70,11 @@ export function liveOwners(directory: string, env: Record<string, string | undef
             timeoutMs: 120000,
           },
           permitted: (inputs, action) =>
-            host.current() && action !== 'commit' && action !== 'retry' && inputs.state.evidence.includes(host.approval) && Object.keys(inputs.delta).every(path => path === scope.source),
+            host.current() &&
+            (action !== 'commit' || (host.integration === true && env.STUDIO_LOCAL_DELIVERY === '1')) &&
+            action !== 'retry' &&
+            inputs.state.evidence.includes(host.approval) &&
+            Object.keys(inputs.delta).every(path => path === scope.source),
           independent: () => false,
           assess: () => 'sensitive',
           async check({ phase, files, identity, recipe, signal }) {

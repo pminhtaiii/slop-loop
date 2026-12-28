@@ -162,6 +162,36 @@ export async function readVerified(ctx: TaskContext): Promise<Awaited<ReturnType
   return reconcile(ctx, history, review);
 }
 
+/** Only a complete private verification can authorize an independent local delivery proposal. */
+export async function deliveryEvidence(ctx: TaskContext): Promise<{
+  history: History;
+  inputs: Inputs;
+  details: Checks;
+  verified: Awaited<ReturnType<typeof reconcile>>;
+  current(): boolean;
+}> {
+  const host = ctx.host.verification;
+  ensure(host && ctx.host.review && ctx.setup.intent.start && exists(ctx.location.folder, 'verified.json'));
+  const history = await readHistory(ctx);
+  const inputs = inputsFor(ctx, history.progress, history.state);
+  const { review, details } = await stored(ctx, history, host, inputs);
+  const assessment = review.assessment;
+  ensure(assessment && ready(assessment) && !ctx.host.review.proposedSquash);
+  const current = () =>
+    ctx.host.released &&
+    host.released &&
+    digest(checkedPolicy(host)) === digest(details.policy) &&
+    reviewBinding(ctx, history, details).binding === assessment.binding &&
+    host.permitted(structuredClone(inputs), 'commit', review.binding) === true &&
+    details.policy.checks.every(recipe => {
+      const permitted = (phase: 'candidate' | 'compare') => host.permitted(structuredClone(inputs), phase, digest([inputs, history.progress.commit, details.policy, phase, recipe])) === true;
+      return permitted('candidate') && (!details.comparisons?.includes(recipe.recipe) || permitted('compare'));
+    });
+  ensure(current());
+  const verified = await reconcile(ctx, history, review);
+  return { history, inputs, details, verified, current };
+}
+
 async function commit(ctx: TaskContext, history: History, host: VerificationHost, inputs: Inputs, review: Review) {
   const { folder } = ctx.location;
   const { plan, intent } = planned(ctx, history, review);
@@ -176,7 +206,7 @@ async function commit(ctx: TaskContext, history: History, host: VerificationHost
   await writeObjects(ctx.project.root, plan);
   await readGit(ctx.project.root, ['update-ref', '--no-deref', intent.ref, intent.commit, intent.expected]);
   await reconcile(ctx, history, review);
-  return { ...review, status: 'committed' as const };
+  return { ...review, ...(ctx.setup.intent.start ? { localDelivery: true } : {}), status: 'committed' as const };
 }
 
 export async function propose(
@@ -246,7 +276,7 @@ export async function decide(
     ensure(digest(await read(folder, 'verified.intent.json')) === digest(intent));
     if (await directRef(await admitRepository(ctx.project), intent.ref)) {
       await reconcile(ctx, history, review);
-      return { ...review, status: 'committed' as const };
+      return { ...review, ...(ctx.setup.intent.start ? { localDelivery: true } : {}), status: 'committed' as const };
     }
   }
   ensure(!exists(folder, 'verified.json'));
