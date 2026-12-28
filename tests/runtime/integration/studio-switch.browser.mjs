@@ -74,13 +74,22 @@ try {
       assert.ok(await page.isHidden('#conv-composer-form'));
       assert.deepEqual(effects, []);
       await select('repair');
+      assert.equal(await page.locator('.approval').count(), 0);
+      assert.equal(await page.getAttribute('#conv-prompt-input', 'placeholder'), 'What would you like to fix?');
+      // Inspection is isolated from the repair draft. Reopen with an unavailable owner.
+      await select('approval');
+      await page.fill('#experiment', 'booking');
+      await page.route('**/api/conversations/repairs/booking/approval', route => route.fulfill({ status: 503, json: { error: 'UNAVAILABLE' } }), { times: 1 });
+      await open.click();
+      await page.getByRole('alert').waitFor();
       const unavailable = page.getByText('Approval details unavailable. Reload owner state.');
       await unavailable.waitFor();
       assert.ok(await page.getByRole('button', { name: 'Approve Action' }).isDisabled());
-      assert.match(await page.getAttribute('#conv-prompt-input', 'placeholder'), /bug to repair/);
       const reload = page.getByRole('button', { name: 'Reload owner state' });
       await page.route('**/api/conversations/repairs/booking/approval', route => route.fulfill({ status: 503, json: { error: 'UNAVAILABLE' } }), { times: 1 });
+      const failedReload = page.waitForResponse(r => r.url().endsWith('/booking/approval') && r.status() === 503);
       await reload.click();
+      await failedReload;
       await page.getByRole('alert').waitFor();
       await unavailable.waitFor();
       await reload.click();
@@ -91,17 +100,20 @@ try {
       await select('repair');
       await page.waitForFunction(() => document.querySelector('#conv-repair-repo')?.value === 'repo');
       await page.fill('#conv-prompt-input', 'Investigate booking');
+      await page.click('#conv-submit-btn');
       await page.fill('#conv-repair-observed', 'Overlap allowed');
       await page.fill('#conv-repair-expected', 'Reject overlap');
-      await page.fill('#conv-repair-repo', 'unlisted');
-      await page.fill('#conv-repair-checkset', 'checks');
+      // Simulate a tampered dropdown without changing the host catalog.
+      await page.locator('#conv-repair-repo').evaluate(select => select.add(new Option('unlisted', 'unlisted')));
+      await page.selectOption('#conv-repair-repo', 'unlisted');
+      await page.selectOption('#conv-repair-checkset', 'checks');
       await page.click('#conv-submit-btn');
       await page
         .getByRole('alert')
         .filter({ hasText: /admitted repository/ })
         .waitFor();
-      await page.fill('#conv-repair-repo', 'repo');
-      await page.fill('#conv-repair-checkset', '');
+      await page.selectOption('#conv-repair-repo', 'repo');
+      await page.selectOption('#conv-repair-checkset', '');
       await page.click('#conv-submit-btn');
       await page
         .getByRole('alert')
@@ -178,8 +190,9 @@ try {
         denied++;
         return route.fulfill({ status: 403 });
       });
-      await page.fill('#conv-repair-checkset', 'checks');
       await page.fill('#conv-prompt-input', 'Verify booking');
+      if (!(await page.isVisible('#conv-repair-checkset'))) await page.click('#conv-submit-btn');
+      await page.selectOption('#conv-repair-checkset', 'checks');
       await page.click('#conv-submit-btn');
       await page
         .getByText(/Activity unavailable/)
@@ -213,11 +226,12 @@ try {
         attempts++;
         return route.abort();
       });
-      await page.fill('#conv-repair-repo', 'repo');
-      await page.fill('#conv-repair-checkset', 'checks');
+      await page.fill('#conv-prompt-input', 'Fix booking');
+      await page.click('#conv-submit-btn');
+      await page.selectOption('#conv-repair-repo', 'repo');
+      await page.selectOption('#conv-repair-checkset', 'checks');
       await page.fill('#conv-repair-observed', 'Overlap');
       await page.fill('#conv-repair-expected', 'Reject');
-      await page.fill('#conv-prompt-input', 'Fix booking');
       await page.click('#conv-submit-btn');
       await page
         .getByText(/Outcome unknown/)

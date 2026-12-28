@@ -50,7 +50,13 @@ function run(job, env) {
     for (const row of rows.filter(row => row.job === job && applies(row, changes))) {
       const result = execute([row.path], 300000);
       results.push({ path: row.path, ids: row.ids, ...result });
-      if (result.status !== 'passed') summary('- ' + row.path + ' · ' + row.ids.join(', ') + ' · failed · ' + (result.status === 'timeout' ? 'timeout' : 'execution failure') + '\n');
+      if (result.status !== 'passed') {
+        const reason = result.status === 'timeout' ? 'timeout' : 'execution failure';
+        const frame = /^[\w.-]+\.(?:mjs|ts):\d+:\d+$/.test(result.frame) ? ' · ' + result.frame : '';
+        const failure = row.path + ' · ' + row.ids.join(', ') + ' · failed · ' + reason + frame;
+        console.error(failure);
+        summary('- ' + failure + '\n');
+      }
     }
     report = { ...context, results };
   } else {
