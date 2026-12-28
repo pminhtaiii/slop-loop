@@ -80,6 +80,8 @@
   { "path": "tests/runtime/integration/thread-question.browser.mjs", "job": "additional", "ids": ["thread-question"], "when": "thread" },
   { "path": "tests/runtime/integration/thread-reference.browser.mjs", "job": "additional", "ids": ["thread-reference"], "when": "thread" },
   { "path": "tests/runtime/integration/thread-task-recovery.browser.mjs", "job": "additional", "ids": ["thread-task-recovery"], "when": "thread" },
+  { "path": "tests/runtime/integration/task-live.browser.mjs", "job": "additional", "ids": ["task-live"], "when": "thread" },
+  { "path": "tests/runtime/integration/task-live-continuation.browser.mjs", "job": "additional", "ids": ["task-live-continuation"], "when": "thread" },
   {
     "path": "tests/runtime/support/conversation-triage-browser.mjs",
     "job": "excluded",
