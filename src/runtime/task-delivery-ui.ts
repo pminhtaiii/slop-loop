@@ -1,10 +1,12 @@
+import { DELIVERY_SUMMARY_UI } from './task-delivery-summary-ui.ts';
 /** Shared local delivery panel. All rendered strings are text nodes. */
 export const DELIVERY_UI = String.raw`
-function deliveryPanel(panel,value,submit,tr){
+${DELIVERY_SUMMARY_UI}
+function deliveryPanel(panel,value,submit,tr,lifecycle){
  panel.replaceChildren();
  function line(text){const row=document.createElement('div');row.textContent=text;panel.append(row);}
  if(value.status==='held'){
- line(tr('Delivery unconfirmed. Check branch ownership, active worktrees, permissions and saved evidence before reopening.','Chưa xác nhận bàn giao. Kiểm tra nhánh, quyền và bằng chứng trước khi mở lại.'));
+ line(tr('Verified privately. Delivery unconfirmed. Check branch ownership, active worktrees, permissions and saved evidence before reopening.','Đã xác minh riêng. Chưa xác nhận bàn giao. Kiểm tra nhánh, quyền và bằng chứng trước khi mở lại.'));
  return;
  }
  if(value.status==='rejected'){
@@ -12,8 +14,8 @@ function deliveryPanel(panel,value,submit,tr){
  return;
  }
  if(value.status==='delivered'){
- line(tr('Delivered locally · ','Đã bàn giao cục bộ · ')+value.branch+' · '+value.commit);
- if(value.diverged)line(tr('Your checkout has changed independently.','Thư mục của bạn đã thay đổi riêng.'));
+ localDeliverySummary(panel,value,tr);
+ lifecycle?.(value,panel);
  return;
  }
  if(value.status!=='delivery-approval')return;

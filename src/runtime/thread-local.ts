@@ -261,7 +261,9 @@ function localProject(target, signal) {
     }
     const result = await post('recover', { taskId });
     if (signal.aborted || taskId !== saved.value) return;
-    if (result.taskId !== taskId) {
+    if(result.status==='delivered'&&result.taskId===taskId){
+      deliveryPanel(status,result,null,tr,typeof lifecycle==='function'?lifecycle:undefined);
+    } else if (result.taskId !== taskId) {
       status.textContent = localOutcome(result);
     } else if (result.status === 'isolated') {
       ready(result);
