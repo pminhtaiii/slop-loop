@@ -65,7 +65,8 @@ export async function startFixture(admitted = false): Promise<Fixture> {
   async function post(suffix: string, body: unknown) {
     const response = await fetch(server.url + '/api/conversations/projects' + suffix, {
       method: 'POST',
-      headers: { 'x-studio-caller': 'test', 'x-operator-token': token, 'content-type': 'application/json' },
+      // Git mutations may outlive the server's idle keep-alive between requests.
+      headers: { connection: 'close', 'x-studio-caller': 'test', 'x-operator-token': token, 'content-type': 'application/json' },
       body: JSON.stringify(body),
     });
     const data: unknown = await response.json();
