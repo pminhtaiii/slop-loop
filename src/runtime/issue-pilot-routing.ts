@@ -12,6 +12,7 @@ import { idOf, isObj, only } from './workspace-ui-repair-request.ts';
 import { createQuestions, type OpenQuestions } from './issue-pilot-answer.ts';
 
 type Continue = NonNullable<IssuePilotConfig['continueIssue']>;
+export const resumeIssue = new WeakMap<Continue, Continue>();
 interface Journey {
   readonly investigation?: Investigation;
   readonly source: IssuePilotConfig;
@@ -101,6 +102,9 @@ export function createIssueJourney({ source, provider, questions, repair, invest
     const conflict = { message: 'Conflicting or stale request. Use manual intake.' };
     if (!key) return conflict;
     const old = runs.get(key);
+    // Reopening a recovered issue must never pass through the classifier or start another task.
+    const resume = repair && resumeIssue.get(repair);
+    if (resume) return resume(report, action, parent, registerCancel, observer);
     if (old && old.digest !== report.digest) return conflict;
     if (kind === 'clarify') {
       const text = action['text'];

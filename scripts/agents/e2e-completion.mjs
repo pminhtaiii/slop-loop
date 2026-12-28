@@ -1,4 +1,5 @@
 /** Require the public GitHub workflow at contributor completion for relevant changes. */
+import { applies, matchesTrigger } from '../ci/assurance-inventory.mjs';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -85,7 +86,61 @@ export function policyChecks(root, git, remote, pr, api) {
   } catch {
     return [{ name: 'E2E base policy', status: 'completed', conclusion: 'failure', details_url: pr.html_url + '/checks' }];
   }
-  return scopedChecks(api, pr);
+  const config = 'config/assurance-inventory.json';
+  if (!git('ls-tree', '--name-only', pr.head.sha, '--', config) && !git('ls-tree', '--name-only', pr.base.sha, '--', config)) return scopedChecks(api, pr);
+  const rows = JSON.parse(git('show', pr.head.sha + ':' + config));
+  const changes = git('diff', '--name-only', '--no-renames', '-z', pr.base.sha + '...' + pr.head.sha, '--').split('\0');
+  const recovery = '.github/workflows/assurance-recovery.yml';
+  const adopted = [pr.base.sha, pr.head.sha].some(ref => git('ls-tree', '--name-only', ref, '--', recovery));
+  const jobs = adopted ? [['assurance-recovery', 'Kill and reopen the authenticated backend']] : [];
+  return assuranceChecks(api, pr, rows, changes, jobs);
+}
+
+/** Check the latest PR runs, including conditionally triggered workflows. */
+export function assuranceChecks(api, pr, rows, changes = [], additionalJobs = []) {
+  const head = pr.head.sha;
+  const runs = api('actions/runs?event=pull_request&head_sha=' + head + '&per_page=100').workflow_runs;
+  const expected = new Map([['end-to-end', [...names, 'e2e-additional', 'e2e-skips'].map(name => [name, name === 'e2e-policy' ? null : 'Verify coverage'])]]);
+  for (const row of rows) {
+    if (!applies(row, changes)) continue;
+    if (row.job.startsWith('assurance-')) expected.set(row.job, [[row.job, 'Verify ' + row.ids.join(' ')]]);
+    if (row.when === 'intake' && matchesTrigger('intake', changes)) expected.set('studio-intake', [['studio-auto-repair', null]]);
+    if (row.when === 'review' && matchesTrigger('review', changes)) expected.set('studio-review', [['checked-review', null]]);
+  }
+  for (const [job, step] of additionalJobs) expected.set(job, [[job, step]]);
+  const checks = [];
+  for (const [file, required] of expected) {
+    const run = runs.find(
+      r =>
+        r.path === '.github/workflows/' + file + '.yml' &&
+        r.event === 'pull_request' &&
+        r.head_sha === head &&
+        r.pull_requests?.some(link => link.number === pr.number && link.head?.sha === head && link.head?.ref === pr.head.ref && link.base?.sha === pr.base.sha && link.base?.ref === pr.base.ref),
+    );
+    if (!run || !Number.isSafeInteger(run.run_attempt) || run.status !== 'completed') {
+      checks.push(undefined);
+      continue;
+    }
+    if (run.conclusion !== 'success') {
+      checks.push({ name: file, status: 'completed', conclusion: run.conclusion, details_url: run.html_url });
+      continue;
+    }
+    const jobs = api('actions/runs/' + run.id + '/jobs?filter=latest&per_page=100').jobs;
+    for (const [name, step] of required) {
+      const matches = jobs.filter(job => job.name === name);
+      const job = matches[0];
+      if (
+        matches.length !== 1 ||
+        job.head_sha !== head ||
+        job.run_id !== run.id ||
+        job.run_attempt !== run.run_attempt ||
+        (step && !job.steps?.some(s => s.name === step && s.conclusion === 'success'))
+      ) {
+        checks.push({ name, status: 'completed', conclusion: 'incomplete', details_url: run.html_url });
+      } else checks.push({ ...job, details_url: job.html_url });
+    }
+  }
+  return checks;
 }
 
 export function requireEndToEnd(root, git, head) {

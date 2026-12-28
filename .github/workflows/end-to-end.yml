@@ -7,6 +7,10 @@ on:
 permissions:
   contents: read
 
+env:
+  PR_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+  PR_BASE: ${{ github.event.pull_request.base.sha }}
+
 jobs:
   e2e-policy:
     runs-on: ubuntu-latest
@@ -17,15 +21,26 @@ jobs:
       issues: read
     outputs:
       relevant: ${{ steps.scope.outputs.relevant }}
+      tree: ${{ steps.trees.outputs.tree }}
+      different: ${{ steps.trees.outputs.different }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
           fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: Identify tested merge tree and restore PR head for trusted policy
+        id: trees
+        run: |
+          tree="$(git rev-parse 'HEAD^{tree}')"
+          echo "tree=$tree" >> "$GITHUB_OUTPUT"
+          git checkout --detach "$PR_HEAD"
+          if [[ "$(git rev-parse 'HEAD^{tree}')" != "$tree" ]]; then
+            echo 'different=true' >> "$GITHUB_OUTPUT"
+          fi
       - name: Check protected changes against the base
         id: scope
         env:
@@ -49,12 +64,15 @@ jobs:
     needs: e2e-policy
     if: needs.e2e-policy.outputs.relevant == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
+    env:
+      MERGE_TREE: ${{ needs.e2e-policy.outputs.tree }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
@@ -63,8 +81,25 @@ jobs:
           run_install: false
       - run: pnpm install --frozen-lockfile
       - run: node --test scripts/e2e/run.test.mjs
+      - if: needs.e2e-policy.outputs.different != 'true'
+        run: node scripts/ci/assurance-collect.mjs core begin
       - run: pnpm test:e2e:core
       - run: node scripts/ci/e2e-evidence.mjs core
+      - uses: actions/checkout@v4
+        if: needs.e2e-policy.outputs.different == 'true'
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the distinct merge tree
+        if: needs.e2e-policy.outputs.different == 'true'
+        run: |
+          pnpm install --frozen-lockfile
+          node scripts/ci/assurance-collect.mjs core begin
+          pnpm test:e2e:core
+          node scripts/ci/e2e-evidence.mjs core
+      - name: Verify coverage
+        run: node scripts/ci/assurance-collect.mjs core
       - name: Report core results
         if: always()
         run: |
@@ -77,12 +112,15 @@ jobs:
     needs: e2e-policy
     if: needs.e2e-policy.outputs.relevant == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 50
+    env:
+      MERGE_TREE: ${{ needs.e2e-policy.outputs.tree }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
@@ -90,8 +128,25 @@ jobs:
         with:
           run_install: false
       - run: pnpm install --frozen-lockfile
+      - if: needs.e2e-policy.outputs.different != 'true'
+        run: node scripts/ci/assurance-collect.mjs integration begin
       - run: pnpm test:e2e:integration
       - run: node scripts/ci/e2e-evidence.mjs integration
+      - uses: actions/checkout@v4
+        if: needs.e2e-policy.outputs.different == 'true'
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the distinct merge tree
+        if: needs.e2e-policy.outputs.different == 'true'
+        run: |
+          pnpm install --frozen-lockfile
+          node scripts/ci/assurance-collect.mjs integration begin
+          pnpm test:e2e:integration
+          node scripts/ci/e2e-evidence.mjs integration
+      - name: Verify coverage
+        run: node scripts/ci/assurance-collect.mjs integration
       - name: Report integration results
         if: always()
         run: |
@@ -99,3 +154,46 @@ jobs:
             echo '### Studio integration' >> "$GITHUB_STEP_SUMMARY"
             jq -r '.results[] | "- \(.ids | join(", ")) · \(.status) · \(.elapsedMs) ms"' .agent-work/e2e/integration.json >> "$GITHUB_STEP_SUMMARY"
           fi
+
+  e2e-additional:
+    needs: e2e-policy
+    if: needs.e2e-policy.outputs.relevant == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      MERGE_TREE: ${{ needs.e2e-policy.outputs.tree }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          run_install: false
+      - run: pnpm install --frozen-lockfile
+      - name: Verify coverage
+        run: node scripts/ci/assurance-collect.mjs additional
+
+  e2e-skips:
+    needs: e2e-policy
+    if: github.event_name == 'pull_request' && needs.e2e-policy.outputs.relevant == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify coverage
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/ci/assurance-skips.mjs

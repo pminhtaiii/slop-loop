@@ -70,7 +70,7 @@ try {
       assert.equal(calls.length, 1);
       await open();
       await send(partial);
-      await visible('What should happen instead?');
+      await visible('What did you expect?');
       await noForm();
       assert.equal(starts.length, 1);
       assert.ok(await input.evaluate(el => el === document.activeElement));
@@ -89,7 +89,7 @@ try {
       assert.equal(calls.length, 3);
       options.allowed = true;
       await send(partial);
-      await visible('What should happen instead?');
+      await visible('What did you expect?');
       await send('Still broken');
       await visible(/Send a fresh description/);
       assert.equal(starts.length, 2);

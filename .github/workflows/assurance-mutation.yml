@@ -1,0 +1,62 @@
+name: Verifier mutation study
+
+on:
+  workflow_dispatch:
+  # Allow an explicit request on the first PR before this workflow reaches main.
+  pull_request:
+    types: [edited]
+
+permissions:
+  contents: read
+
+jobs:
+  assurance-mutation:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.sender.type == 'User' &&
+      contains(github.event.changes.body.from, '- [ ] Run verifier mutation experiment') &&
+      !contains(github.event.changes.body.from, '- [x] Run verifier mutation experiment') &&
+      contains(github.event.pull_request.body, '- [x] Run verifier mutation experiment'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.HEAD_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.14.0'
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
+        with:
+          run_install: false
+      - name: Exercise verifier and evidence comparison
+        run: |
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          node --test tests/ci/e2e-evidence.test.mjs tests/ci/assurance-mutation.test.mjs tests/ci/assurance-verifier.test.mjs
+      - name: Install isolated mutation runner
+        run: |
+          tools=$(mktemp -d)
+          echo "STRYKER_HOME=$tools" >> "$GITHUB_ENV"
+          cd "$tools"
+          echo '{"private":true,"dependencies":{"@stryker-mutator/core":"9.0.0"}}' > package.json
+          pnpm install --ignore-scripts --no-frozen-lockfile
+      - name: Compare baseline with additional verifier tests
+        env:
+          REPORT_PATH: ${{ runner.temp }}/verifier-study.json
+        run: |
+          node scripts/ci/assurance-mutation.mjs
+          {
+            echo '### Verifier mutation study (advisory)'
+            echo 'Raw counts and newly assertion-killed baseline survivors / all baseline survivors. A null ratio means no comparable measurement.'
+            jq -c '{revision,baseline,current,complete,survivors,assertionKills,ratio,newSurvivors,regressions,unresolved}' "$REPORT_PATH"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verifier-study-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/verifier-study.json
+          if-no-files-found: error
+          retention-days: 14

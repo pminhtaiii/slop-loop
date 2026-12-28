@@ -132,6 +132,10 @@ export const CONVERSATION_FEEDBACK_VI = String.raw`
     "Refresh failed": "Refresh failed",
     "Refused": "Refused",
     "Outcome unknown. Inspect the new experiment in a separate tab.": "Outcome unknown. Inspect the new experiment in a separate tab.",
+    "Activity stream access denied (401). Check the operator token before refreshing. Repair outcome unknown. Inspect the new experiment in a separate tab before continuing.":
+      "Activity unavailable. Check the operator token. Repair outcome unknown. Inspect the new experiment in a separate tab before continuing.",
+    "Activity stream access denied (403). Check the operator token before refreshing. Repair outcome unknown. Inspect the new experiment in a separate tab before continuing.":
+      "Activity unavailable. Check the operator token. Repair outcome unknown. Inspect the new experiment in a separate tab before continuing.",
     "Outcome unknown. Inspect owner state before another action.": "Outcome unknown. Inspect owner state before another action.",
     "Invalid activity event. Refresh the state to unlock pending actions.": "Invalid activity event. Refresh the state to unlock pending actions.",
     "Invalid event stream. Pending actions are locked.": "Invalid event stream. Pending actions are locked.",

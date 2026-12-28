@@ -1,4 +1,5 @@
 import { bindIssueProject } from './issue-live-control.ts';
+import { authenticatedOperator, checkpointDigest } from './issue-pilot-checkpoint.ts';
 import type { issueThreads, IssueObservation } from './issue-pilot-thread.ts';
 import type { createTargetRegistry } from './studio-targets.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -106,10 +107,13 @@ export function createIssuePilot(
         pending.set(binding, stop);
       }
     };
+    const identity = req.headers['x-operator-token'];
     const run = async (observer?: IssueObservation) =>
-      Promise.race([interrupted, continueIssue(result.report, action, signal, register, observer)]).finally(() => {
-        if (cancel && pending.get(binding) === cancel) pending.delete(binding);
-      });
+      authenticatedOperator
+        .run(typeof identity === 'string' ? checkpointDigest(identity) : '', () => Promise.race([interrupted, continueIssue(result.report, action, signal, register, observer)]))
+        .finally(() => {
+          if (cancel && pending.get(binding) === cancel) pending.delete(binding);
+        });
     if (threaded) return threads.accept(req, res, body, binding, run);
     const outcome = await run();
     if (signal.aborted) return sendJson(res, 504, { status: 'blocked', reason: 'Issue operation timed out. Inspect owner state.' });

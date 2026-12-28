@@ -8,7 +8,7 @@ Publish a single PR from a scoped feature branch to `origin/main` using the [PR 
 
 Use the [issue tracker](issue-tracker.md) to publish each stable key once on origin. Keep the same prefix for retries and ticket updates. The existing CLI names and stable markers preserve public issue lookup. No second remote or Project is needed.
 
-### Complete paired tickets
+### Complete public tickets
 
 For existing and new public tickets, verify all acceptance criteria and save the evidence locally.
 
