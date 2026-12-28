@@ -1,3 +1,4 @@
+import { DELIVERY_UI } from './task-delivery-ui.ts';
 import { START_UI } from './task-start-ui.ts';
 import { threadLocalUi } from './thread-local-ui.ts';
 
@@ -5,6 +6,7 @@ import { threadLocalUi } from './thread-local-ui.ts';
 export const threadLocal = String.raw`
 ${threadLocalUi}
 ${START_UI}
+${DELIVERY_UI}
 const addLocal = el('button');
 $('project').after(addLocal);
 const localPanel = el('section');
@@ -186,11 +188,38 @@ function localProject(target, signal) {
     });
     next.className = 'primary';
   }
-  function showReview(taskId, checks) {
+  async function runDelivery(taskId,decision){
+    if(signal.aborted||saved.value!==taskId||localPanel.inert)return;
+    status.textContent=tr('Checking local delivery…','Đang kiểm tra bàn giao cục bộ…');
+    const value=await post('deliver',{taskId,...decision}).catch(()=>({status:'held'}));
+    if(signal.aborted||saved.value!==taskId)return;
+    deliveryPanel(status,value,fields=>perform(tr('Checking local delivery…','Đang kiểm tra bàn giao cục bộ…'),()=>runDelivery(taskId,fields)),tr);
+  }
+  async function showReview(taskId, checks) {
     if (signal.aborted || taskId !== saved.value) return;
     status.textContent = localOutcome({verification: checks});
     if (!checks.binding) return;
     const decide = decision => run('verify', {taskId, binding: checks.binding, decision});
+    if(checks.localDelivery&&checks.status==='committed'){
+      await runDelivery(taskId);
+      return;
+    }
+    if(target.localDelivery&&['approval','confirm','approved','rejecting','unfinished'].includes(checks.status)){
+      for(const item of checks.changes)status.append(el('div',item.kind+' '+item.path));
+      status.append(el('div',checks.message));
+      const privateButton=(en,vi,decision)=>{
+        const button=el('button',tr(en,vi));
+        button.type='button';
+        button.onclick=()=>{if(button.isConnected&&!busy&&!localPanel.inert)decide(decision);};
+        status.append(button);
+      };
+      if(checks.status==='unfinished')privateButton('Finish verified commit','Hoàn tất commit đã xác minh','finish');
+      else{
+        if(checks.status!=='rejecting')privateButton('Approve verified commit','Phê duyệt commit đã xác minh','approve');
+        if(!['approved','confirm'].includes(checks.status))privateButton('Reject verified commit','Từ chối commit đã xác minh','reject');
+      }
+      return;
+    }
     if (checks.status === 'review-paused') {
       next = action('Resume review', 'Tiếp tục đánh giá', () => decide('resume-review'));
     } else if (checks.status === 'changes' && checks.repair?.status === 'available') {
@@ -201,10 +230,10 @@ function localProject(target, signal) {
   }
   function run(path, fields) {
     if (saved.value !== fields.taskId) return;
-    next.remove();
+    next?.remove();
     perform(tr('Running repair with checkpoints…', 'Đang sửa và lưu tiến độ…'), async () => {
       const result = await post(path, fields);
-      if (path === 'verify' || result.verification) showReview(fields.taskId, result.verification || result);
+      if (path === 'verify' || result.verification) await showReview(fields.taskId, result.verification || result);
       else if(target.localDelivery&&result.reason==='prerequisite'){
         status.textContent=tr('The bug did not reproduce on the chosen source. Select New repair to choose a different starting point.','Không tái hiện được lỗi. Chọn tác vụ mới để chọn lại nguồn.');
       }else status.textContent = localOutcome(result);
@@ -228,8 +257,9 @@ function localProject(target, signal) {
       status.textContent = tr('Recovered · Next step: ', 'Đã khôi phục · Bước tiếp theo: ') + result.next;
       next = action('Resume saved repair', 'Tiếp tục tác vụ', () => run('resume', { taskId, revision: result.revision }));
     } else if (!result.verification && result.status === 'held' && ['claimed','verification'].includes(result.reason)) {
-      showReview(taskId, await post('verify', {taskId}));
-    } else status.textContent = localOutcome(result);
+      await showReview(taskId, await post('verify', {taskId}));
+    } else if(target.localDelivery&&result.verification) await showReview(taskId,await post('verify',{taskId}));
+    else status.textContent = localOutcome(result);
   }
   saved.onchange = () => {
     draft = null;

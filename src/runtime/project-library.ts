@@ -24,7 +24,7 @@ export interface ProjectOptions {
   /** Trusted host opt-out of the released Studio workspace setup permission. */
   readonly taskSetup?: boolean;
   /** Trusted host permission. A preview or model suggestion cannot authorize a local branch. */
-  readonly localDelivery?: { permitted(): boolean };
+  readonly localDelivery?: { permitted(): boolean; checkpoint?(phase: 'before-ref' | 'after-ref' | 'before-ack'): void };
   readonly baseline?: BaselineHost;
   readonly beforeCompare?: () => void;
   readonly onCapture?: (input: ProjectSnapshot) => void;

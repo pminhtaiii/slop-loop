@@ -1,8 +1,17 @@
 /** Poll operator-bound verification while the task is active. Never send files, policy or evidence from the browser. */
+import { DELIVERY_UI } from './task-delivery-ui.ts';
 export const TASK_VERIFY_UI = String.raw`
+  ${DELIVERY_UI}
   var verifyPanel,verificationId,verificationEpoch=0;
+  async function readDelivery(target,id,tick,decision){
+    if(!target||!id||tick!==verificationEpoch||state.target!==target||id!==workspaceId)return;
+    verifyPanel.textContent='Checking local delivery…';
+    const value=await apiCall("taskDeliver",{},{selection:target.selection,taskId:id,...decision}).catch(()=>({status:'held'}));
+    if(tick!==verificationEpoch||state.target!==target||id!==workspaceId)return;
+    deliveryPanel(verifyPanel,value,fields=>readDelivery(target,id,tick,fields),en=>en);
+  }
   if(addProject){
-    routes.taskVerify={method:"POST",path:"/api/conversations/projects/verify"};
+    routes.taskDeliver={method:"POST",path:"/api/conversations/projects/deliver"}; routes.taskVerify={method:"POST",path:"/api/conversations/projects/verify"};
     verifyPanel=h("div");
     verifyPanel.id="task-verification";
     verifyPanel.setAttribute("role","status");
@@ -14,6 +23,10 @@ export const TASK_VERIFY_UI = String.raw`
     clearEl(verifyPanel);
     verifyPanel.hidden=!result;
     if(!result)return;
+    if(result.status==='committed'&&result.localDelivery){
+       void readDelivery(state.target,workspaceId,verificationEpoch);
+       return;
+    }
     if(result.retirement?.status==="retired"){showRetired(result.retirement);return;}
     if(result.status==="held"&&result.reason==="review"){
       verifyPanel.textContent="Review paused. Reconcile saved evidence, permissions and usage before continuing.";

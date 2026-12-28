@@ -24,6 +24,7 @@ export interface Authority {
   readonly scope: Scope;
   readonly config: string;
   readonly approval: string;
+  readonly integration?: boolean;
   readonly id: TaskIdentity;
   current(): boolean;
 }
@@ -59,7 +60,14 @@ export function authorized(directory: string, id: TaskIdentity, config: string, 
   const intent: unknown = JSON.parse(readFileSync(path, 'utf8'));
   if (!isObj(intent) || intent.root !== scope.root || intent.binding !== id.binding || intent.owner !== id.owner || !isObj(intent.input) || intent.input.projectId !== id.projectId) return;
   const approval = digest(scope);
-  return { scope, config, approval, id, current: () => regular(config, 16384) && digest(configuration(config)) === approval };
+  return {
+    scope,
+    config,
+    approval,
+    id,
+    integration: isObj(intent.start) && intent.start.branch === 'refs/heads/studio/' + id.taskId,
+    current: () => regular(config, 16384) && digest(configuration(config)) === approval,
+  };
 }
 export function admittedFiles(scope: Scope, files: Readonly<Record<string, string>>): Record<string, string> {
   let remaining = 12000;
