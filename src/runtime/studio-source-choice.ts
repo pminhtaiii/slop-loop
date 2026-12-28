@@ -27,20 +27,24 @@ export function sourceAnswer(raw: unknown): Answer | undefined {
 export function requestedSource(text: string, answer: unknown): Answer | undefined {
   const prompt = text.normalize('NFKC').toLowerCase().replace(/\s+/gu, ' ');
   const rules = [
-    ['main', /\b(?:(?:start (?:fresh )?)?from|use|using|on|start at) (?:the )?(?:local )?main(?: branch)?\b(?![.\-][\w-])/u],
+    ['main', /\b(?:(?:start (?:fresh )?)?from|use|using|on|start at) (?:the )?(?:local )?main(?: branch)?\b/u],
     ['current', /\b(?:from|use|using|on) (?:my |the )?(?:committed )?current branch(?: commit)?\b/u],
     ['working', /\b(?:(?:include|keep|use|using|with|from) (?:my |the )?(?:current work|working (?:state|tree|changes)|uncommitted (?:work|changes)|pending (?:work|edits|changes)))\b/u],
   ] as const;
   for (const [source, pattern] of rules) {
-    if (pattern.test(prompt)) {
-      if (answer !== source) return;
+    const match = pattern.exec(prompt);
+    if (match) {
+      // A word boundary can split a revision such as main~2 or main:topic.
+      // Allow sentence punctuation only when it terminates the entire token.
+      const suffix = prompt.slice(match.index + match[0].length);
+      if (answer !== source || !/^[.,;:!]?(?: |$)/u.test(suffix)) return;
       return ambiguous(prompt.replace(pattern, '')) ? undefined : source;
     }
   }
   return answer === 'unspecified' && !ambiguous(prompt) ? 'unspecified' : undefined;
 }
 function ambiguous(text: string) {
-  return /\b(?:main|heads?|branch(?:es)?|working|staged|unstaged|uncommitted|pending|checkout|from|based on|start|use|include|without|except|avoid|exclude|instead|rather|unless|ignore|skip|maybe|possibly|if)\b|n['’]t\b/u.test(
+  return /\b(?:no|not|never|main|heads?|branch(?:es)?|working|staged|unstaged|uncommitted|pending|checkout|from|based on|start|use|include|without|except|avoid|exclude|instead|rather|unless|ignore|skip|maybe|possibly|if)\b|n['’]t\b/u.test(
     text,
   );
 }

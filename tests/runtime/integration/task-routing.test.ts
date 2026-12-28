@@ -190,3 +190,36 @@ test('replacing a manually confirmed Auto selection revokes the previous source 
   assert.equal(stale.status, 'changed');
   assert.equal(f.git('for-each-ref', 'refs/studio', 'refs/heads/studio'), '');
 });
+
+test('Auto requires an exact source phrase and refuses revision suffixes even at full confidence', async t => {
+  let answer = 'main';
+  const f = await routingFixture({ complete: async () => scores(answer, 1) });
+  t.after(f.close);
+  let request = 0;
+  const propose = async (phrase: string) => (await f.route('Fix payment validation ' + phrase + ' It accepts invalid cards but should reject them.', 'revision-' + request++)).localStart;
+  for (const phrase of [
+    'from main~2',
+    'from main^',
+    'from main@{yesterday}',
+    'from main:topic',
+    'using main.py',
+    'from main,topic',
+    'not from main',
+    'never use main',
+    'no changes from main',
+    'do not start from main',
+  ]) {
+    assert.deepEqual(await propose(phrase), { status: 'manual' }, phrase);
+  }
+  for (const [source, phrase] of [
+    ['main', 'from main'],
+    ['current', 'from my current branch'],
+    ['working', 'and include my current work'],
+  ] as const) {
+    answer = source;
+    assert.deepEqual(await propose(phrase + '~2'), { status: 'manual' });
+    const result = await propose(phrase + ',');
+    assert.ok(isObj(result) && result.status === 'preview' && result.source === source);
+  }
+  assert.equal(f.git('for-each-ref', 'refs/studio', 'refs/heads/studio'), '');
+});
