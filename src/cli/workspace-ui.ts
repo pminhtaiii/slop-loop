@@ -1,5 +1,5 @@
 import type { ProjectOptions } from '../runtime/project-library.ts';
-import { studioProjects } from '../runtime/project-routes.ts';
+import { prepareProjects, studioProjects } from '../runtime/project-routes.ts';
 import { threadPage } from '../runtime/thread-page.ts';
 import { issueThreads } from '../runtime/issue-pilot-thread.ts';
 import { issueActivity } from '../runtime/issue-pilot-activity.ts';
@@ -9,7 +9,6 @@ import { previewPage } from '../runtime/studio-pilot-page.ts';
 import { createPreview, type PreviewConfig } from '../runtime/studio-pilot-preview.ts';
 import { parseWorkspaceUiArgs } from './workspace-ui-args.ts';
 import { createStudioExcerpts } from '../runtime/studio-question-excerpts.ts';
-/** Loopback Studio documents, authenticated local operations and console proxy. */
 import { createIntake } from '../runtime/studio-intake.ts';
 import type { IntakeProvider } from '../runtime/studio-intake-provider.ts';
 import type { StudioTargets } from '../runtime/studio-targets.ts';
@@ -100,6 +99,7 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
     loadWorkspaceEnv(harness, liveEnv);
   }
 
+  const projects = prepareProjects(options, liveEnv);
   let targetUrl = options.targetUrl;
   let liveTargetUrl: string | undefined;
   let uc02TargetUrl: string | undefined = options.uc02TargetUrl;
@@ -183,7 +183,7 @@ export async function startWorkspaceUiServer(options: WorkspaceUiCliArgs): Promi
   const repairTimeoutMs = options.proxyTimeoutMs ?? 90 * 60_000;
   const excerpts = options.live ? createStudioExcerpts({ root: repoRoot, owner: options.fetch ?? globalThis.fetch }) : undefined;
   const getUc02TargetUrl = () => (options.live ? uc02TargetUrl : (uc02TargetUrl ?? targetUrl));
-  const { targets, handle, render } = studioProjects(options, proxyToken, generatedToken, liveEnv, getUc02TargetUrl, targetUrl, excerpts);
+  const { targets, handle, render } = studioProjects(options, projects, proxyToken, generatedToken, liveEnv, getUc02TargetUrl, targetUrl, excerpts);
   const threadHistory = issueThreads(activityRegistry, req => studioScope(req, proxyToken));
   const issueHistory = issueActivity(activityRegistry);
   const issues = options.studio?.issues && createIssuePilot(options.studio.issues, (req, result) => issueHistory.record(studioScope(req, proxyToken), result), threadHistory);

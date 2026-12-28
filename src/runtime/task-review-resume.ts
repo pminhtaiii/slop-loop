@@ -35,7 +35,7 @@ export async function pendingReview(ctx: TaskContext, requested?: string): Promi
   const { details, report } = saved;
   ensure(digest(checkedPolicy(host)) === digest(details.policy) && reviewBinding(ctx, history, details).binding === saved.binding);
   await verifyChecks(folder, details.evidence);
-  const { results, revision } = await reviewProgress(folder, sequence, saved);
+  const { results, revision } = await reviewProgress(folder, sequence, saved, ctx.host.review);
   if (requested === undefined) return { status: 'review-paused', completed: results.map(r => r.report.role), binding: revision };
   ensure(requested === revision);
   return propose(ctx, host, inputsFor(ctx, history.progress, history.state), details, report, revision);

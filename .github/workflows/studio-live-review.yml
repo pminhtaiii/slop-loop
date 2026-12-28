@@ -1,0 +1,43 @@
+name: Studio local review wiring
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/studio-live-review.yml'
+      - 'src/cli/workspace-ui.ts'
+      - 'src/runtime/task-*.ts'
+      - 'src/runtime/thread-local*.ts'
+      - 'src/runtime/project-*.ts'
+      - 'tests/runtime/integration/task-live*'
+      - 'tests/runtime/integration/thread-local*'
+
+permissions:
+  contents: read
+
+jobs:
+  local-review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          run_install: false
+      - run: pnpm install --frozen-lockfile
+      - name: Exercise local review with controlled provider responses
+        run: |
+          git rev-parse HEAD
+          node --test --test-concurrency=1 tests/runtime/integration/task-live*.test.ts
+      - name: Exercise unified chat in Chrome without provider credentials
+        if: success() || failure()
+        run: |
+          for journey in tests/runtime/integration/{thread-local*,task-live*}.browser.mjs; do
+            echo "Running $journey"
+            node "$journey"
+          done

@@ -32,6 +32,8 @@ export interface ReviewPolicy {
 }
 
 export interface TaskReviewHost {
+  /** Read-only proof for an interrupted admission. A dispatched or ambiguous request must never qualify. */
+  reserved?(input: { candidate: ReviewCandidate; role: ReviewRole; contextDigest: string; operation: string }): string | undefined;
   readonly model: ModelPortV02;
   /** Lookup only. Bind the same role's saved context before dispatch. Keep the full diff available to that session within the approved limits. */
   restoreSession?(
@@ -48,6 +50,7 @@ export interface TaskReviewHost {
   /** The host reserves provider usage for this exact context. ModelPortV02 owns settlement, including failures.
    * Return undefined only for a definite refusal without a reservation. An uncertain admission must throw. */
   admit(input: {
+    readonly reservedRequestId?: string;
     readonly candidate: ReviewCandidate;
     readonly role: ReviewRole;
     readonly contextDigest: string;
