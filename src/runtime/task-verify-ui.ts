@@ -8,9 +8,36 @@ export const TASK_VERIFY_UI = String.raw`
     verifyPanel.textContent='Checking local delivery…';
     const value=await apiCall("taskDeliver",{},{selection:target.selection,taskId:id,...decision}).catch(()=>({status:'held'}));
     if(tick!==verificationEpoch||state.target!==target||id!==workspaceId)return;
-    deliveryPanel(verifyPanel,value,fields=>readDelivery(target,id,tick,fields),en=>en);
+    deliveryPanel(verifyPanel,value,fields=>readDelivery(target,id,tick,fields),en=>en,continueDelivery);
+  }
+  function continueDelivery(value,panel){
+    const target=state.target, button=h('button','','Continue on this branch');
+    const hint=h('span','','Describe the next repair in the conversation box.');
+    button.type='button';
+    panel.append(hint,button);
+    button.onclick=async function(){
+      if(!button.isConnected||state.preparing||state.target!==target||workspaceId!==value.taskId)return;
+      const instruction=byId('conv-prompt-input').value;
+      if(!instruction.trim()||new TextEncoder().encode(instruction).length>4096){hint.textContent='Enter a repair instruction (up to 4096 bytes).';return;}
+      const active=state;
+      active.preparing=true;
+      button.disabled=true;
+      renderPreparation(target);
+      try{
+        const result=await apiCall('continueTask',{},{selection:target.selection,taskId:value.taskId,binding:value.binding,instruction});
+        if(active!==state||target!==state.target||workspaceId!==value.taskId)return;
+        if(result.status!=='isolated'){hint.textContent='Cannot continue. Check the branch tip, active worktrees, existing continuations and permissions.';return;}
+        workspaceId=result.taskId;
+        workspaceReceipt={taskId:result.taskId,receipt:result.receipt};
+        progressStatus.textContent='';
+        workspaceStatus.textContent='Fresh workspace on '+result.branch;
+        drawVerification(null);
+      }catch{hint.textContent='Continuation unconfirmed. Reopen the project to check.';}
+      finally{active.preparing=false;button.disabled=false;renderPreparation(state.target);}
+    };
   }
   if(addProject){
+    routes.continueTask={method:'POST',path:'/api/conversations/projects/continue'};
     routes.taskDeliver={method:"POST",path:"/api/conversations/projects/deliver"}; routes.taskVerify={method:"POST",path:"/api/conversations/projects/verify"};
     verifyPanel=h("div");
     verifyPanel.id="task-verification";

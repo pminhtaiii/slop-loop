@@ -5,6 +5,7 @@ import { taskLocation, loadSetup, ensure } from './task-state.ts';
 import { restoreTask } from './task-instruction.ts';
 import { withTaskLock } from './task-lock.ts';
 import { deliver } from './task-local-delivery.ts';
+import { retireProjectTask } from './task-retire-route.ts';
 
 export async function deliveryRoute(req: IncomingMessage, res: ServerResponse, library: ProjectLibrary, options: ProjectOptions): Promise<void> {
   const body = await readBody(req);
@@ -22,7 +23,11 @@ export async function deliveryRoute(req: IncomingMessage, res: ServerResponse, l
     const setup = await loadSetup(location, project);
     const host = options.taskPipeline ? restoreTask(options.taskPipeline, location, project.id, setup) : options.taskHost;
     ensure(host?.released && setup.intent.start);
-    return deliver({ project, host, current, location, setup }, options, choice);
+    const outcome = await deliver({ project, host, current, location, setup }, options, choice);
+    if (outcome.status !== 'delivered' || (!options.localDelivery?.cleanup && !options.taskHost?.retirement)) return outcome;
+    // An interrupted cleanup leaves an acknowledged delivery intact.
+    const retirement = await retireProjectTask(options, location, project, current).catch(() => ({ status: 'held' }));
+    return { ...outcome, retirement };
   });
   sendJson(res, 200, { ok: true, result });
 }

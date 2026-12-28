@@ -52,6 +52,7 @@ export async function startRoute(context: Start, body: Record<string, unknown>):
     const verify = async () => {
       const next = await current();
       ensure(next && next.identity === project.identity);
+      ensure(start.source !== 'delivered');
       const recheck = await inspectSource(next, start.source);
       ensure(recheck.status === 'resolved' && recheck.observed === observed && digest(recheck.input) === digest(resolved.input));
       ensure(currentPreview(library, selection, requestId) && options.taskSetup !== false && options.localDelivery?.permitted() === true);

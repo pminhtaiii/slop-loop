@@ -33,7 +33,11 @@ export async function readLocalDelivery(location: TaskLocation, project: Project
   const value: unknown = JSON.parse(approval);
   ensure(isObj(value) && JSON.stringify(value) === approval && value.owner === owner && value.identity === project.identity && value.decision === 'approve');
   const offer = value.offer;
-  ensure(isObj(offer) && offer.taskId === taskId && offer.projectId === project.id && offer.branch === 'refs/heads/studio/' + taskId);
+  ensure(isObj(offer) && offer.taskId === taskId && offer.projectId === project.id);
+  if (offer.source === 'delivered') {
+    ensure(typeof offer.previous === 'string' && /^[a-f0-9]{64}$/u.test(offer.previous) && offer.previous !== taskId);
+    ensure(typeof offer.branch === 'string' && /^refs\/heads\/studio\/[a-f0-9]{64}$/u.test(offer.branch));
+  } else ensure(offer.previous === undefined && offer.branch === 'refs/heads/studio/' + taskId);
   for (const id of [offer.commit, offer.tree, offer.parent, offer.verified, offer.reviewed, offer.capture]) ensure(typeof id === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(id));
   ensure(typeof offer.binding === 'string' && /^[a-f0-9]{64}$/u.test(offer.binding));
   // The private receipt pins the exact bytes of the validated proposal including all nested evidence.

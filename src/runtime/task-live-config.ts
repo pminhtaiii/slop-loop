@@ -65,7 +65,13 @@ export function authorized(directory: string, id: TaskIdentity, config: string, 
     config,
     approval,
     id,
-    integration: isObj(intent.start) && intent.start.branch === 'refs/heads/studio/' + id.taskId,
+    integration:
+      isObj(intent.start) &&
+      (intent.start.branch === 'refs/heads/studio/' + id.taskId ||
+        (intent.start.source === 'delivered' &&
+          typeof intent.start.previous === 'string' &&
+          typeof intent.start.branch === 'string' &&
+          /^refs\/heads\/studio\/[a-f0-9]{64}$/u.test(intent.start.branch))),
     current: () => regular(config, 16384) && digest(configuration(config)) === approval,
   };
 }
