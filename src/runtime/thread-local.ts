@@ -15,6 +15,7 @@ let localController;
 function clearLocal() {
   localController?.abort();
   localPanel.replaceChildren();
+  localPanel.inert = false;
   addLocal.disabled = false;
 }
 function localLabels() {
@@ -41,6 +42,7 @@ $('project').onchange = chooseProject;
 addLocal.onclick = async () => {
   const generation = identity;
   if (!connected || addLocal.disabled) return;
+  localPanel.inert = true;
   addLocal.disabled = $('project').disabled = true;
   $('notice').textContent = '';
   try {
@@ -56,6 +58,7 @@ addLocal.onclick = async () => {
     }
   } finally {
     if (generation === identity) {
+      localPanel.inert = false;
       addLocal.disabled = false;
       $('project').disabled = !targets.length;
     }
@@ -89,7 +92,7 @@ function localProject(target, signal) {
     const button = el('button', tr(en, vi));
     button.type = 'button';
     button.onclick = () => {
-      if (!busy && !signal.aborted && actions.contains(button)) handler();
+      if (!busy && !signal.aborted && !localPanel.inert && actions.contains(button)) handler();
     };
     actions.append(button);
     return button;

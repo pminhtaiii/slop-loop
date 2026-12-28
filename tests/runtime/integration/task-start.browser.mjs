@@ -17,7 +17,31 @@ test('Studio asks on dirty starts, forgets cancellation and previews before bran
   await page.goto(f.url + '/conversation/thread');
   await page.fill('#token', token);
   await page.press('#token', 'Enter');
+  // The fixture is already in the picker. During a second pick the old panel
+  // must stop accepting setup until the replacement selection is installed.
+  const start = button('Start isolated repair');
+  await page.waitForFunction(() => document.querySelector('#local-project button:enabled'));
+  const focusable = () =>
+    start.evaluate(node => {
+      node.focus();
+      return document.activeElement === node;
+    });
+  assert.equal(await focusable(), true);
+  const pending = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  await page.route('**/api/conversations/projects', async route => {
+    pending.resolve();
+    await release.promise;
+    await route.continue();
+  });
+  const selected = page.waitForResponse(r => r.url().endsWith('/conversations/projects'));
   await button('Add local project').click();
+  await pending.promise;
+  const oldPanelActive = await focusable();
+  release.resolve();
+  assert.equal((await selected).status(), 200);
+  assert.equal(oldPanelActive, false, 'the previous checkout must be inert while a picker request is pending');
+  await page.waitForFunction(() => !document.querySelector('#project').disabled && document.querySelector('#local-project button:enabled'));
   await page.fill('#prompt', 'Fix payment');
   for (let i = 0; i < 2; i++) {
     const response = page.waitForResponse(r => r.url().endsWith('/projects/task'));
