@@ -66,6 +66,7 @@
   { "path": "tests/runtime/integration/task-review.browser.mjs", "job": "additional", "ids": ["task-review"], "when": "review" },
   { "path": "tests/runtime/integration/task-safeguards.browser.mjs", "job": "additional", "ids": ["task-safeguards"] },
   { "path": "tests/runtime/integration/task-verify.browser.mjs", "job": "additional", "ids": ["task-verify"] },
+  { "path": "tests/runtime/integration/task-start.browser.mjs", "job": "additional", "ids": ["task-start"] },
   { "path": "tests/runtime/integration/task-workspace.browser.mjs", "job": "additional", "ids": ["task-workspace"] },
   { "path": "tests/runtime/integration/thread-activity.browser.mjs", "job": "additional", "ids": ["thread-activity"], "when": "thread" },
   { "path": "tests/runtime/integration/thread-approval.browser.mjs", "job": "additional", "ids": ["thread-approval"], "when": "thread" },
