@@ -83,6 +83,17 @@ async function rejectReplay(page, token, url, request, host, provider) {
   assert.deepEqual(provider.calls, counts);
 }
 
+export function verifyExhaustion(state, evidence) {
+  assert.equal(state.node, 'Repair');
+  const ledger = state.budgetLedgers.find(row => row.kind === 'repair' && row.scope === 'task');
+  assert.equal(ledger.limit, 2);
+  assert.equal(ledger.consumed + ledger.reservations.reduce((n, row) => n + row.amount, 0), ledger.limit);
+  // Inspection and the corrected proposal each spend one repair call.
+  assert.deepEqual(evidence.repairs, ['inspect', 'propose-patch']);
+  assert.equal(evidence.edits.length, 2);
+  assert.equal(evidence.failures.length, 1);
+}
+
 async function drive({ page, studio, token, host, replay, provider, scenario, stage, reportDigest }) {
   const { evidence, calls } = provider;
   const button = name => page.getByRole('button', { name, exact: true });
@@ -127,9 +138,9 @@ async function drive({ page, studio, token, host, replay, provider, scenario, st
   const patches = [];
   const decisions = new Set(),
     actions = new Set();
-  const total = scenario === 'EXHAUSTION' ? 3 : 2;
+  const total = 2;
   for (let index = 0; index < total; index++) {
-    stage(['first-approval', 'second-approval', 'third-approval'][index]);
+    stage(['first-approval', 'second-approval'][index]);
     const before = await workspace(host);
     const patch = snapshot(initial, before);
     assert.ok(!patches.some(old => old.digest === patch.digest || old.revision === patch.revision));
@@ -142,7 +153,7 @@ async function drive({ page, studio, token, host, replay, provider, scenario, st
     }
     await approve();
     assert.equal((await workspace(host)).revision, patch.revision);
-    stage(['first-verification', 'second-verification', 'third-verification'][index]);
+    stage(['first-verification', 'second-verification'][index]);
     // A new patch invalidates the previous evidence. Read the authoritative task while it is still in Repair.
     provider.observeCorrection(async () => {
       patch.afterChecks = await initial.port.loadTask(initial.state.taskId);
@@ -193,13 +204,8 @@ async function drive({ page, studio, token, host, replay, provider, scenario, st
       verifyFailure(scenario, evidence.failures[index], patch, patch.afterChecks);
     } else {
       stage('exhausted');
-      assert.equal(current.state.node, 'Repair');
-      const ledger = current.state.budgetLedgers.find(row => row.kind === 'repair' && row.scope === 'task');
-      assert.equal(ledger.limit, 2);
-      assert.equal(ledger.consumed + ledger.reservations.reduce((n, row) => n + row.amount, 0), ledger.limit);
+      verifyExhaustion(current.state, evidence);
       assert.equal(await journey.getByRole('button').count(), 0);
-      assert.equal(evidence.edits.length, 3);
-      assert.equal(evidence.failures.length, 2);
       await rejectReplay(page, token, studio.url, lastResume, host, provider);
     }
   }
@@ -252,12 +258,7 @@ export async function revisionJourney(input) {
     assert.equal(provider.rejected(), 0);
     assert.equal(calls.decision, 1);
     assert.equal(calls.triage, 2);
-    assert.deepEqual(events, [
-      'start',
-      ...Array(scenario === 'EXHAUSTION' ? 4 : 3)
-        .fill(['decision', 'resume'])
-        .flat(),
-    ]);
+    assert.deepEqual(events, ['start', 'decision', 'resume', 'decision', 'resume', 'decision', 'resume']);
     const budget = studio.budget.snapshot();
     assert.equal(budget.unknown, false);
     assert.equal(

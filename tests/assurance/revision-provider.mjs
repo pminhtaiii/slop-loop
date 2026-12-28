@@ -7,7 +7,7 @@ import { credential, model, openProvider } from './repair-provider.mjs';
 const original = '        total = apply_discount(price(items, code), code)';
 const corrected = '        total = price(items, code)';
 const narrowed = '        total = price(items, code if code == "SAVE10" else None)';
-const failing = ['        total = price(items, code or "SAVE10")', '        total = price(items, "SAVE10")', '        total = price(items, "SAVE10" if code is None else code)'];
+const failing = ['        total = price(items, code or "SAVE10")', '        total = price(items, "SAVE10")'];
 const message = 'Keep the pricing module responsible for all discount codes. Do not hardcode SAVE10.';
 
 function review(scenario, prompt, evidence) {
@@ -27,9 +27,10 @@ function review(scenario, prompt, evidence) {
 function edit(scenario, prompt, schema, evidence, turn) {
   const round = evidence.edits.length;
   assert.equal(prompt.request.purpose, round === 0 ? 'propose-patch' : 'propose-repair');
-  assert.ok(round < (scenario === 'EXHAUSTION' ? 3 : 2));
+  assert.ok(round < 2);
   const proposalId = 'revision-' + turn;
   const [kind] = schema.properties.proposal.properties.kind.enum;
+  if (round) evidence.repairs.push(kind);
   const path = 'orders.py';
   if (kind === 'inspect') return { proposal: { kind, proposalId, operation: 'read_file', args: { path } } };
   assert.equal(kind, 'propose-patch');
@@ -54,7 +55,7 @@ function edit(scenario, prompt, schema, evidence, turn) {
 export async function openRevisionProvider(directory, scenario) {
   const base = await openProvider(directory);
   const native = globalThis.fetch;
-  const evidence = { edits: [], failures: [], reviews: [] };
+  const evidence = { edits: [], failures: [], reviews: [], repairs: [] };
   let rejected = 0;
   let beforeCorrection;
   const server = createServer(async (req, res) => {

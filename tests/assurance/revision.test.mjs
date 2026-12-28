@@ -40,7 +40,18 @@ test('the reviewer requests a specific correction and refuses to accept the same
   assert.equal(await review('two', '--- a/orders.py\n+        total = price(items, code if code == "SAVE10" else None)'), 400);
   assert.equal(provider.rejected(), 1);
 });
-import { verifyFailure } from './revision-host.mjs';
+import { verifyExhaustion, verifyFailure } from './revision-host.mjs';
+
+test('exhaustion requires both repair calls, a full ledger and no further edit', () => {
+  const ledger = { scope: 'task', kind: 'repair', limit: 2, consumed: 2, reservations: [] };
+  const state = { node: 'Repair', budgetLedgers: [ledger] };
+  const evidence = { repairs: ['inspect', 'propose-patch'], edits: [{}, {}], failures: [{}] };
+  verifyExhaustion(state, evidence);
+  for (const change of [{ consumed: 1 }, { limit: 3 }, { scope: 'run' }])
+    assert.throws(() => verifyExhaustion({ ...state, budgetLedgers: [{ ...ledger, ...change }] }, evidence));
+  for (const change of [{ repairs: ['inspect'] }, { repairs: [...evidence.repairs, 'inspect'] }, { edits: [{}, {}, {}] }, { failures: [] }])
+    assert.throws(() => verifyExhaustion(state, { ...evidence, ...change }));
+});
 
 test('only a measured regression on the rejected revision is an actionable failure', () => {
   const row = {
