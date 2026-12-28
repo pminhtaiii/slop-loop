@@ -118,6 +118,6 @@ export const TASK_VERIFY_UI = String.raw`
     verificationId=workspaceId;
     verificationEpoch++;
     drawVerification(null);
-    if(workspaceId&&progressStatus.textContent)void readVerification(target,workspaceId,verificationEpoch);
+    if(workspaceId&&progressStatus.textContent)return readVerification(target,workspaceId,verificationEpoch);
   }
 `;
