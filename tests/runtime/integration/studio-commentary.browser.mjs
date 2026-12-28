@@ -166,16 +166,18 @@ try {
         }
         await page.fill('#conv-token-input', token);
         await page.click('#conv-btn-token');
-        await page.locator('#conv-repair-repo').waitFor({ state: 'visible' });
-        await page.fill('#conv-repair-repo', 'calc');
-        await page.fill('#conv-repair-checkset', 'unit');
+        await page.fill('#conv-prompt-input', 'Fix divide by zero');
+        await page.getByRole('button', { name: 'Continue', exact: true }).click();
+        await page.selectOption('#conv-repair-repo', 'calc');
+        await page.selectOption('#conv-repair-checkset', 'unit');
         await page.fill('#conv-repair-observed', 'ZeroDivisionError');
         await page.fill('#conv-repair-expected', 'Raise CalculationError');
-        await page.fill('#conv-prompt-input', 'Fix divide by zero');
         await page.click('#conv-submit-btn');
 
+        await page.getByText('Review plan', { exact: true }).click();
+        await page.locator('.approval-meta > summary').click();
         await page
-          .getByText('UC-05 Approval & Control')
+          .getByText('Approval and control', { exact: true })
           .waitFor({ timeout: 5000 })
           .catch(async err => {
             console.error('THREAD_TEXT:', await page.locator('body').innerText());
@@ -188,7 +190,7 @@ try {
           await page.locator('.conv-commentary[data-role="investigator"]').waitFor();
           assert.equal(await page.locator('.conv-commentary img').count(), 0);
           // Premature success prose cannot produce a completed outcome badge.
-          assert.equal(await page.getByText('Final Outcome: completed').count(), 0);
+          assert.equal(await page.getByText('Result: Completed', { exact: true }).count(), 0);
           assert.equal(await page.locator('.conv-commentary[data-role="coder"]').count(), 1);
           assert.equal(await page.locator('.conv-confirmed[data-role="assistant"]').count(), 2);
           await page.getByText('I will coordinate this repair and report confirmed updates here.').first().waitFor();
@@ -201,7 +203,7 @@ try {
         await page.getByRole('button', { name: 'Approve Action', exact: true }).click();
         await page.getByRole('button', { name: 'Resume task', exact: true }).waitFor();
         await page.getByRole('button', { name: 'Resume task', exact: true }).click();
-        await page.getByText('Final Outcome: completed').waitFor();
+        await page.getByText('Result: Completed', { exact: true }).waitFor();
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `final overflow at ${width}`);
 
         if (withCommentary) {

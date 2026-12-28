@@ -43,11 +43,11 @@ try {
         { times: 1 },
       );
       await send(question);
-      await page.getByText('calculator.py:3', { exact: true }).waitFor();
+      await page.getByText('calculator.py:3-3', { exact: true }).waitFor();
       await page.getByText(/Auto selected Ask codebase for Billing/).waitFor();
       assert.equal(await auto.isVisible(), false);
       await send('And division?');
-      await page.getByText(/Insufficient evidence/).waitFor();
+      await page.locator('.rag-answer').getByText('Insufficient Evidence', { exact: true }).waitFor();
       await layout();
       assert.equal(calls.length, 1);
       assert.equal(posts.length, 3);
@@ -56,12 +56,12 @@ try {
       await auto.check();
       options.decide = async () => ({ ...clear, choice: { answer: 'repair', probabilities: { question: 0, repair: 1, other: 0 } } });
       await send('Fix subtraction then review it');
-      await page.getByText(/Choose Fix bug/).waitFor();
+      await page.getByText('Select Fix bug and supply more detail. No task has started.', { exact: true }).waitFor();
       assert.equal(await auto.isChecked(), false);
       assert.ok(await prompt.evaluate(el => el === document.activeElement));
       assert.equal(posts.length, 3);
       await send(question);
-      await page.getByText('calculator.py:3', { exact: true }).waitFor();
+      await page.getByText('calculator.py:3-3', { exact: true }).waitFor();
       assert.equal(calls.length, 2);
       assert.equal(options.groq, 0);
       await open();
@@ -109,12 +109,12 @@ try {
       await send(question);
       await prompt.fill('New question typed during routing');
       refusal.resolve();
-      await page.getByText(/Question refused/).waitFor();
+      await page.getByText('Current source or question service unavailable. Try again.', { exact: true }).waitFor();
       assert.equal(posts.length, 6);
       assert.equal(await prompt.inputValue(), 'New question typed during routing');
       options.revoke = false;
       await send(question);
-      await page.getByText('calculator.py:3', { exact: true }).waitFor();
+      await page.getByText('calculator.py:3-3', { exact: true }).waitFor();
       await open();
       options.lose = true;
       await page.selectOption('#python-target', { label: 'Billing' });

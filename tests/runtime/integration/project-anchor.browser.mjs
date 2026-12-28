@@ -11,12 +11,12 @@ const hosts = [];
 try {
   mkdirSync(join(f.root, 'docs'));
   writeFileSync(join(f.root, 'docs', 'test.md'), 'pytest');
-  async function visit(root) {
+  async function visit(root, directory = f.directory) {
     const host = await startWorkspaceUiServer({
       port: 0,
       token,
       standalone: true,
-      studio: { projects: { directory: f.base, pick: async () => root } },
+      studio: { projects: { directory, pick: async () => root } },
     });
     hosts.push(host);
     const page = await browser.newPage();
@@ -28,15 +28,16 @@ try {
     await page.getByRole('button', { name: 'Add local project' }).waitFor();
     return page;
   }
+  async function add(page) {
+    const response = page.waitForResponse(r => r.url().endsWith('/conversations/projects'));
+    await page.getByRole('button', { name: 'Add local project' }).click();
+    return (await response).status();
+  }
+  // Linked worktrees inside the private profile store are intentionally refused.
+  assert.equal(await add(await visit(f.linked, f.base)), 400);
   const first = await visit(f.root);
   const second = await visit(f.linked);
-  await Promise.all(
-    [first, second].map(async page => {
-      const response = page.waitForResponse(r => r.url().endsWith('/conversations/projects'));
-      await page.getByRole('button', { name: 'Add local project' }).click();
-      assert.equal((await response).status(), 200);
-    }),
-  );
+  assert.deepEqual(await Promise.all([add(first), add(second)]), [200, 200]);
   const fresh = await visit(f.root);
   const list = fresh.getByRole('combobox', { name: 'Python project' });
   await list.selectOption({ label: 'Sandbox' });
@@ -46,7 +47,7 @@ try {
     .locator('#project-checks-report')
     .filter({ hasText: /pytest.*test.md/i })
     .waitFor();
-  console.log('Two Studio hosts added distinct projects to a shared parent store and a fresh host discovered the nested recipe.');
+  console.log('Two Studio hosts added distinct projects to a shared profile store and a fresh host discovered the nested recipe.');
 } finally {
   await browser.close();
   for (const host of hosts) await host.close();

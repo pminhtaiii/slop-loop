@@ -161,12 +161,12 @@ ${REPAIR_FIELDS}
         return void ctx.renderAll();
       }
       if(!repo||!Array.isArray(catalog.repositoryIds)||!catalog.repositoryIds.includes(repo)){
-        r.manualDetails=true;ctx.state.error="Choose a repository from the catalog.";
+        r.manualDetails=true;ctx.state.error="Choose an admitted repository.";
         repoEl.focus();
         return void ctx.renderAll();
       }
       if(!cs||!Array.isArray(catalog.checkSetIds)||!catalog.checkSetIds.includes(cs)){
-        r.manualDetails=true;ctx.state.error="Choose a check set from the catalog.";
+        r.manualDetails=true;ctx.state.error="Choose an admitted check set.";
         checkEl.focus();
         return void ctx.renderAll();
       }
