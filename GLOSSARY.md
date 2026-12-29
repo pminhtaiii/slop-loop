@@ -162,4 +162,12 @@ A fresh branch the orchestrator creates for each task, separate from the develop
 
 ## Local delivery
 
-Making the verified and approved revision on the integration branch available to the developer. The original checkout stays untouched. Opening a pull request is a separate action the developer can request.
+Making the verified revision on the integration branch available to the developer after all required checks and permissions are satisfied. The original checkout stays untouched. Opening a pull request is a separate action the developer can request.
+
+## Inherited work
+
+Changes already present in the task's starting state that are absent from the intended publication base. They can include unpublished commits and unfinished edits, regardless of who made them or whether their author is known.
+
+## Publication candidate
+
+The exact revision Studio proposes to send to a particular remote branch, including the changes and commit history that would be shared.
