@@ -1,3 +1,7 @@
+import { continuation } from './task-parallel-resume.ts';
+import { scheduledRun } from './task-schedule.ts';
+import { exists } from './task-cleanup.ts';
+import { publishRecord } from './task-durable.ts';
 import { isDeepStrictEqual } from 'node:util';
 import { join } from 'node:path';
 import { writeFile, readdir } from 'node:fs/promises';
@@ -13,6 +17,10 @@ import type { ProjectOptions } from './project-library.ts';
 import { IsolatedChecks } from './task-runner.ts';
 import { readRegular } from './project-source.ts';
 import { pendingApproval } from './task-commit.ts';
+
+function interrupted(ctx: TaskContext, h: History) {
+  return (h.event === 'admitted' || h.event === 'batch') && h.state.next === 'coder' && exists(join(ctx.location.folder, 'schedule.json'));
+}
 
 async function hold(ctx: TaskContext, h: History) {
   if (h.progress.paused) return h.state.approval?.status;
@@ -56,6 +64,11 @@ interface Recovery {
 /** Thread inspection reads only the saved task. Classic Studio also compares current developer files. */
 export async function recover(ctx: TaskContext, compareCheckout?: ProjectOptions): Promise<Recovery> {
   const { history: h, acknowledge } = await inspectHistory(ctx);
+  if (interrupted(ctx, h)) {
+    const { state } = await continuation(ctx, h);
+    ensure(!exists(join(ctx.location.folder, 'continue-' + state.revision + '.json')));
+    return { status: 'recovered', reason: undefined, revision: state.revision, taskId: ctx.location.taskId, sequence: h.progress.sequence, next: h.state.next, budgets: h.state.budgets };
+  }
   if (compareCheckout) await acknowledge?.();
   const reason = await hold(ctx, h);
   const current = compareCheckout && (await stableInput(ctx.project, ctx.current, compareCheckout, ctx.setup.intent.start ? 'survey' : 'capture'));
@@ -73,6 +86,18 @@ export async function recover(ctx: TaskContext, compareCheckout?: ProjectOptions
 }
 export async function resume(ctx: TaskContext, requested: string): Promise<Awaited<ReturnType<typeof runAndVerify>> | { status: 'held'; reason: 'permission' }> {
   const { history: h } = await inspectHistory(ctx);
+  if (interrupted(ctx, h)) {
+    const { state, plan } = await continuation(ctx, h);
+    ensure(state.revision === requested);
+    await publishRecord(ctx.location.folder, 'continue-' + requested + '.json', JSON.stringify({ requested }));
+    const run = await ctx.host.admit(ctx.location.taskId, ctx.project.id, plan.approved);
+    ensure(run && run.authorize('resume', {}) && digest(run.scope) === digest(h.scope) && !run.state().budgets.some(b => b.reserved));
+    if (h.event === 'batch') ensure(isDeepStrictEqual(workflow(run.state()), h.state));
+    const { history: fresh, acknowledge } = await inspectHistory(ctx);
+    ensure(revision(fresh) === revision(h) && ctx.host.released && (await ctx.current()));
+    await acknowledge?.();
+    return runAndVerify(ctx, scheduledRun(ctx, h.progress, run, plan, state), h.progress);
+  }
   ensure(revision(h) === requested && !(await hold(ctx, h)));
   const { taskId, folder } = ctx.location;
   const run = await ctx.host.resume?.({ taskId, projectId: ctx.project.id, tree: h.progress.tree, operationId: h.operationId, state: structuredClone(h.state) });

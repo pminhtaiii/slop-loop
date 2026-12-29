@@ -10,6 +10,9 @@ export interface AssignmentTurn {
   readonly base: string;
 }
 export interface ParallelPolicy {
+  /** Check the exact settled operations against host-owned accounting on restart. */
+  settled?(turns: readonly AssignmentTurn[]): boolean;
+  permitTransition?(point: 'scheduled' | 'dispatch' | 'submitted' | 'verified' | 'checkpointed' | 'integrated'): boolean;
   readonly maxCalls: number;
   readonly slots?: number;
   readonly timeoutMs?: number;

@@ -1,3 +1,4 @@
+import { activeRepair, stopRepair } from './task-parallel-state.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { ProjectLibrary, ProjectOptions } from './project-library.ts';
 import { idOf, only, readBody, sendJson } from './workspace-ui-repair-request.ts';
@@ -16,7 +17,14 @@ export async function progressRoute(req: IncomingMessage, res: ServerResponse, l
   const { taskPipeline } = options;
   if ('locale' in body && body.locale !== 'en' && body.locale !== 'vi') return sendJson(res, 400, { ok: false, error: 'INVALID_INPUT' });
   const reading = 'activity' in body;
-  const fields = reading ? ['selection', 'taskId', 'activity'] : taskPipeline ? ['selection', 'taskId', 'instruction', 'receipt', 'decision', 'binding', 'locale'] : ['selection', 'taskId'];
+  const fields =
+    'stop' in body
+      ? ['selection', 'taskId', 'stop']
+      : reading
+        ? ['selection', 'taskId', 'activity']
+        : taskPipeline
+          ? ['selection', 'taskId', 'instruction', 'receipt', 'decision', 'binding', 'locale']
+          : ['selection', 'taskId'];
   const route = req.url === '/api/conversations/projects/progress' || (reading && req.url === '/api/conversations/projects/activity');
   if (req.method !== 'POST' || !route || !only(body, fields) || !taskId || typeof caller !== 'string' || typeof body.selection !== 'string')
     return sendJson(res, 400, { ok: false, error: 'INVALID_INPUT' });
@@ -29,10 +37,14 @@ export async function progressRoute(req: IncomingMessage, res: ServerResponse, l
   const setup = await loadSetup(location, project);
   const start = setup.intent.start;
   if (start && options.localDelivery?.permitted() !== true) return deny();
+  if ('stop' in body) return sendJson(res, 200, { ok: true, result: { status: (await stopRepair(location.folder, body.stop)) ? 'stopped' : 'denied' } });
   if (reading) {
     if (body.activity !== 'en' && body.activity !== 'vi') return deny();
     const activity = currentActivity(location, setup.intent.binding, body.activity);
-    return sendJson(res, 200, { ok: true, result: activity ? { ...activity, watch: activity.watch && !!options.taskActivity?.onPlan } : { status: 'empty' } });
+    return sendJson(res, 200, {
+      ok: true,
+      result: { ...(activity ? { ...activity, watch: activity.watch && !!options.taskActivity?.onPlan } : { status: 'empty' }), stop: activeRepair(location.folder) },
+    });
   }
   const context = { location, project, setup, current };
   let bind = () => options.taskHost;

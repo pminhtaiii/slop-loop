@@ -1,7 +1,7 @@
 import { liveInvestigator } from './task-investigation.ts';
 import { join } from 'node:path';
 import { publishRecord } from './task-durable.ts';
-import { hasSavedCoderTurn } from './task-live-ledger.ts';
+import { hasSavedCoderTurn, settledAssignments } from './task-live-ledger.ts';
 import type { RepairOwners } from './task-pipeline.ts';
 import type { TaskFiles } from './task-host.ts';
 import type { Phase } from './task-verify-host.ts';
@@ -37,7 +37,11 @@ export function liveOwners(directory: string, env: Record<string, string | undef
         assignment: {
           permitted: () => env.STUDIO_ASSIGNMENT_WORKTREES === '1' && env.STUDIO_INVESTIGATOR === '1' && host.current(),
           // The one approved source is unchanged. Leave room for diagnosis and both reviews.
-          parallel: { maxCalls: Math.max(0, scope.calls - 3), independent: (a, b) => a.independentOf?.includes(b.id) === true && a.objective !== b.objective },
+          parallel: {
+            settled: turns => settledAssignments(host, turns),
+            maxCalls: Math.max(0, scope.calls - 3),
+            independent: (a, b) => a.independentOf?.includes(b.id) === true && a.objective !== b.objective,
+          },
         },
         review: review(host, key, send),
         ...(env.STUDIO_INVESTIGATOR === '1' ? { investigator: liveInvestigator(host, key, send, env.STUDIO_ASSIGNMENT_WORKTREES === '1' && scope.calls >= 5) } : {}),

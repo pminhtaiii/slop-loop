@@ -1,3 +1,4 @@
+import { handover, acknowledgeIntegration } from './task-parallel-journal.ts';
 /** Merge only submitted paths. The isolated runner sees prospective bytes before
  * any parent checkpoint, branch or developer file can be changed. */
 import { writeFile, unlink } from 'node:fs/promises';
@@ -68,6 +69,8 @@ export async function integrate(ctx: TaskContext, h: Handoff): Promise<Progress>
   ensure(host && ready() && lease.registration.id === assignment.id && lease.registration.revision === plan.revision && lease.registration.base === base.commit);
   ensure(run.authorize('batch', delta) && Object.keys(delta).every(path => ownership.paths.includes(path)));
   const record = await submit(ctx, base, lease, ownership.paths, delta, ownership.revision);
+  const fence = (point: 'submitted' | 'verified' | 'checkpointed' | 'integrated') => ensure(ready() && ctx.host.assignment?.parallel?.permitTransition?.(point) !== false);
+  fence('submitted');
   const merged = await combine(ctx, h);
   const input = candidate(tip.input, ownership.paths, merged);
   const proposal = baseline(input, record.receipt, tip.commit);
@@ -97,9 +100,13 @@ export async function integrate(ctx: TaskContext, h: Handoff): Promise<Progress>
   ensure(ready() && digest(checks) === digest(host.policy) && run.authorize('batch', delta));
   const proof = { handoff, evidence: digest(evidence) };
   await publishRecord(folder, lease.name + '.verified.json', JSON.stringify(proof));
+  await handover(folder, lease.name, tip.sequence + 1, merged);
+  fence('verified');
   await events.batch(merged);
+  fence('checkpointed');
   const next = (await readHistory(ctx)).progress;
   ensure(next.sequence === tip.sequence + 1 && next.tree === proposal.treeId && !next.paused);
-  await publishRecord(folder, lease.name + '.integrated.json', JSON.stringify({ proof: digest(proof), commit: next.commit, sequence: next.sequence }));
+  await acknowledgeIntegration(folder, lease.name, digest(proof), next);
+  fence('integrated');
   return next;
 }

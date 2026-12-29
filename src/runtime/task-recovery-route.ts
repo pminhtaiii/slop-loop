@@ -60,6 +60,25 @@ export async function recoveryRoute(req: IncomingMessage, res: ServerResponse, l
       const pending = await pendingPlan(ctx);
       if (pending) return { ...pending, receipt: library.taskReceipt(body.selection, taskId, setup.intent.binding), instruction: restored.investigator.instruction };
     }
+    if (continuing && revision && options.taskPipeline && restored.investigator && exists(join(location.folder, 'schedule.json'))) {
+      if (setup.intent.start && options.localDelivery?.permitted() !== true) return { status: 'held', reason: 'permission' };
+      const { binding, tree } = setup.intent;
+      const host = options.taskPipeline.bind({ instruction: restored.investigator.instruction, owner: location.owner, taskId, binding, tree, projectId: project.id });
+      if (!host) return { status: 'held', reason: 'permission' };
+      return resume(
+        {
+          ...ctx,
+          host: {
+            ...restored,
+            admit: host.admit.bind(host),
+            get released() {
+              return restored.released && host.released;
+            },
+          },
+        },
+        revision,
+      );
+    }
     return continuing && revision ? resume(ctx, revision) : recover(ctx, inspecting ? undefined : options);
   });
   sendJson(res, 200, { ok: true, result });

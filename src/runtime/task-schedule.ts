@@ -1,9 +1,12 @@
+import { offerStop } from './task-parallel-state.ts';
+import { acknowledgeIntegration, type Continuation } from './task-parallel-journal.ts';
+import { readHistory } from './task-history.ts';
 /** Only generation runs outside the serial queue. Every writer gets fresh admission
  * against a verified tip, even if its sibling is still generating from an older one. */
 import type { Assignment } from '../agents/investigator/proposal.ts';
 import type { TaskContext, Progress } from './task-save.ts';
 import type { TaskRun, Delta } from './task-host.ts';
-import { parallelAllowed, type Schedule } from './task-parallel-host.ts';
+import { parallelAllowed, type ParallelPolicy, type Schedule } from './task-parallel-host.ts';
 import { generate } from './task-assignment.ts';
 import { createCheckout } from './task-assignment-worktree.ts';
 import { reserveScope } from './task-assignment-scope.ts';
@@ -31,7 +34,32 @@ interface Finished {
   readonly merge?: (delta: Delta) => Promise<Progress>;
   readonly delta?: Delta;
 }
-export function scheduledRun(ctx: TaskContext, start: Progress, parent: TaskRun, plan: Schedule): TaskRun {
+export function scheduleBudget(
+  ctx: TaskContext,
+  plan: Schedule,
+  saved?: number,
+): {
+  revision: string;
+  slots: number;
+  deadline: number;
+  calls: number;
+  rules: { id: string; expected: ReturnType<NonNullable<ParallelPolicy['outstanding']>> }[];
+  checks: ReturnType<typeof checkedPolicy>;
+} {
+  const policy = ctx.host.assignment?.parallel;
+  const host = ctx.host.verification;
+  ensure(policy && host && parallelAllowed(ctx.host));
+  const checks = checkedPolicy(host);
+  const slots = Math.min(2, policy.slots ?? 2);
+  const timeout = policy.timeoutMs ?? plan.assignments.length * (75000 + checks.checks.length * checks.timeoutMs);
+  ensure(Number.isSafeInteger(slots) && slots > 0 && Number.isSafeInteger(timeout) && timeout > 0 && timeout <= 2147483647);
+  const deadline = saved ?? Date.now() + timeout;
+
+  ensure(Number.isSafeInteger(deadline) && deadline > Date.now() && deadline <= Date.now() + timeout);
+  const rules = plan.assignments.map(item => ({ id: item.id, expected: structuredClone(policy.outstanding?.(item)) }));
+  return { revision: plan.revision, slots, deadline, calls: policy.maxCalls, rules, checks };
+}
+export function scheduledRun(ctx: TaskContext, start: Progress, parent: TaskRun, plan: Schedule, recovered?: Continuation): TaskRun {
   let done = false;
   return {
     scope: parent.scope,
@@ -39,15 +67,11 @@ export function scheduledRun(ctx: TaskContext, start: Progress, parent: TaskRun,
     authorize: (event, delta) => parallelAllowed(ctx.host) && parent.authorize(event, delta),
     async run({ events }) {
       const policy = ctx.host.assignment?.parallel;
-      const host = ctx.host.verification;
-      ensure(policy && host && parallelAllowed(ctx.host));
-      const checks = checkedPolicy(host);
-      const slots = Math.min(2, policy.slots ?? 2);
-      const timeout = policy.timeoutMs ?? plan.assignments.length * (75000 + checks.checks.length * checks.timeoutMs);
-      ensure(Number.isSafeInteger(slots) && slots > 0 && Number.isSafeInteger(timeout) && timeout > 0 && timeout <= 2147483647);
-      const deadline = Date.now() + timeout;
-      const waiting = new Set(plan.assignments);
-      const accepted = new Set<string>();
+      ensure(policy);
+      const budget = scheduleBudget(ctx, plan, recovered?.deadline);
+      const { slots, deadline, rules, checks } = budget;
+      const accepted = new Set(recovered?.accepted);
+      const waiting = new Set(plan.assignments.filter(a => !accepted.has(a.id)));
       const running = new Map<Assignment, Promise<Finished>>();
       const serial = serialQueue();
       let tip = start;
@@ -61,9 +85,17 @@ export function scheduledRun(ctx: TaskContext, start: Progress, parent: TaskRun,
         ctx.activity?.update({ sequence: ++sequence, rows });
       }
       const ready = () => !closed && Date.now() < deadline && parallelAllowed(ctx.host);
-      const rules = plan.assignments.map(item => ({ id: item.id, expected: structuredClone(policy.outstanding?.(item)) }));
-      const budget = { revision: plan.revision, slots, deadline, calls: policy.maxCalls, rules, checks };
-      await publishRecord(ctx.location.folder, 'schedule.json', JSON.stringify(budget));
+      if (!recovered) await publishRecord(ctx.location.folder, 'schedule.json', JSON.stringify(budget));
+      ensure(ready() && policy.permitTransition?.('scheduled') !== false);
+      if (recovered?.pending) {
+        const { name, proof, tree, merged } = recovered.pending;
+        if (merged) {
+          await events.batch(merged);
+          tip = (await readHistory(ctx)).progress;
+        }
+        ensure(ready() && tip.tree === tree && !tip.paused);
+        await acknowledgeIntegration(ctx.location.folder, name, proof, tip);
+      }
       async function dispatch(assignment: Assignment) {
         const base = tip;
         const { id, objective } = assignment;
@@ -92,7 +124,7 @@ export function scheduledRun(ctx: TaskContext, start: Progress, parent: TaskRun,
         const ordinal = plan.assignments.length - waiting.size + 1;
         ensure(ready() && ordinal <= budget.calls);
         await publishRecord(ctx.location.folder, lease.name + '.dispatch.json', JSON.stringify({ turn, ordinal, schedule: digest(budget), scope: ownership.revision }));
-        ensure(ready());
+        ensure(ready() && policy?.permitTransition?.('dispatch') !== false);
         const expected = rules.find(r => r.id === id)?.expected;
         Object.freeze(writer.ownership);
         const merge = (delta: Delta) => integrate(ctx, { base, tip, assignment, lease, ownership, delta, plan, checks, expected, events, run, ready });
@@ -106,6 +138,13 @@ export function scheduledRun(ctx: TaskContext, start: Progress, parent: TaskRun,
         );
         activity();
       }
+      const finish = offerStop(
+        ctx.location.folder,
+        () => {
+          closed = true;
+        },
+        serial,
+      );
       try {
         while (waiting.size || running.size) {
           while (running.size < slots && plan.assignments.length - waiting.size < budget.calls) {
@@ -118,13 +157,15 @@ export function scheduledRun(ctx: TaskContext, start: Progress, parent: TaskRun,
           if (!running.size || !ready()) throw new CheckHold('runner-unavailable');
           const { assignment, delta, merge } = await Promise.race(running.values());
           running.delete(assignment);
-          if (!delta || !merge) throw new CheckHold('runner-unavailable');
+          if (!ready() || !delta || !merge) throw new CheckHold('runner-unavailable');
           activity(true);
           tip = await serial(() => merge(delta));
           accepted.add(assignment.id);
         }
+        ensure(ready());
         done = true;
       } finally {
+        finish();
         closed = true;
         await Promise.allSettled(running.values());
         await serial(async () => undefined);

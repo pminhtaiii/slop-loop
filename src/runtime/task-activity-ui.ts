@@ -12,11 +12,14 @@ function compactActivity(status,post,signal) {
  const problem=el('div');
  problem.setAttribute('role','alert');
  problem.hidden=true;
- status.before(fold,problem);
+ const stop=el('button',tr('Stop repair','Dừng sửa lỗi'));
+ stop.type='button';
+ stop.hidden=true;
+ status.before(fold,problem,stop);
  let selected, timer, running=false, version=0, previous;
  function reset(taskId){
   if(taskId!==selected){
-   fold.hidden=true;
+   stop.hidden=fold.hidden=true;
    problem.hidden=true;
    fold.open=false;
    previous=null;
@@ -35,6 +38,18 @@ function compactActivity(status,post,signal) {
     const value=await post('activity',{taskId:selected,activity:locale});
     if(run!==version||signal.aborted||locale!==lang.value)return;
     follow=value.watch;
+    stop.textContent=tr('Stop repair','Dừng sửa lỗi');
+    stop.hidden=!running||!value.stop;
+    stop.onclick=async()=>{
+      if(run!==version||signal.aborted||!running||!value.stop)return;
+      stop.disabled=true;
+      try{
+       const result=await post('progress',{taskId:selected,stop:value.stop});
+       if(run===version&&result.status==='stopped')stop.hidden=true;
+      }catch{
+       if(run===version)status.textContent=tr('Stop unconfirmed. Reopen to check saved work.','Chưa xác nhận dừng. Mở lại để kiểm tra.');
+      }finally{stop.disabled=false;}
+    };
     const key=JSON.stringify(value);
     if(previous===key)return;
     previous=key;
@@ -63,7 +78,7 @@ function compactActivity(status,post,signal) {
  lang.addEventListener('change',()=>{fold.hidden=problem.hidden=true;previous=null;refresh()},{signal});
  return {
   watch(id){reset(id);running=true;refresh()},
-  finish(){running=false;refresh()},
+  finish(){running=false;stop.hidden=true;refresh()},
   restore(id){reset(id);running=false;refresh()}
  };
 }

@@ -1,3 +1,5 @@
+import { exists } from './task-cleanup.ts';
+import { join } from 'node:path';
 import { checkBudgets, exhausted, paused, workflow } from './task-journal.ts';
 import { evaluate } from './task-comparison.ts';
 import { randomUUID } from 'node:crypto';
@@ -26,6 +28,7 @@ export async function verifyRepair(
     last = handoff ? start : await execute(ctx, run, start);
   for (;;) {
     ensure(!last.paused);
+    if (exists(join(ctx.location.folder, 'schedule.json'))) ensure(ctx.host.review && !exists(join(ctx.location.folder, 'schedule-stopped.json')));
     const state = workflow(run.state());
     checkBudgets(last.budgets, state.budgets);
     ensure(!paused(state) && !exhausted(state.budgets));

@@ -52,7 +52,11 @@ export function liveInvestigator(host: Authority, key: string, send: typeof fetc
     },
   };
 }
-function planRecord(ctx: TaskContext, proposal: Proposal, evidenceRef: string) {
+export function planRecord(
+  ctx: TaskContext,
+  proposal: Proposal,
+  evidenceRef: string,
+): { proposal: Proposal; evidenceRef: string; revision: string; view: { status: 'plan-approval'; taskId: string; binding: string; fixPlan: Proposal['fixPlan']; failed: string; checks: string[] } } {
   const { taskId, owner } = ctx.location;
   const { tree, binding: capture } = ctx.setup.intent;
   const { investigator, verification } = ctx.host;
