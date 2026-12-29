@@ -1,5 +1,7 @@
 /** Only the trusted workflow owner supplies authorization, state and execution.
  * Its isolated runner sees admitted files and can propose deltas, never a Git path. */
+import type { Fix } from '../agents/investigator/proposal.ts';
+import type { Investigator } from './task-investigation.ts';
 export type TaskFiles = Readonly<Record<string, string>>;
 export type Delta = Readonly<Record<string, string | null>>;
 export interface Workflow {
@@ -28,7 +30,13 @@ export interface TaskRun {
 import type { RetirementHost } from './task-delivery.ts';
 import type { TaskReviewHost } from './task-review-host.ts';
 import type { CorrectionOwner } from './task-review-assignment.ts';
+export interface ApprovedInvestigation {
+  readonly fixPlan: Fix;
+  readonly evidenceRef: string;
+  readonly binding: string;
+}
 export interface TaskHost {
+  readonly investigator?: Investigator;
   readonly correction?: CorrectionOwner;
   readonly review?: TaskReviewHost;
   readonly retirement?: RetirementHost;
@@ -37,7 +45,7 @@ export interface TaskHost {
   readonly maxDirtyMs?: number;
   schedule?(milliseconds: number, save: () => Promise<void>): () => void;
   /** Undefined confirms refusal without effects. Throw if admission is uncertain. */
-  admit(taskId: string, projectId: string): Promise<TaskRun | undefined>;
+  admit(taskId: string, projectId: string, approved?: ApprovedInvestigation): Promise<TaskRun | undefined>;
   /** Fresh, side-effect-free permission and evidence check. Restore the exact next step only. */
   resume?(checkpoint: { readonly taskId: string; readonly projectId: string; readonly tree: string; readonly operationId: string; readonly state: Workflow }): Promise<TaskRun | undefined>;
 }

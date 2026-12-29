@@ -1,3 +1,4 @@
+import { proposeInvestigation } from './task-investigation.ts';
 import { exhausted } from './task-journal.ts';
 import { readRegular } from './project-source.ts';
 import type { TaskHost, TaskRun } from './task-host.ts';
@@ -12,7 +13,10 @@ import { admitRepository } from './task-admission.ts';
 
 /** The exclusive admission record also survives process death. Only recovery
  * may advance an interrupted task. A duplicate start never re-enters the host. */
-export async function startRun(input: Omit<TaskContext, 'host'>, bind: () => TaskHost | undefined): Promise<{ status: 'denied' } | { status: 'saved'; sequence: number }> {
+export async function startRun(
+  input: Omit<TaskContext, 'host'>,
+  bind: () => TaskHost | undefined,
+): Promise<Awaited<ReturnType<typeof proposeInvestigation>> | { status: 'denied' } | { status: 'saved'; sequence: number }> {
   const { location, setup, project } = input;
   const { intent } = setup;
   ensure((await readdir(location.folder)).every(name => ['intent.json', 'ready.json', 'work'].includes(name)));
@@ -34,6 +38,7 @@ export async function startRun(input: Omit<TaskContext, 'host'>, bind: () => Tas
   const baseline: Progress = { sequence: 0, commit: intent.commit, tree: intent.tree, input: intent.input };
   const progress = await save(ctx, run, baseline, 'admitted', {});
   ensure(!progress.paused && progress.budgets && !exhausted(progress.budgets));
+  if (host.investigator) return proposeInvestigation(ctx, progress);
   return runAndVerify(ctx, run, progress, true);
 }
 

@@ -1,5 +1,6 @@
 /** One non-streaming Groq request for one admitted role. Never replay unknown effects. */
 import type { ModelPortV02, ProviderRequest, ProviderUsage, SourceEvidence, TaskState } from '../contracts/foundation/uc03.ts';
+import { investigatorPrompt } from '../agents/investigator/prompt.ts';
 import { computeContextDigest } from '../foundation/model.ts';
 import { isObj, only } from './workspace-ui-repair-request.ts';
 import { remember, type Session } from './task-live-sessions.ts';
@@ -54,7 +55,7 @@ async function readReply(response: Response): Promise<unknown> {
   }
 }
 
-export function provider(host: Authority, key: string, send: typeof fetch, session?: Session): ModelPortV02 {
+export function provider(host: Authority, key: string, send: typeof fetch, session?: Session, includeFix = false): ModelPortV02 {
   return {
     provenance: 'real',
     async propose(state, evidence, request) {
@@ -65,12 +66,14 @@ export function provider(host: Authority, key: string, send: typeof fetch, sessi
         role,
         session,
         goal: state.goal,
+        ...(role === 'investigator' ? { failure: state.taskContext?.observedBehavior, check: host.scope.test } : {}),
         source: host.scope.source,
+        ...(includeFix && role === 'coder' && state.plan && request.purpose === 'propose-patch' ? { approvedFix: { diagnosis: state.plan.diagnosis, strategy: state.plan.strategy } } : {}),
         files: evidence.map(({ path, boundedExcerpt }) => ({ path, text: boundedExcerpt })),
         findings: state.reviewFindings,
       };
       const messages = [
-        { role: 'system', content: role === 'coder' ? coderPrompt : reviewPrompt },
+        { role: 'system', content: role === 'investigator' ? investigatorPrompt : role === 'coder' ? coderPrompt : reviewPrompt },
         { role: 'user', content: JSON.stringify(user) },
       ];
       // Count every message byte (including restored turns) with room for the pinned chat template.
@@ -79,7 +82,7 @@ export function provider(host: Authority, key: string, send: typeof fetch, sessi
       if (!fits) return { outcome: 'denied' };
       let observedUsage: ProviderUsage | undefined;
       try {
-        if (role !== 'coder') remember(host, request, role, evidence);
+        if (role !== 'coder' && role !== 'investigator') remember(host, request, role, evidence);
         const response = await send('https://api.groq.com/openai/v1/chat/completions', {
           method: 'POST',
           redirect: 'error',

@@ -3,7 +3,8 @@ import type { ProjectLibrary, ProjectOptions } from './project-library.ts';
 import { idOf, only, readBody, sendJson } from './workspace-ui-repair-request.ts';
 import { taskLocation, loadSetup, digest } from './task-state.ts';
 import { withTaskLock } from './task-lock.ts';
-import { startRun } from './task-runtime.ts';
+import { decidePlan } from './task-investigation.ts';
+import { startRun, runAndVerify } from './task-runtime.ts';
 import { containsCredential } from './project-source.ts';
 
 export async function progressRoute(req: IncomingMessage, res: ServerResponse, library: ProjectLibrary, options: ProjectOptions): Promise<void> {
@@ -12,7 +13,7 @@ export async function progressRoute(req: IncomingMessage, res: ServerResponse, l
   const taskId = idOf(body.taskId),
     caller = req.headers['x-studio-caller'] ?? '';
   const { taskPipeline } = options;
-  const fields = taskPipeline ? ['selection', 'taskId', 'instruction', 'receipt'] : ['selection', 'taskId'];
+  const fields = taskPipeline ? ['selection', 'taskId', 'instruction', 'receipt', 'decision', 'binding'] : ['selection', 'taskId'];
   if (req.method !== 'POST' || req.url !== '/api/conversations/projects/progress' || !only(body, fields) || !taskId || typeof caller !== 'string' || typeof body.selection !== 'string')
     return sendJson(res, 400, { ok: false, error: 'INVALID_INPUT' });
   const current = () => library.resolve(req, body.selection);
@@ -35,6 +36,16 @@ export async function progressRoute(req: IncomingMessage, res: ServerResponse, l
     if (start && digest(instruction) !== start.instruction) return sendJson(res, 200, { ok: true, result: { status: 'denied', reason: 'instruction-changed' } });
     bind = () => taskPipeline.bind({ instruction, taskId, projectId: project.id, binding, tree, owner: location.owner });
   }
-  const result = await withTaskLock(location.folder, () => startRun(context, bind));
+  const result = await withTaskLock(location.folder, async () => {
+    if (!('decision' in body || 'binding' in body)) return startRun(context, bind);
+    const { decision, binding, instruction } = body;
+    const host = bind();
+    if (!host?.investigator || typeof instruction !== 'string' || typeof binding !== 'string' || (decision !== 'approve' && decision !== 'reject' && decision !== 'clarify'))
+      return { status: 'denied' };
+    const ctx = { ...context, host };
+    const result = await decidePlan(ctx, instruction, binding, decision);
+    if ('status' in result) return result;
+    return runAndVerify(ctx, result.run, result.progress);
+  });
   sendJson(res, 200, { ok: true, result });
 }

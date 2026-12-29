@@ -1,6 +1,6 @@
 /** Compose host-registered repair capabilities only. Browser input supplies no scope, budget or command. */
 import type { ProjectOptions } from './project-library.ts';
-import type { TaskRun, TaskHost, Workflow } from './task-host.ts';
+import type { TaskRun, TaskHost, Workflow, ApprovedInvestigation } from './task-host.ts';
 import type { TaskIdentity, TaskInstruction } from './task-instruction.ts';
 import type { VerificationHost } from './task-verify-host.ts';
 import { edit, type TaskCoder } from './task-coder.ts';
@@ -13,13 +13,14 @@ export interface RepairPlan extends TaskCoder, Pick<TaskRun, 'scope' | 'authoriz
 }
 type Checkpoint = Parameters<NonNullable<TaskHost['resume']>>[0];
 export interface RepairOwner {
+  readonly investigator?: TaskHost['investigator'];
   readonly correction?: TaskHost['correction'];
   readonly review?: TaskHost['review'];
   readonly released: boolean;
   /** Only the registered isolated runner may execute owner-approved recipes on the supplied files. */
   readonly verification: VerificationHost;
   /** Bind the plan to this instruction and tree. Only an effect-free refusal may return undefined. */
-  admit(request: TaskInstruction): Promise<RepairPlan | undefined>;
+  admit(request: TaskInstruction, approved?: ApprovedInvestigation): Promise<RepairPlan | undefined>;
   /** Revalidate the saved operation and return only its current check authority. No provider or patch capability. */
   resumeChecks?(checkpoint: Checkpoint): Promise<Pick<TaskRun, 'scope' | 'state' | 'authorize'> | undefined>;
 }
@@ -57,13 +58,14 @@ function bind(owners: RepairOwners, identity: TaskIdentity, instruction?: string
       return released();
     },
     verification,
+    ...(owner.investigator ? { investigator: owner.investigator } : {}),
     ...(owner.correction ? { correction: owner.correction } : {}),
     ...(owner.review ? { review: owner.review } : {}),
     ...(owner.resumeChecks && instruction === undefined ? { resume } : {}),
-    async admit(taskId, projectId) {
+    async admit(taskId, projectId, approved) {
       if (!instruction || taskId !== identity.taskId || projectId !== identity.projectId || !released()) return;
       const request = Object.freeze({ ...identity, instruction });
-      const plan = await owner.admit(request);
+      const plan = await owner.admit(request, approved);
       if (!plan) return;
       let next = 'coder';
       const state = () => workflow({ ...plan.state(), next });

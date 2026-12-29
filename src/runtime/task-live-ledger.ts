@@ -40,6 +40,7 @@ export function reserve(host: Authority, request: ProviderRequest, role: string,
   return ledger(host, db => {
     if (
       request.purpose !== 'propose-patch' &&
+      !(role === 'investigator' && request.purpose === 'propose-plan') &&
       !db.prepare("SELECT request FROM calls WHERE task=? AND role='coder' AND approval=? AND status='observed' AND input>0 AND output>0").get(host.id.taskId, host.approval)
     )
       return false;

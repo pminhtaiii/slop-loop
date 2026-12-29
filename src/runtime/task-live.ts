@@ -1,3 +1,4 @@
+import { liveInvestigator } from './task-investigation.ts';
 import { join } from 'node:path';
 import { publishRecord } from './task-durable.ts';
 import { hasSavedCoderTurn } from './task-live-ledger.ts';
@@ -34,6 +35,7 @@ export function liveOwners(directory: string, env: Record<string, string | undef
       return {
         released: true,
         review: review(host, key, send),
+        ...(env.STUDIO_INVESTIGATOR === '1' ? { investigator: liveInvestigator(host, key, send) } : {}),
         correction: {
           limit: Math.max(0, Math.floor(scope.calls / 3) - 1),
           permitted: a =>
@@ -52,11 +54,12 @@ export function liveOwners(directory: string, env: Record<string, string | undef
           if (!host.current() || checkpoint.taskId !== id.taskId || checkpoint.projectId !== id.projectId || !checkpoint.state.evidence.includes(host.approval) || !hasSavedCoderTurn(host)) return;
           return { scope: [scope.source], state: () => checkpoint.state, authorize: (_, delta) => host.current() && !Object.keys(delta).length };
         },
-        async admit(request) {
+        async admit(request, approved) {
           if (request.instruction !== scope.instruction || !host.current()) return;
-          const plan = coderPlan(host, key, send);
+          if (approved && env.STUDIO_INVESTIGATOR !== '1') return;
+          const plan = coderPlan(host, key, send, undefined, approved);
           const { taskId, owner, projectId, tree, binding } = id;
-          await publishRecord(join(directory, 'tasks', taskId), 'live-owner.json', JSON.stringify({ taskId, owner, projectId, tree, binding }));
+          if (!approved) await publishRecord(join(directory, 'tasks', taskId), 'live-owner.json', JSON.stringify({ taskId, owner, projectId, tree, binding }));
           return plan;
         },
         verification: {

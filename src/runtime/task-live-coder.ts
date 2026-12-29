@@ -1,3 +1,4 @@
+import type { ApprovedInvestigation } from './task-host.ts';
 import { computeCanonicalSha256, type TaskState } from '../contracts/foundation/uc03.ts';
 import { computeFileDigest } from '../foundation/docker-workspace-policy.ts';
 import { computeContextDigest } from '../foundation/model.ts';
@@ -13,12 +14,16 @@ async function denied(): Promise<never> {
   throw Error('Direct access denied');
 }
 
-export function coderPlan(host: Authority, key: string, send: typeof fetch, findings?: TaskState['reviewFindings']): RepairPlan {
+export function coderPlan(host: Authority, key: string, send: typeof fetch, findings?: TaskState['reviewFindings'], investigation?: ApprovedInvestigation): RepairPlan {
   const { source } = host.scope;
   return {
     scope: [source],
     authorize: (_, delta) => host.current() && Object.keys(delta).every(path => path === source && typeof delta[path] === 'string'),
-    state: () => ({ approval: null, evidence: [host.approval], budgets: [{ name: 'corrections', limit: 4, consumed: 0, reserved: 0 }] }),
+    state: () => ({
+      approval: investigation ? { id: 'plan', status: 'approved', binding: investigation.binding } : null,
+      evidence: [host.approval, ...(investigation ? [investigation.evidenceRef] : [])],
+      budgets: [{ name: 'corrections', limit: 4, consumed: 0, reserved: 0 }],
+    }),
     async turn(files) {
       const revision = computeCanonicalSha256(
         Object.entries(files)
@@ -26,7 +31,7 @@ export function coderPlan(host: Authority, key: string, send: typeof fetch, find
           .sort()
           .join(''),
       );
-      const plan = approved(host, revision, findings ? 'Repair' : 'Patch', findings);
+      const plan = approved(host, revision, findings ? 'Repair' : 'Patch', findings, investigation);
       const { state, task } = plan;
       const evidence = Object.entries(admittedFiles(host.scope, files)).map(([path, boundedExcerpt]) => ({ path, revisionDigest: revision, boundedExcerpt, resultCount: 1, truncated: false }));
       const operation = digest([task.taskId, 'coder', findings?.reviewId ?? null]);
@@ -34,7 +39,7 @@ export function coderPlan(host: Authority, key: string, send: typeof fetch, find
       if (!admission) return;
       // Input evidence is supplied in full. There is no repository tool loop or direct write capability.
       const agent = createCoderAgentV02({
-        model: provider(host, key, send),
+        model: provider(host, key, send, undefined, Boolean(investigation)),
         repository: { provenance: 'real', listDir: denied, readFile: denied, searchCode: denied, applyPatch: denied, runCommand: denied, runTests: denied, inspectDiff: denied },
         budget: { maxModelCalls: 1, maxActiveMs: 75000, maxRepairs: 1, maxReplans: 0 },
       });

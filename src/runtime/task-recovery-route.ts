@@ -1,3 +1,4 @@
+import { pendingPlan } from './task-investigation.ts';
 import { retire } from './task-retire.ts';
 import { readLocalDelivery, receiptName } from './task-delivery-receipt.ts';
 import { exists } from './task-cleanup.ts';
@@ -55,6 +56,10 @@ export async function recoveryRoute(req: IncomingMessage, res: ServerResponse, l
     const restored = options.taskPipeline ? restoreTask(options.taskPipeline, location, project.id, setup) : host;
     if (!restored) return { status: 'held', reason: 'permission' };
     const ctx = { location, setup, project, current, host: restored };
+    if (!continuing && restored.investigator && typeof body.selection === 'string' && (!setup.intent.start || options.localDelivery?.permitted() === true)) {
+      const pending = await pendingPlan(ctx);
+      if (pending) return { ...pending, receipt: library.taskReceipt(body.selection, taskId, setup.intent.binding), instruction: restored.investigator.instruction };
+    }
     return continuing && revision ? resume(ctx, revision) : recover(ctx, inspecting ? undefined : options);
   });
   sendJson(res, 200, { ok: true, result });

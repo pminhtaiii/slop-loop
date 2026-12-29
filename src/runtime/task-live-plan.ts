@@ -1,19 +1,39 @@
 /** The operator's approved instruction and exact capture are the authority for this single-file plan. */
+import type { ApprovedInvestigation } from './task-host.ts';
 import { computeCanonicalSha256 as hash, computeCheckSetDigest, validateBugTask, type BugTask, type TaskState, type VerificationAuthoritySnapshotV02 } from '../contracts/foundation/uc03.ts';
 import { FREE_GROQ } from '../contracts/foundation/free-groq.ts';
 import type { Authority } from './task-live-config.ts';
 import { ensure } from './task-state.ts';
 import { currentPlanBindingDigest } from '../uc03/graph-validation.ts';
 
-export interface Approved {
+export interface Diagnostic {
   task: BugTask;
   state: TaskState;
   owner: VerificationAuthoritySnapshotV02;
+}
+export interface Approved extends Diagnostic {
   decision: string;
   binding: string;
 }
-export function approved(host: Authority, revision: string, node: 'Patch' | 'Repair' | 'Review', findings?: TaskState['reviewFindings']): Approved {
-  const { scope, id, approval } = host;
+export function diagnostic(host: Authority, revision: string, evidenceRef: string): Diagnostic {
+  return liveState(host, revision, 'Investigate', 'diagnostic-' + host.approval.slice(0, 32), [evidenceRef]);
+}
+export function approved(host: Authority, revision: string, node: 'Patch' | 'Repair' | 'Review', findings?: TaskState['reviewFindings'], investigation?: ApprovedInvestigation): Approved {
+  const decision = 'plan-' + (investigation?.binding ?? host.approval).slice(0, 32);
+  const evidenceRefs = investigation ? [host.approval, investigation.evidenceRef] : [host.approval];
+  const base = liveState(host, revision, node, decision, evidenceRefs, findings, investigation);
+  return { ...base, decision, binding: currentPlanBindingDigest(base.task, base.state) };
+}
+function liveState(
+  host: Authority,
+  revision: string,
+  node: 'Investigate' | 'Patch' | 'Repair' | 'Review',
+  decision: string,
+  evidenceRefs: string[],
+  findings?: TaskState['reviewFindings'],
+  investigation?: ApprovedInvestigation,
+): Diagnostic {
+  const { scope, id } = host;
   ensure(host.current() && scope.approved && scope.tree === id.tree);
   const { taskId, projectId } = id,
     runId = 'studio-' + taskId.slice(0, 32);
@@ -34,7 +54,6 @@ export function approved(host: Authority, revision: string, node: 'Patch' | 'Rep
     configVersion: '1',
   };
   ensure(validateBugTask(task).ok);
-  const decision = 'plan-' + approval.slice(0, 32);
   const state: TaskState = {
     schemaVersion: '0.1.0',
     stateVersion: 1,
@@ -50,23 +69,27 @@ export function approved(host: Authority, revision: string, node: 'Patch' | 'Rep
     node,
     planVersion: 1,
     replanCount: 0,
-    plan: {
-      planVersion: 1,
-      diagnosis: task.observedBehavior,
-      suspectedCauseLocations: [scope.source],
-      strategy: scope.instruction,
-      scopedChanges: [scope.source],
-      strategyDigest: hash(scope),
-      checkSetDigest: computeCheckSetDigest(task.requiredChecks),
-      decisionRef: decision,
-      baselineRef: id.tree,
-      evidenceRefs: [approval],
-    },
+    ...(node === 'Investigate'
+      ? {}
+      : {
+          plan: {
+            planVersion: 1,
+            diagnosis: investigation?.fixPlan.diagnosis ?? task.observedBehavior,
+            suspectedCauseLocations: [scope.source],
+            strategy: investigation?.fixPlan.strategy ?? scope.instruction,
+            scopedChanges: [scope.source],
+            strategyDigest: hash(investigation?.fixPlan.strategy ?? scope),
+            checkSetDigest: computeCheckSetDigest(task.requiredChecks),
+            decisionRef: decision,
+            baselineRef: id.tree,
+            evidenceRefs,
+          },
+        }),
     changedPaths: [],
-    evidenceRefs: [approval],
+    evidenceRefs,
     risks: [],
-    nextAction: node,
-    approvalDecisionRefs: [decision],
+    nextAction: node === 'Investigate' ? 'propose-fix-plan' : node,
+    approvalDecisionRefs: node === 'Investigate' ? [] : [decision],
     ...(findings ? { reviewFindings: findings, reviewRefs: [findings.reviewId], latestReviewRef: findings.reviewId } : {}),
   };
   const owner: VerificationAuthoritySnapshotV02 = {
@@ -82,5 +105,5 @@ export function approved(host: Authority, revision: string, node: 'Patch' | 'Rep
     holdRef: null,
     activeClaimId: null,
   };
-  return { task, state, owner, decision, binding: currentPlanBindingDigest(task, state) };
+  return { task, state, owner };
 }
