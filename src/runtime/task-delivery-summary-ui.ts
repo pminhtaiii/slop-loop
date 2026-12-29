@@ -26,6 +26,9 @@ function localDeliverySummary(panel,value,tr){
       const fixed=reports.flatMap(report=>report.dispositions||[]).filter(item=>item.resolution==='resolved');
       sentences.push(tr('Correction rounds before final review: ','Số vòng sửa trước đánh giá cuối: ')+value.corrections+'.');
       if(fixed.length)sentences.push(tr('Review findings resolved: ','Số vấn đề đã giải quyết: ')+fixed.length+'.');
+      for(const item of (value.resolved||[]).slice(0,3)){
+        sentences.push(tr('Reviewers marked this issue resolved at ','Người đánh giá đã xác nhận khắc phục tại ')+item.file+':'+item.line+' — '+item.message);
+      }
     }
     if(value.unrelated.length)sentences.push(tr('Unrelated baseline failures remain.','Vẫn còn lỗi ban đầu không liên quan.'));
     if(value.assessment.omitted.length)sentences.push(tr('Review coverage was limited.','Phạm vi đánh giá có giới hạn.'));
@@ -41,6 +44,7 @@ function localDeliverySummary(panel,value,tr){
     const row=content=>text(details,'div',content);
     row(value.source+' · '+value.parent+' → '+value.commit);
     for(const change of changes)row(change.kind+' '+change.path);
+    for(const item of value.resolved||[])row(tr('Resolved · ','Đã khắc phục · ')+item.file+':'+item.line+' · '+item.message);
     row(tests+' — '+counts);
     for(const failure of value.unrelated)row(tr('Unrelated baseline failure · ','Lỗi ban đầu không liên quan · ')+failure);
     for(const report of reports){

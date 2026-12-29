@@ -10,12 +10,28 @@ import { digest, ensure } from './task-state.ts';
 import type { TaskContext } from './task-save.ts';
 import { exhausted } from './task-journal.ts';
 import type { ProjectOptions } from './project-library.ts';
+import { isObj } from './workspace-ui-repair-request.ts';
+import { decisionName, receiptName, maxIntent, acknowledgment } from './task-delivery-receipt.ts';
 
 interface Choice {
   readonly decision: 'approve' | 'reject';
   readonly binding: string;
 }
-async function proposal(ctx: TaskContext) {
+
+async function divergence(ctx: TaskContext, previous?: string): Promise<boolean> {
+  if (previous !== undefined) {
+    // Reconstruct the approved disclosure. The entire intent is compared before reconciliation.
+    const value: unknown = JSON.parse(previous);
+    ensure(isObj(value) && isObj(value.offer) && typeof value.offer.diverged === 'boolean');
+    return value.offer.diverged;
+  }
+  const observed = await ctx.current();
+  ensure(observed);
+  const capture = await snapshot(observed).catch(() => undefined);
+  return !capture || digest(capture.input) !== ctx.setup.intent.start?.checkout;
+}
+
+async function proposal(ctx: TaskContext, previous?: string) {
   const { location, project, setup } = ctx;
   const { input, start } = setup.intent;
   ensure(start);
@@ -28,6 +44,7 @@ async function proposal(ctx: TaskContext) {
     taskId: location.taskId,
     projectId: project.id,
     source: start.source,
+    diverged: await divergence(ctx, previous),
     ...(start.previous ? { previous: start.previous } : {}),
     branch: start.branch,
     parent: input.head,
@@ -46,29 +63,29 @@ async function proposal(ctx: TaskContext) {
     unrelated: review.unrelated,
     assessment: review.assessment,
     corrections: history.verifications.length - 1,
+    ...(evidence.resolved.length ? { resolved: evidence.resolved } : {}),
   };
   const binding = digest([location.owner, setup.intent.binding, verified.receipt, value]);
   return { plan, offer: { ...value, binding }, current, verified };
 }
 export type Offer = Awaited<ReturnType<typeof proposal>>['offer'];
-type Result = ({ status: 'delivered' | 'delivery-approval'; diverged: boolean } & Offer) | { status: 'rejected' };
-import { decisionName, receiptName, maxIntent, acknowledgment } from './task-delivery-receipt.ts';
+type Result = ({ status: 'delivered' | 'delivery-approval' } & Offer) | { status: 'rejected' };
 
+/** Under the task lock, require a fresh approval matching the disclosed checkout state.
+ * Rejection persists. An interrupted approval may acknowledge the exact final effect only,
+ * never repeat the branch update or reinterpret a subsequent developer edit. */
 export async function deliver(ctx: TaskContext, options: ProjectOptions, choice?: Choice): Promise<Result> {
   const { project, location } = ctx;
   const { folder } = location;
   const policy = options.localDelivery;
-  const { plan, offer, current, verified } = await proposal(ctx);
+  const previous = (await readRegular(folder, decisionName, maxIntent))?.toString();
+  const { plan, offer, current, verified } = await proposal(ctx, previous);
   const allowed = () => ensure(options.taskSetup !== false && options.localDelivery === policy && policy?.permitted() === true && current());
   allowed();
   ensure(!choice || choice.binding === offer.binding);
-  const observed = await ctx.current();
-  ensure(observed);
-  const capture = await snapshot(observed).catch(() => undefined);
-  const diverged = !capture || digest(capture.input) !== ctx.setup.intent.start?.checkout;
   const intent = (decision: Choice['decision']) => JSON.stringify({ owner: location.owner, identity: project.identity, decision, offer });
   ensure(Buffer.byteLength(intent('approve')) <= maxIntent);
-  const previous = (await readRegular(folder, decisionName, maxIntent))?.toString();
+
   const receipt = acknowledgment(offer, intent('approve'));
   const saved = (await readRegular(folder, receiptName))?.toString();
   if (previous === intent('reject')) {
@@ -82,7 +99,7 @@ export async function deliver(ctx: TaskContext, options: ProjectOptions, choice?
     ensure(!saved);
     await target(ctx, offer.parent);
     allowed();
-    if (!choice) return { ...offer, status: 'delivery-approval', diverged };
+    if (!choice) return { ...offer, status: 'delivery-approval' };
     await publishRecord(folder, decisionName, intent(choice.decision));
     if (choice.decision === 'reject') return { status: 'rejected' };
     allowed();
@@ -101,5 +118,5 @@ export async function deliver(ctx: TaskContext, options: ProjectOptions, choice?
     await publishRecord(folder, receiptName, receipt);
     policy?.checkpoint?.('before-ack');
   }
-  return { ...offer, status: 'delivered', diverged };
+  return { ...offer, status: 'delivered' };
 }

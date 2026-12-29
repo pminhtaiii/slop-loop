@@ -1,0 +1,76 @@
+/** Confirm local destination authority independently of the HTTP transport. */
+import type { Project, ProjectOptions } from './project-library.ts';
+import { readLocalDelivery } from './task-delivery-receipt.ts';
+import { directRef } from './task-refs.ts';
+import { admitRepository } from './task-admission.ts';
+import type { RetirementHost } from './task-delivery.ts';
+import { ensure, loadSetup, type TaskLocation } from './task-state.ts';
+import { restoreTask } from './task-instruction.ts';
+import { retire } from './task-retire.ts';
+
+/** Called only while holding the task lock. The public branch and private verified ref have different parents. */
+export async function retireProjectTask(
+  options: ProjectOptions,
+  location: TaskLocation,
+  project: Project,
+  current: () => Promise<Project | undefined>,
+  discard?: string,
+  deliveredOwner?: RetirementHost,
+): Promise<Record<string, unknown>> {
+  const context = { location, project, current, host: options.taskHost, ...(options.taskPipeline ? { pipeline: options.taskPipeline } : {}) };
+  const offer = await readLocalDelivery(location, project);
+  if (!offer) return retire(context, discard);
+  ensure(discard === undefined);
+  const { taskId, branch, commit, verified } = offer;
+  const destination = { kind: 'local' as const, target: branch };
+  const policy = options.localDelivery;
+  const direct = options.taskHost?.retirement;
+  const pipeline = options.taskPipeline;
+  const setup = pipeline ? await loadSetup(location, project) : undefined;
+  const restored = () => {
+    if (!pipeline || !setup) return;
+    const host = restoreTask(pipeline, location, project.id, setup);
+    ensure(host?.released);
+    return host.retirement;
+  };
+  const original = deliveredOwner ?? restored();
+  // Re-read both authorities on every permission check, including interrupted cleanup.
+  const grants = () => {
+    ensure(options.taskSetup !== false && policy && options.localDelivery === policy && policy.permitted());
+    ensure(options.taskPipeline === pipeline && options.taskHost?.retirement === direct);
+    const owner = restored();
+    ensure(!!owner === !!original);
+    const owners = new Set([direct, original, owner].filter((value): value is RetirementHost => !!value));
+    for (const authority of owners) {
+      const requested = authority.requested(taskId);
+      ensure(requested?.kind === 'local' && requested.target === branch);
+    }
+    ensure(policy.cleanup ? policy.cleanup(taskId, branch, commit) === true : owners.size > 0);
+    return [...owners];
+  };
+  const localRetirement: RetirementHost = {
+    get released() {
+      return grants().every(owner => owner.released === true);
+    },
+    approved: (id, revision) => id === taskId && grants().every(owner => owner.released === true || owner.approved?.(id, revision) === true),
+    requested: id => {
+      grants();
+      return id === taskId ? destination : undefined;
+    },
+    async receipt(id) {
+      ensure(id === taskId);
+      grants();
+      return { taskId, commit: verified, status: 'confirmed', destination, reference: commit };
+    },
+  };
+  const recheck = async () => {
+    const next = await current();
+    ensure(next && next.identity === project.identity);
+    grants();
+    ensure((await readLocalDelivery(location, next))?.binding === offer.binding);
+    ensure((await directRef(await admitRepository(next), branch)) === commit);
+    return next;
+  };
+  await recheck();
+  return retire({ ...context, localRetirement, current: recheck, checkpoint: () => policy?.checkpoint?.('cleanup') });
+}

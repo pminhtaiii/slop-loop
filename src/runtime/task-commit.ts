@@ -1,11 +1,11 @@
-import { lineage } from './task-review-continuity.ts';
+import { lineage, resolvedBlockers } from './task-review-continuity.ts';
 import { confirmReview } from './task-review-journal.ts';
 import { changes, savedCorrection, type Corrected } from './task-review-repair.ts';
 import { squashEvidence } from './task-review-squash.ts';
 import { ready } from './task-review-results.ts';
 /** Only the task feature ref receives a verified commit. Reconcile an exact operation, never replay missing writes. */
 import { assess, reviewBinding, type Checks } from './task-review.ts';
-import type { Assessment } from './task-review-host.ts';
+import type { Assessment, RoleReport } from './task-review-host.ts';
 import { verifyChecks } from './task-attempts.ts';
 import { directRef } from './task-refs.ts';
 import { lstatSync } from 'node:fs';
@@ -78,15 +78,16 @@ async function stored(ctx: TaskContext, history: History, host: VerificationHost
     ensure(!exists(ctx.location.folder, 'review-' + history.progress.sequence + '.start.json') && !exists(ctx.location.folder, 'checked-' + history.operationId + '.json'));
   }
   const bound = assessment !== undefined ? reviewBinding(ctx, history, checked) : undefined;
+  let priorReports: RoleReport[][] = [];
   if (bound) {
     ensure(isObj(assessment) && typeof assessment.binding === 'string' && assessment.binding === bound.binding && Array.isArray(assessment.reports));
-    await lineage(ctx, history, bound.policy);
+    priorReports = (await lineage(ctx, history, bound.policy)).reports;
     await confirmReview(ctx.location.folder, history.progress.sequence, assessment.binding, assessment.reports);
   }
   const current = proposal(ctx, history, host, inputs, checked, { passed, failed, unrelated }, assessment as Assessment | undefined);
   ensure(digest(current) === digest(value));
   await verifyChecks(ctx.location.folder, details.evidence);
-  return { ...current, goal: bound?.policy.task.goal };
+  return { ...current, goal: bound?.policy.task.goal, priorReports };
 }
 /** Inspect a pending proposal without reconciling a commit, recording a decision or retiring work. */
 export async function pendingApproval(ctx: TaskContext, history: History): Promise<{ status: 'approval'; passed: number; failed: number } | undefined> {
@@ -164,6 +165,7 @@ export async function readVerified(ctx: TaskContext): Promise<Awaited<ReturnType
 
 /** Only a complete private verification can authorize an independent local delivery proposal. */
 export async function deliveryEvidence(ctx: TaskContext): Promise<{
+  resolved: ReturnType<typeof resolvedBlockers>;
   history: History;
   inputs: Inputs;
   details: Checks;
@@ -174,7 +176,7 @@ export async function deliveryEvidence(ctx: TaskContext): Promise<{
   ensure(host && ctx.host.review && ctx.setup.intent.start && exists(ctx.location.folder, 'verified.json'));
   const history = await readHistory(ctx);
   const inputs = inputsFor(ctx, history.progress, history.state);
-  const { review, details } = await stored(ctx, history, host, inputs);
+  const { review, details, priorReports } = await stored(ctx, history, host, inputs);
   const assessment = review.assessment;
   ensure(assessment && ready(assessment) && !ctx.host.review.proposedSquash);
   const current = () =>
@@ -189,7 +191,7 @@ export async function deliveryEvidence(ctx: TaskContext): Promise<{
     });
   ensure(current());
   const verified = await reconcile(ctx, history, review);
-  return { history, inputs, details, verified, current };
+  return { history, inputs, details, verified, current, resolved: resolvedBlockers([...priorReports, assessment.reports]) };
 }
 
 async function commit(ctx: TaskContext, history: History, host: VerificationHost, inputs: Inputs, review: Review) {
