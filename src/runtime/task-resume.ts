@@ -58,7 +58,7 @@ export async function recover(ctx: TaskContext, compareCheckout?: ProjectOptions
   const { history: h, acknowledge } = await inspectHistory(ctx);
   if (compareCheckout) await acknowledge?.();
   const reason = await hold(ctx, h);
-  const current = compareCheckout && (await stableInput(ctx.project, ctx.current, compareCheckout));
+  const current = compareCheckout && (await stableInput(ctx.project, ctx.current, compareCheckout, ctx.setup.intent.start ? 'survey' : 'capture'));
   return {
     status: reason ? 'held' : 'recovered',
     reason,
@@ -68,7 +68,7 @@ export async function recover(ctx: TaskContext, compareCheckout?: ProjectOptions
     next: h.state.next,
     budgets: h.state.budgets,
     ...(!compareCheckout && reason && { verification: await pendingApproval(ctx, h) }),
-    ...(compareCheckout && { diverged: digest(current) !== digest(ctx.setup.intent.input) }),
+    ...(compareCheckout && { diverged: digest(current) !== (ctx.setup.intent.start?.checkout ?? digest(ctx.setup.intent.input)) }),
   };
 }
 export async function resume(ctx: TaskContext, requested: string): Promise<Awaited<ReturnType<typeof runAndVerify>> | { status: 'held'; reason: 'permission' }> {

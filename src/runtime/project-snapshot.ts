@@ -142,10 +142,12 @@ export async function committedSnapshot(project: Project, head: string): Promise
   return { projectId: project.id, head, base, staged: {}, working: {}, untracked: {}, modes: { base: layer, staged: layer, working: layer, untracked: {} } };
 }
 
+export type SnapshotPurpose = 'capture' | 'survey';
+
 export async function snapshot(
   project: Project,
   strict = false,
-  purpose: 'capture' | 'survey' = 'capture',
+  purpose: SnapshotPurpose = 'capture',
 ): Promise<{ input: ProjectSnapshot; stamp: string; hasUntracked: boolean; hasExcludedStaging: boolean; hasPython: boolean } | undefined> {
   const hash = await inventory(project);
   let remaining = 8 * 1024 * 1024;

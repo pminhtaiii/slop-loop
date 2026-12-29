@@ -27,7 +27,7 @@ async function divergence(ctx: TaskContext, previous?: string): Promise<boolean>
   }
   const observed = await ctx.current();
   ensure(observed);
-  const capture = await snapshot(observed).catch(() => undefined);
+  const capture = await snapshot(observed, false, 'survey').catch(() => undefined);
   return !capture || digest(capture.input) !== ctx.setup.intent.start?.checkout;
 }
 

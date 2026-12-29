@@ -18,7 +18,10 @@ test('committed sources survive a deleted last working Python file', async t => 
   }
   assert.equal((await f.request({ source: 'working' })).status, 'held');
   const preview = await f.request({ source: 'main' });
-  assert.equal((await f.request({ source: 'main', approval: preview.approval })).status, 'isolated');
+  const setup = await f.request({ source: 'main', approval: preview.approval });
+  assert.equal(setup.status, 'isolated');
+  const refreshed = await f.post('/task', { selection: f.selection, taskId: setup.taskId });
+  assert.equal(refreshed.diverged, false);
   assert.equal(existsSync(join(f.root, 'main.py')), false);
 });
 
@@ -48,6 +51,7 @@ test('parent cleanup accepts only a proven successor delivery and preserves its 
   t.after(second.close);
   const selected = (await second.request('', {})).selection;
   const instruction = 'Repair captured line';
+  for (const name of ['a.py', 'b.py', 'main.py']) unlinkSync(join(f.root, name));
   const child = await second.request('/continue', { selection: selected, taskId, binding: receipt.binding, instruction });
   assert.equal(child.status, 'isolated');
   const next = { selection: selected, taskId: child.taskId };
@@ -57,6 +61,7 @@ test('parent cleanup accepts only a proven successor delivery and preserves its 
   assert.ok(isObj(progress.verification));
   await second.request('/verify', { ...next, decision: 'approve', binding: progress.verification.binding });
   const offer = await second.request('/deliver', next);
+  assert.equal(offer.diverged, false);
   const result = await second.request('/deliver', { ...next, decision: 'approve', binding: offer.binding });
   assert.equal(result.status, 'delivered');
   Object.assign(f.policy, { cleanup: () => true });

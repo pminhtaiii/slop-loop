@@ -3,12 +3,12 @@ import { sep } from 'node:path';
 import { readiness } from './project-readiness.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { ProjectLibrary, ProjectOptions, Project } from './project-library.ts';
-import { snapshot, type ProjectSnapshot } from './project-snapshot.ts';
+import { snapshot, type ProjectSnapshot, type SnapshotPurpose } from './project-snapshot.ts';
 import { idOf, only, readBody, sendJson } from './workspace-ui-repair-request.ts';
 
-async function readPass(project: Project) {
+async function readPass(project: Project, purpose: SnapshotPurpose) {
   try {
-    return await snapshot(project);
+    return await snapshot(project, false, purpose);
   } catch (error) {
     // A previously enumerated directory or file disappeared during the read.
     if (error instanceof Error && 'code' in error && error.code === 'ENOENT' && 'path' in error && typeof error.path === 'string' && error.path.startsWith(project.root + sep)) return undefined;
@@ -16,10 +16,10 @@ async function readPass(project: Project) {
   }
 }
 
-export async function stableInput(initial: Project, current: () => Promise<Project | undefined>, options: ProjectOptions): Promise<ProjectSnapshot | undefined> {
+export async function stableInput(initial: Project, current: () => Promise<Project | undefined>, options: ProjectOptions, purpose: SnapshotPurpose = 'capture'): Promise<ProjectSnapshot | undefined> {
   let project = initial;
   for (let attempt = 0; attempt < 2; attempt++) {
-    const first = await readPass(project);
+    const first = await readPass(project, purpose);
     if (first) options.beforeCompare?.();
     const next = await current();
     if (!next) throw Error('EXPIRED');
@@ -27,7 +27,7 @@ export async function stableInput(initial: Project, current: () => Promise<Proje
       project = next;
       continue;
     }
-    const second = await readPass(next);
+    const second = await readPass(next, purpose);
     const final = await current();
     if (!final) throw Error('EXPIRED');
     if (first.stamp === second?.stamp && next.head === final.head) {

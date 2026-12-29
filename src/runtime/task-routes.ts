@@ -41,7 +41,7 @@ export async function taskRoute(req: IncomingMessage, res: ServerResponse, libra
     return sendJson(res, 200, { ok: true, result: await historyOffer(library, body.selection, project, options) });
   }
   await admitRepository(project);
-  const input = await stableInput(project, current, options);
+  const input = await stableInput(project, current, options, options.localDelivery && 'taskId' in key ? 'survey' : 'capture');
   const result = input ? await isolatedTask(project, input, options, caller, key, current) : { status: 'changed' };
   if (options.taskPipeline && 'taskId' in result && typeof body.selection === 'string') {
     const location = await taskLocation(options.directory, project, caller, { taskId: result.taskId });

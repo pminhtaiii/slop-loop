@@ -47,7 +47,7 @@ export async function continueTask({ project, options, location, current, caller
     await validate();
     const input = await committedSnapshot(project, commit);
     ensure(baseline(input, '').treeId === offer.tree && (await readGit(project.root, ['rev-parse', '--verify', commit + '^{tree}'])).toString().trim() === offer.tree);
-    const observed = await snapshot(project);
+    const observed = await snapshot(project, false, 'survey');
     ensure(observed);
     const start: IntegrationStart = { source: 'delivered', branch, observed: offer.binding, checkout: digest(observed.input), instruction: digest(instruction), previous: taskId };
     await validate();
