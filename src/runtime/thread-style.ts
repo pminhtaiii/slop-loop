@@ -66,6 +66,15 @@ textarea{width:100%;outline:none;resize:none;font-size:15px;padding:5px}
 #notice{color:#ffc681;margin-bottom:7px}
 #local-project:not(:empty){max-height:28dvh;overflow:auto;padding:0 4px 10px;overflow-wrap:anywhere}
 #local-project .choices{margin:0 0 5px}
+#local-project .task-activity{padding:0;background:none;font-size:13px;line-height:1.55}
+.task-activity summary{display:flex;align-items:center;gap:8px;list-style:none;padding:4px 2px;color:var(--ink)}
+.task-activity summary::-webkit-details-marker{display:none}
+.task-activity summary:before{content:'';display:block;width:7px;height:7px;border-radius:50%;background:var(--green);flex:none}
+.task-activity summary:after{content:'›';font-size:18px;line-height:1;margin-left:auto;color:var(--dim)}
+.task-activity[open] summary:after{transform:rotate(90deg)}
+.task-activity ol{margin:3px 0 6px 5px;list-style:none;padding:0 0 0 11px;border-left:1px solid var(--dim)}
+.task-activity li{padding:4px 0}
+.task-activity small{display:block}
 #local-project select{max-width:100%;background:var(--soft)}
 #local-project [role=status]{color:var(--green)}
 footer{font-size:12px;text-align:center;padding:9px 0 12px}
