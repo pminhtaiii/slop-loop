@@ -10,6 +10,7 @@ import { isObj } from './workspace-ui-repair-request.ts';
 import type { RepairAssignment } from './task-review-assignment.ts';
 import type { TaskContext } from './task-save.ts';
 import type { History } from './task-history.ts';
+import { repairCount } from './task-parallel-conflict.ts';
 
 export interface Rounds {
   readonly used: number;
@@ -22,7 +23,7 @@ export async function rounds(ctx: TaskContext, h: History): Promise<Rounds> {
   const requested = ctx.host.correction?.limit;
   let limit = requested === undefined ? 3 : requested;
   ensure(Number.isSafeInteger(limit) && limit >= 0);
-  limit = Math.min(limit, 3);
+  limit = Math.max(0, Math.min(limit, 3) - (await repairCount(ctx)));
   const names = (await readdir(folder)).filter(name => name.startsWith('repair-round-'));
   ensure(names.length <= 3);
   const sequences: number[] = [];

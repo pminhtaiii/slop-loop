@@ -21,6 +21,9 @@ function planPanel(panel,result,choose,tr) {
 }
 function investigationHold(reason,tr){
  switch(reason){
+ case 'repair-exhausted':return tr('Repair incomplete. Conflicting changes or failed checks remain after the repair limit.','Chưa sửa xong. Vẫn còn xung đột hoặc kiểm thử lỗi sau khi hết lượt sửa.');
+ case 'replan-exhausted':return tr('Repair incomplete. The planning limit was reached before the fix could be verified.','Chưa sửa xong. Đã hết lượt lập kế hoạch trước khi xác minh cách sửa.');
+ case 'invalid-revision':return tr('Repair incomplete. The revised plan could not be verified.','Chưa sửa xong. Không thể xác minh kế hoạch mới.');
  case 'stale-plan':return tr('Plan changed or already answered. Reopen the repair.','Kế hoạch đã thay đổi hoặc đã có phản hồi. Mở lại tác vụ.');
  case 'awaiting-direction':return tr('Waiting for your direction. Start a new repair with the details.','Đang chờ hướng dẫn. Tạo tác vụ mới với thông tin bổ sung.');
  case 'parallel-unavailable':return tr('This fix needs multiple assignments. Parallel execution is unavailable.','Cần nhiều nhiệm vụ để sửa lỗi này. Chưa thể chạy song song.');

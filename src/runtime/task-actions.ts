@@ -3,7 +3,8 @@ import type { ProjectLibrary, ProjectOptions } from './project-library.ts';
 import { idOf, only, readBody, sendJson } from './workspace-ui-repair-request.ts';
 import { taskLocation, loadSetup, digest } from './task-state.ts';
 import { withTaskLock } from './task-lock.ts';
-import { decidePlan } from './task-investigation.ts';
+import { decidePlan, pendingPlan } from './task-investigation.ts';
+import { PlanPause } from './task-parallel-replan.ts';
 import { startRun, runAndVerify } from './task-runtime.ts';
 import { containsCredential } from './project-source.ts';
 import { currentActivity, planActivity } from './task-activity.ts';
@@ -58,6 +59,10 @@ export async function progressRoute(req: IncomingMessage, res: ServerResponse, l
     const done = activity.approved(instruction, binding);
     try {
       return await runAndVerify(ctx, result.run, result.progress);
+    } catch (error) {
+      if (!(error instanceof PlanPause)) throw error;
+      if (error.message === 'material') return (await pendingPlan(ctx)) ?? { status: 'held', reason: 'invalid-revision' };
+      return { status: 'held', reason: error.message };
     } finally {
       done();
     }

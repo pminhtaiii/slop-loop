@@ -16,7 +16,7 @@ import { candidate } from './task-delta.ts';
 import { ensure, digest } from './task-state.ts';
 import { check, inputsFor } from './task-evidence.ts';
 import type { CheckPolicy } from './task-verify-host.ts';
-import { CheckHold } from './task-runner.ts';
+import { Conflict } from './task-parallel-conflict.ts';
 
 interface Handoff {
   readonly base: Progress;
@@ -32,7 +32,7 @@ interface Handoff {
   readonly run: TaskRun;
   ready(): boolean;
 }
-async function combine(ctx: TaskContext, { base, tip, delta, lease }: Handoff): Promise<Delta> {
+async function combine(ctx: TaskContext, { base, tip, delta, lease }: Handoff): Promise<Delta | undefined> {
   const original = savedFiles(base.input),
     current = savedFiles(tip.input);
   const result = { ...delta };
@@ -41,7 +41,7 @@ async function combine(ctx: TaskContext, { base, tip, delta, lease }: Handoff): 
       now = current[path];
     ensure(edit !== before && edit !== now);
     if (before === now) continue;
-    if (typeof before !== 'string' || typeof now !== 'string' || edit === null) throw new CheckHold('checks-failed');
+    if (typeof before !== 'string' || typeof now !== 'string' || edit === null) return;
     // Use ordinary host files for compatibility with Git versions before --object-id.
     const files: string[] = [];
     try {
@@ -50,9 +50,21 @@ async function combine(ctx: TaskContext, { base, tip, delta, lease }: Handoff): 
         await writeFile(file, text, { flag: 'wx', mode: 0o600 });
         files.push(file);
       }
-      const bytes = await readGit(ctx.project.root, ['merge-file', '-p', '--', ...files]).catch(() => {
-        throw new CheckHold('checks-failed');
+      const bytes = await readGit(ctx.project.root, ['merge-file', '-p', '--', ...files]).catch((error: unknown) => {
+        if (
+          error instanceof Error &&
+          'code' in error &&
+          typeof error.code === 'number' &&
+          error.code > 0 &&
+          error.code <= 127 &&
+          'stdout' in error &&
+          Buffer.isBuffer(error.stdout) &&
+          error.stdout.includes('<<<<<<< ')
+        )
+          return undefined;
+        throw error;
       });
+      if (!bytes) return;
       result[path] = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
       ensure(result[path] !== now);
     } finally {
@@ -68,7 +80,17 @@ export async function integrate(ctx: TaskContext, h: Handoff): Promise<Progress>
   ensure(host && ready() && lease.registration.id === assignment.id && lease.registration.revision === plan.revision && lease.registration.base === base.commit);
   ensure(run.authorize('batch', delta) && Object.keys(delta).every(path => ownership.paths.includes(path)));
   const record = await submit(ctx, base, lease, ownership.paths, delta, ownership.revision);
+  async function report(reason: 'overlap' | 'combined-failure', observed: unknown): Promise<never> {
+    await record.verify();
+    ensure(ready() && run.authorize('batch', delta));
+    const tests = checks.checks.map(r => r.selection);
+    const details = { reason, id: assignment.id, base: base.commit, previous: tip.commit, submission: record.receipt, expected: expected ?? 'passing', observed, tests, revision: plan.revision };
+    const evidence = digest(details);
+    await publishRecord(folder, lease.name + '.conflict.json', JSON.stringify({ details, evidence }));
+    throw new Conflict({ reason, priorSubmission: delta, tests, evidence }, record.verify);
+  }
   const merged = await combine(ctx, h);
+  if (!merged) return report('overlap', 'Conflicting changes on the verified tip');
   const input = candidate(tip.input, ownership.paths, merged);
   const proposal = baseline(input, record.receipt, tip.commit);
   const progress = { ...tip, commit: proposal.commit, tree: proposal.treeId, input };
@@ -91,7 +113,7 @@ export async function integrate(ctx: TaskContext, h: Handoff): Promise<Progress>
       plan.reproduced.failed.some(f => digest(f) === digest(expected.failure)) &&
       digest(observed.failed) === digest([expected.failure]);
     if (!observed.passed.length || (observed.failed.length && !allowed) || (recipe === checks.checks[0] && expected && !expected.passing.every(test => observed.passed.includes(test))))
-      throw new CheckHold('checks-failed');
+      return report('combined-failure', observed);
   }
   await record.verify();
   ensure(ready() && digest(checks) === digest(host.policy) && run.authorize('batch', delta));
