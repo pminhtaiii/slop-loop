@@ -52,6 +52,7 @@
   { "path": "tests/runtime/integration/investigator.browser.mjs", "job": "additional", "ids": ["investigator"] },
   { "path": "tests/runtime/integration/parallel-activity.browser.mjs", "job": "additional", "ids": ["parallel-activity"] },
   { "path": "tests/runtime/integration/parallel-isolation.browser.mjs", "job": "additional", "ids": ["parallel-isolation"] },
+  { "path": "tests/runtime/integration/parallel-schedule.browser.mjs", "job": "additional", "ids": ["parallel-schedule"] },
   { "path": "tests/runtime/integration/task-checkpoint.browser.mjs", "job": "additional", "ids": ["task-checkpoint"] },
   { "path": "tests/runtime/integration/task-cr-cleanup.browser.mjs", "job": "additional", "ids": ["task-cr-cleanup"] },
   { "path": "tests/runtime/integration/task-cr-discovery.browser.mjs", "job": "additional", "ids": ["task-cr-discovery"] },
