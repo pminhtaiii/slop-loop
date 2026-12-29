@@ -4,9 +4,9 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** in-progress
 
-Part of #646 under #641. See ../spec.md stories 3–6 and ../contracts/decisions.md. Planning only until separately released. Add independent Unified Chat browser and authenticated HTTP checks with temporary Git repositories, a local bare remote and controlled GitHub CLI, provider and runner responses.
+Part of #646 under #641. See ../spec.md stories 3–6 and ../contracts/decisions.md. Add independent Unified Chat browser and authenticated HTTP checks with temporary Git repositories, a local bare remote and controlled GitHub CLI, provider and runner responses.
 
 - [ ] Use existing Phase 4 receipts after scratch cleanup. Local-only instructions never contact GitHub. Missing CLI, invalid authentication, wrong task, missing evidence and ambiguous intent leave local delivery intact. Keep credentials out of model inputs, workspace and UI.
 - [ ] Exercise explicit remote and base, configured gh-merge-base, default main or master, and multiple remotes. Show clarification for ambiguous destinations. Block contradictory push URLs, missing explicit branches, occupied heads and denied access without remote writes.
