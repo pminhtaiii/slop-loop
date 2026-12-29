@@ -71,6 +71,7 @@
   { "path": "tests/runtime/integration/task-local-delivery.browser.mjs", "job": "additional", "ids": ["task-local-delivery"] },
   { "path": "tests/runtime/integration/task-delivery-summary.browser.mjs", "job": "additional", "ids": ["task-delivery-summary"] },
   { "path": "tests/runtime/integration/task-continue.browser.mjs", "job": "additional", "ids": ["task-continue"] },
+  { "path": "tests/runtime/integration/task-delivery-guards.browser.mjs", "job": "additional", "ids": ["task-delivery-guards"] },
   { "path": "tests/runtime/integration/task-workspace.browser.mjs", "job": "additional", "ids": ["task-workspace"] },
   { "path": "tests/runtime/integration/thread-activity.browser.mjs", "job": "additional", "ids": ["thread-activity"], "when": "thread" },
   { "path": "tests/runtime/integration/thread-approval.browser.mjs", "job": "additional", "ids": ["thread-approval"], "when": "thread" },
