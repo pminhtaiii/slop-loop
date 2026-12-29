@@ -1,12 +1,25 @@
 /** Confirm local destination authority independently of the HTTP transport. */
 import type { Project, ProjectOptions } from './project-library.ts';
 import { readLocalDelivery } from './task-delivery-receipt.ts';
+import type { Offer } from './task-local-delivery.ts';
+import { exists } from './task-cleanup.ts';
+import { pending } from './task-summary.ts';
 import { directRef } from './task-refs.ts';
 import { admitRepository } from './task-admission.ts';
 import type { RetirementHost } from './task-delivery.ts';
-import { ensure, loadSetup, type TaskLocation } from './task-state.ts';
+import { digest, directoryId, ensure, loadSetup, removedSetup, type TaskLocation } from './task-state.ts';
 import { restoreTask } from './task-instruction.ts';
 import { retire } from './task-retire.ts';
+
+async function retirementSetup(location: TaskLocation, project: Project, offer: Offer) {
+  const { workspace, folder, owner, taskId } = location;
+  if (exists(workspace)) return loadSetup(location, project);
+  const key = digest([owner, await directoryId(folder, true), taskId, project.identity, project.root]);
+  const plan = await pending(folder, key);
+  ensure(plan?.inventory && plan.delivery?.destination.kind === 'local' && plan.delivery.destination.target === offer.branch);
+  ensure(plan.delivery.reference === offer.commit && plan.verification?.commit === offer.verified);
+  return removedSetup(location, project, plan.refs.baseline);
+}
 
 /** Called only while holding the task lock. The public branch and private verified ref have different parents. */
 export async function retireProjectTask(
@@ -26,7 +39,7 @@ export async function retireProjectTask(
   const policy = options.localDelivery;
   const direct = options.taskHost?.retirement;
   const pipeline = options.taskPipeline;
-  const setup = pipeline ? await loadSetup(location, project) : undefined;
+  const setup = pipeline ? await retirementSetup(location, project, offer) : undefined;
   const restored = () => {
     if (!pipeline || !setup) return;
     const host = restoreTask(pipeline, location, project.id, setup);

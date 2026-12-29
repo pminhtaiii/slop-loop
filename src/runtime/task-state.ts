@@ -93,15 +93,15 @@ function integrationStart(value: unknown, taskId: string): IntegrationStart | un
   return { source, branch, observed, checkout, instruction, ...(typeof previous === 'string' ? { previous } : {}) };
 }
 
-async function intentFor(location: TaskLocation, project: Project, input: ProjectSnapshot, start?: IntegrationStart) {
-  const { folder, workspace, taskId, owner } = location;
+async function intentFor(location: TaskLocation, project: Project, input: ProjectSnapshot, workspaceId: string, start?: IntegrationStart) {
+  const { folder, taskId, owner } = location;
   const intent = {
     taskId,
     owner,
     root: project.root,
     identity: project.identity,
     folderId: await directoryId(folder, true),
-    workspaceId: await directoryId(workspace, true),
+    workspaceId,
     input,
     layers: layerDigests(input),
     policy: 1,
@@ -119,18 +119,30 @@ export async function beginSetup(location: TaskLocation, project: Project, input
   await directoryId(location.folder, true);
   await mkdir(location.workspace, { mode: 0o700 });
   ensure(admitted(input, project));
-  const setup = await intentFor(location, project, input, start);
+  const setup = await intentFor(location, project, input, await directoryId(location.workspace, true), start);
   await writeFile(join(location.folder, 'intent.json'), JSON.stringify(setup.intent), { flag: 'wx', mode: 0o600, flush: true });
   return setup;
 }
 
-export async function loadSetup(location: TaskLocation, project: Project): Promise<Setup> {
+async function readSetup(location: TaskLocation, project: Project, removedBaseline?: string): Promise<Setup> {
   await directoryId(location.folder, true);
   const record = await readRegular(location.folder, 'intent.json', 64 * 1024 * 1024);
   ensure(record);
   const value: unknown = JSON.parse(record.toString());
   ensure(isObj(value) && value.owner === location.owner && admitted(value.input, project));
-  const setup = await intentFor(location, project, value.input, integrationStart(value.start, location.taskId));
+  const workspaceId = removedBaseline === undefined ? await directoryId(location.workspace, true) : value.workspaceId;
+  ensure(typeof workspaceId === 'string');
+  const setup = await intentFor(location, project, value.input, workspaceId, integrationStart(value.start, location.taskId));
   ensure(JSON.stringify(setup.intent) === record.toString());
+  if (removedBaseline !== undefined) ensure(setup.intent.commit === removedBaseline);
   return setup;
+}
+
+export function loadSetup(location: TaskLocation, project: Project): Promise<Setup> {
+  return readSetup(location, project);
+}
+
+/** Only for restoring the retirement owner after removal. The journal's baseline commit binds the original workspace identity. */
+export function removedSetup(location: TaskLocation, project: Project, journalBaseline: string): Promise<Setup> {
+  return readSetup(location, project, journalBaseline);
 }

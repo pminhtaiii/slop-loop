@@ -23,10 +23,10 @@ function localDeliverySummary(panel,value,tr){
     ];
     if(value.inherited)sentences.push(tr('The branch also includes inherited edits.','Nhánh cũng chứa thay đổi có sẵn.'));
     if(value.corrections){
-      const fixed=reports.flatMap(report=>report.dispositions||[]).filter(item=>item.resolution==='resolved');
+      const fixed=value.resolved||[];
       sentences.push(tr('Correction rounds before final review: ','Số vòng sửa trước đánh giá cuối: ')+value.corrections+'.');
       if(fixed.length)sentences.push(tr('Review findings resolved: ','Số vấn đề đã giải quyết: ')+fixed.length+'.');
-      for(const item of (value.resolved||[]).slice(0,3)){
+      for(const item of fixed.slice(0,3)){
         sentences.push(tr('Reviewers marked this issue resolved at ','Người đánh giá đã xác nhận khắc phục tại ')+item.file+':'+item.line+' — '+item.message);
       }
     }
