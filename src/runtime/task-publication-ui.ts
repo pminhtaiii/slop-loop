@@ -10,7 +10,7 @@ function publicationQuestion(panel,taskId,instruction,post,current){
   const intent=draftIntent(instruction);
   const needsBase=intent===null&&/\b(?:pr|pull request)\b.*\b(?:against|into|to|targeting|base)\b/iu.test(instruction);
   const summary=panel.querySelector('article');
-  const question=el('article');
+  const question=el('div');
   panel.append(question);
   let busy=false;
   function button(en,vi,fn){
