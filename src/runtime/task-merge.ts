@@ -17,6 +17,7 @@ import { ensure, digest } from './task-state.ts';
 import { check, inputsFor } from './task-evidence.ts';
 import type { CheckPolicy } from './task-verify-host.ts';
 import { Conflict } from './task-parallel-conflict.ts';
+import { CheckHold } from './task-runner.ts';
 
 interface Handoff {
   readonly base: Progress;
@@ -112,8 +113,11 @@ export async function integrate(ctx: TaskContext, h: Handoff): Promise<Progress>
       expected.failure.test === checks.target &&
       plan.reproduced.failed.some(f => digest(f) === digest(expected.failure)) &&
       digest(observed.failed) === digest([expected.failure]);
-    if (!observed.passed.length || (observed.failed.length && !allowed) || (recipe === checks.checks[0] && expected && !expected.passing.every(test => observed.passed.includes(test))))
+    if (!observed.passed.length || (observed.failed.length && !allowed) || (recipe === checks.checks[0] && expected && !expected.passing.every(test => observed.passed.includes(test)))) {
+      // A failed first prerequisite has no combined change to reconcile.
+      if (tip.tree === ctx.setup.intent.tree) throw new CheckHold('checks-failed');
       return report('combined-failure', observed);
+    }
   }
   await record.verify();
   ensure(ready() && digest(checks) === digest(host.policy) && run.authorize('batch', delta));
