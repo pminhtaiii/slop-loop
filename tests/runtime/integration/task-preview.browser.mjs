@@ -1,0 +1,34 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { chromium } from 'playwright';
+import { token } from './project-library.fixture.ts';
+import { previewFixture } from './task-preview.fixture.ts';
+
+test('Unified Chat keeps delivery local until the user requests a draft preview and refreshes edits', async t => {
+  const f = await previewFixture();
+  t.after(f.close);
+  const browser = await chromium.launch({ channel: 'chrome' });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ locale: 'en-US', extraHTTPHeaders: { 'x-studio-caller': 'test' } });
+  page.setDefaultTimeout(90000);
+  await page.goto(f.url + '/conversation/thread');
+  await page.fill('#token', token);
+  await page.press('#token', 'Enter');
+  const panel = page.locator('#local-project');
+  const button = name => panel.getByRole('button', { name, exact: true });
+  await button('Preview draft PR').waitFor();
+  assert.equal(f.calls.length, 0);
+  assert.equal(await page.locator('#scope').innerText(), 'Checkout');
+  await button('Preview draft PR').click();
+  await panel.getByText(/team\/demo · private/).waitFor();
+  await panel.getByText('Review draft details', { exact: true }).click();
+  const text = await panel.innerText();
+  for (const fact of ['ada', f.commit, f.parent, 'pytest', 'Standards', 'Spec', '+fixed', '+corrected', 'main']) assert.ok(text.includes(fact), fact);
+  await panel.getByLabel('Head branch').fill('repair/fixed');
+  await panel.getByLabel('Title', { exact: true }).fill('Fix playback');
+  await button('Refresh preview').click();
+  await panel.getByText(/repair\/fixed → main/).waitFor();
+  await panel.getByText('Review draft details', { exact: true }).click();
+  assert.equal(await panel.getByLabel('Title', { exact: true }).inputValue(), 'Fix playback');
+  assert.equal(f.bare('for-each-ref', '--format=%(refname)'), 'refs/heads/main');
+});

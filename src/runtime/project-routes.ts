@@ -1,3 +1,4 @@
+import { publicationRoute } from './task-publication-route.ts';
 import { deliveryRoute } from './task-delivery-route.ts';
 import { retireRoute } from './task-retire-route.ts';
 import { continueRoute } from './task-continue-route.ts';
@@ -120,6 +121,10 @@ export function studioProjects(
       }
       if (projects && path === checksPath) {
         void checks(req, res, projects).catch(() => sendJson(res, 400, { ok: false, error: 'INVALID_PROJECT' }));
+        return true;
+      }
+      if (projects && config && path === '/api/conversations/projects/publication') {
+        void publicationRoute(req, res, projects, config).catch(() => sendJson(res, 200, { ok: true, result: { status: 'held', reason: 'publication' } }));
         return true;
       }
       if (projects && config && path === '/api/conversations/projects/deliver') {
