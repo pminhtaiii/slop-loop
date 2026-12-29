@@ -49,7 +49,7 @@ function localDeliverySummary(panel,value,tr){
     for(const failure of value.unrelated)row(tr('Unrelated baseline failure · ','Lỗi ban đầu không liên quan · ')+failure);
     for(const report of reports){
       row((report.role==='standards'?'Standards':'Spec')+' · '+report.status);
-      for(const finding of report.findings)row(finding.severity+' · '+finding.file+':'+finding.line);
+      for(const finding of report.findings)row(finding.severity+' · '+finding.file+':'+finding.line+' · '+finding.message);
     }
     if(value.inherited){
       row(tr('Inherited work','Thay đổi có sẵn'));

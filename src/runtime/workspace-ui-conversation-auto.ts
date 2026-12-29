@@ -64,8 +64,9 @@ export const CONVERSATION_AUTO = String.raw`
     auto.checked=false;
     if(result?.localStart){
       clearAuto(q);
+      renderAll();
       if(!action&&input.value===original&&state.workflow==="questions"&&state.target?.localDelivery){
-        renderAll();
+        input.value=text;
         await inspectWorkspace(false,{key:key,preview:result.localStart});
       }
       return;

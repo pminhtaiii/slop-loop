@@ -8,6 +8,7 @@ import type { TaskContext } from './task-save.ts';
 import type { Baseline } from './task-git.ts';
 import { readLocalDelivery } from './task-delivery-receipt.ts';
 import { digest } from './task-state.ts';
+import { lstatSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 export async function target(ctx: TaskContext, expected: string, plan?: Baseline): Promise<void> {
@@ -37,7 +38,8 @@ export async function availableTarget(project: TaskContext['project'], branch: s
   ensure(!records.includes('branch ' + branch));
   const names = (await readGit(project.root, ['config', '--local', '--name-only', '--no-includes', '-z', '--list'])).toString().split('\0');
   ensure(!names.some(name => name.toLowerCase().startsWith('branch.' + branch.slice('refs/heads/'.length) + '.')));
-  await readRegular(common, 'logs/' + branch, 4 * 1024 * 1024);
+  const log = 'logs/' + branch;
+  if (lstatSync(join(common, log), { throwIfNoEntry: false })) ensure(await readRegular(common, log, 4 * 1024 * 1024));
   ensure((await directRef(common, branch)) === expected);
   return common;
 }

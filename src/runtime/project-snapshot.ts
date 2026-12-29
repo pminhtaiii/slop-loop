@@ -142,7 +142,11 @@ export async function committedSnapshot(project: Project, head: string): Promise
   return { projectId: project.id, head, base, staged: {}, working: {}, untracked: {}, modes: { base: layer, staged: layer, working: layer, untracked: {} } };
 }
 
-export async function snapshot(project: Project, strict = false): Promise<{ input: ProjectSnapshot; stamp: string; hasUntracked: boolean; hasExcludedStaging: boolean } | undefined> {
+export async function snapshot(
+  project: Project,
+  strict = false,
+  purpose: 'capture' | 'survey' = 'capture',
+): Promise<{ input: ProjectSnapshot; stamp: string; hasUntracked: boolean; hasExcludedStaging: boolean; hasPython: boolean } | undefined> {
   const hash = await inventory(project);
   let remaining = 8 * 1024 * 1024;
   const { root, head } = project;
@@ -194,7 +198,8 @@ export async function snapshot(project: Project, strict = false): Promise<{ inpu
     hash.update([info.dev, info.ino, info.ctimeNs].join(':'));
     (index.has(path) ? work : untracked).set(path, admit(bytes));
   }
-  if (![...work.keys(), ...untracked.keys()].some(path => path.endsWith('.py'))) throw Error('MISSING_SOURCE');
+  const hasPython = [...work.keys(), ...untracked.keys()].some(path => path.endsWith('.py'));
+  if (purpose === 'capture' && !hasPython) throw Error('MISSING_SOURCE');
   const input = Object.freeze({
     modes: Object.freeze({
       base: Object.freeze(Object.fromEntries(modes.base)),
@@ -209,5 +214,5 @@ export async function snapshot(project: Project, strict = false): Promise<{ inpu
     working: delta(index, work),
     untracked: Object.freeze(Object.fromEntries(untracked)),
   });
-  return { input, stamp: hash.update(JSON.stringify(input)).digest('hex'), hasUntracked: other.length > 0, hasExcludedStaging };
+  return { input, stamp: hash.update(JSON.stringify(input)).digest('hex'), hasUntracked: other.length > 0, hasExcludedStaging, hasPython };
 }

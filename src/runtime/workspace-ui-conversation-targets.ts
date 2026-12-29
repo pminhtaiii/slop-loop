@@ -123,7 +123,7 @@ export const CONVERSATION_TARGETS = String.raw`
   }
   var prepareButton, preparation, preparationTarget,readinessButton;
   var startWorkspace,refreshWorkspace,workspaceNote,workspaceStatus,workspaceId,workspaceRequest;
-  var runTask,progressStatus,retryTask,workspaceReceipt;
+  var runTask,progressStatus,retryTask,workspaceReceipt,sourceChooser;
   ${TASK_VERIFY_UI}
   ${TASK_HISTORY_UI}
   ${START_UI}
@@ -159,6 +159,7 @@ export const CONVERSATION_TARGETS = String.raw`
         result.reason==="prerequisite"?"The reported bug did not reproduce. Review the baseline and approve a new scope before changing prerequisites.":
         result.reason==="checks-failed"?"Candidate checks failed. The isolated changes are saved.":
         result.reason==="runner-unavailable"?"The isolated runner is unavailable. Verification is incomplete.":
+        result.reason==="instruction-changed"?"Restore the approved instruction or start a new repair for this request.":
         result.status==="denied"?"Repair unavailable. Connect a permitted isolated runner.":"Repair paused. Check saved progress before continuing.";
     }catch(_){
       if(active===state&&target===state.target&&id===workspaceId&&verificationEpoch===tick){
@@ -187,8 +188,9 @@ export const CONVERSATION_TARGETS = String.raw`
         workspaceRequest=null;
         return;
       }
+      if(!refresh&&target.localDelivery)sourceChooser=new AbortController();
       var result=!refresh&&target.localDelivery?
-        await startChoices(workspaceStatus,byId("conv-prompt-input"),fields=>apiCall("workspace",{},{selection:target.selection,...fields}),()=>state===active&&state.target===target,en=>en,workspaceRequest,routed?.preview??"unspecified"):
+        await startChoices(workspaceStatus,byId("conv-prompt-input"),fields=>apiCall("workspace",{},{selection:target.selection,...fields}),()=>state===active&&state.target===target,en=>en,workspaceRequest,routed?.preview??"unspecified",sourceChooser.signal):
         await apiCall("workspace",{},{selection:target.selection,...key});
       if(active!==state||target!==state.target||(refresh&&workspaceId!==key.taskId))return;
       if(result.status==="isolated"){
@@ -222,6 +224,8 @@ export const CONVERSATION_TARGETS = String.raw`
     prepareButton.hidden=!local;
 readinessButton.hidden=!local;
     if(target!==preparationTarget){
+      sourceChooser?.abort();
+      sourceChooser=null;
       preparationTarget=target;
       workspaceId=workspaceRequest=workspaceReceipt=null;
       workspaceStatus.textContent=progressStatus.textContent="";

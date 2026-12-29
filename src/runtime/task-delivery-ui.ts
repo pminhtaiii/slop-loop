@@ -7,6 +7,7 @@ function deliveryPanel(panel,value,submit,tr,lifecycle){
  function line(text){const row=document.createElement('div');row.textContent=text;panel.append(row);}
  if(value.status==='held'){
  line(tr('Verified privately. Delivery unconfirmed. Check branch ownership, active worktrees, permissions and saved evidence before reopening.','Đã xác minh riêng. Chưa xác nhận bàn giao. Kiểm tra nhánh, quyền và bằng chứng trước khi mở lại.'));
+ line(tr('The branch may already have moved. Compare its tip, index and working files with the approved commit. Preserve edits and reopen the saved repair before retrying.','Nhánh có thể đã thay đổi. So sánh đầu nhánh, vùng tạm và tệp đang làm việc với commit đã duyệt. Giữ lại chỉnh sửa và mở lại tác vụ trước khi thử lại.'));
  return;
  }
  if(value.status==='rejected'){
@@ -21,6 +22,7 @@ function deliveryPanel(panel,value,submit,tr,lifecycle){
  if(value.status!=='delivery-approval')return;
  line(tr('Verified privately. Review this local delivery.','Đã xác minh riêng. Xem lại bản bàn giao cục bộ.'));
  line(value.branch+' · '+value.parent+' → '+value.commit);
+ line(tr('Keep this branch unchecked out in every worktree until delivery finishes. A concurrent checkout can move the branch without a receipt.','Không chuyển sang nhánh này ở bất kỳ cây làm việc nào cho đến khi hoàn tất. Thao tác đồng thời có thể làm nhánh thay đổi mà không có biên nhận.'));
  line(value.message);
  if(value.diverged)line(tr('Your checkout has changed independently. These changes will stay separate.','Thư mục đã thay đổi riêng. Các thay đổi này vẫn được giữ riêng.'));
  line(value.checks.map(c=>c.recipe+' · '+c.selection).join(', ')+' · '+value.passed+tr(' passed · ',' đạt · ')+value.failed+tr(' failed',' lỗi'));

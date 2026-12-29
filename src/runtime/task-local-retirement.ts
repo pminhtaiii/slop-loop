@@ -1,4 +1,6 @@
 /** Confirm local destination authority independently of the HTTP transport. */
+import { continuationKey } from './task-delivery-ref.ts';
+import { dirname, join } from 'node:path';
 import type { Project, ProjectOptions } from './project-library.ts';
 import { readLocalDelivery } from './task-delivery-receipt.ts';
 import type { Offer } from './task-local-delivery.ts';
@@ -81,7 +83,22 @@ export async function retireProjectTask(
     ensure(next && next.identity === project.identity);
     grants();
     ensure((await readLocalDelivery(location, next))?.binding === offer.binding);
-    ensure((await directRef(await admitRepository(next), branch)) === commit);
+    // Only an authenticated chain of explicit continuations may supersede this tip.
+    const common = await admitRepository(next);
+    const tip = await directRef(common, branch);
+    ensure(tip);
+    let prior = offer;
+    const seen = new Set<string>();
+    while (prior.commit !== tip) {
+      ensure(!seen.has(prior.taskId));
+      seen.add(prior.taskId);
+      const childId = digest([location.owner, continuationKey(prior.binding)]);
+      const folder = join(dirname(location.folder), childId);
+      const child = await readLocalDelivery({ owner: location.owner, folder, workspace: join(folder, 'work'), taskId: childId }, next);
+      ensure(child && child.previous === prior.taskId && child.branch === branch && child.parent === prior.commit);
+      prior = child;
+    }
+    ensure((await directRef(common, branch)) === tip);
     return next;
   };
   await recheck();

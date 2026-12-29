@@ -273,7 +273,9 @@ function localProject(target, signal) {
     perform(tr('Running repair with checkpoints…', 'Đang sửa và lưu tiến độ…'), async () => {
       const result = await post(path, fields);
       if (path === 'verify' || result.verification) await showReview(fields.taskId, result.verification || result);
-      else if(target.localDelivery&&result.reason==='prerequisite'){
+      else if(result.reason==='instruction-changed'){
+        status.textContent=tr('Restore the approved instruction and reopen the repair, or start a new repair.','Khôi phục yêu cầu đã duyệt và mở lại tác vụ hoặc tạo tác vụ mới.');
+      }else if(target.localDelivery&&result.reason==='prerequisite'){
         status.textContent=tr('The bug did not reproduce on the chosen source. Select New repair to choose a different starting point.','Không tái hiện được lỗi. Chọn tác vụ mới để chọn lại nguồn.');
       }else status.textContent = localOutcome(result);
     });

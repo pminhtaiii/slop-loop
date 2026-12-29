@@ -51,7 +51,7 @@ export const TASK_VERIFY_UI = String.raw`
     verifyPanel.hidden=!result;
     if(!result)return;
     if(result.status==='committed'&&result.localDelivery){
-       void readDelivery(state.target,workspaceId,verificationEpoch);
+       void readDelivery(state.target,workspaceId,++verificationEpoch);
        return;
     }
     if(result.retirement?.status==="retired"){showRetired(result.retirement);return;}

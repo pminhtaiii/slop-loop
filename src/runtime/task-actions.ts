@@ -23,7 +23,7 @@ export async function progressRoute(req: IncomingMessage, res: ServerResponse, l
   const location = await taskLocation(options.directory, project, caller, { taskId });
   const setup = await loadSetup(location, project);
   const start = setup.intent.start;
-  if (start && (options.localDelivery?.permitted() !== true || (taskPipeline && (!body.instruction || digest(body.instruction) !== start.instruction)))) return deny();
+  if (start && options.localDelivery?.permitted() !== true) return deny();
   const context = { location, project, setup, current };
   let bind = () => options.taskHost;
   if (taskPipeline) {
@@ -32,6 +32,7 @@ export async function progressRoute(req: IncomingMessage, res: ServerResponse, l
     if (options.taskHost || receipt !== library.taskReceipt(body.selection, taskId, binding)) return deny();
     if (typeof instruction !== 'string' || !instruction.trim() || Buffer.byteLength(instruction) > 4096 || !instruction.isWellFormed() || instruction.includes('\0') || containsCredential(instruction))
       return deny();
+    if (start && digest(instruction) !== start.instruction) return sendJson(res, 200, { ok: true, result: { status: 'denied', reason: 'instruction-changed' } });
     bind = () => taskPipeline.bind({ instruction, taskId, projectId: project.id, binding, tree, owner: location.owner });
   }
   const result = await withTaskLock(location.folder, () => startRun(context, bind));

@@ -33,7 +33,7 @@ export async function surveySource(project: Project, strict = false): Promise<(c
   const branch = (await readGit(root, ['symbolic-ref', '--no-recurse', 'HEAD'])).toString().trim();
   ensure(branch.startsWith('refs/heads/') && (await directRef(common, branch)) === head);
   const main = await directRef(common, 'refs/heads/main');
-  const capture = await snapshot(project, strict);
+  const capture = await snapshot(project, strict, 'survey');
   ensure(capture);
   const { input: work, stamp } = capture;
   const dirty =
@@ -43,7 +43,7 @@ export async function surveySource(project: Project, strict = false): Promise<(c
     capture.hasExcludedStaging ||
     capture.hasUntracked;
   return async choice => {
-    if (choice === 'working') ensure(!capture.hasExcludedStaging);
+    if (choice === 'working') ensure(!capture.hasExcludedStaging && capture.hasPython);
     if (!main && (choice === 'main' || choice === 'unspecified')) return { status: 'missing-main' as const, choices: ['current', 'working'] };
     if (choice === 'unspecified' && dirty) return { status: 'choose' as const, choices: ['main', 'working'] };
     const source = choice === 'unspecified' ? 'main' : choice;
