@@ -26,7 +26,9 @@ export async function lineage(
   previous: Map<ReviewRole, PriorTurn>;
   requests: Set<string>;
   usage: ProviderUsage[];
+  reports: RoleReport[][];
 }> {
+  const reports: RoleReport[][] = [];
   const previous = new Map<ReviewRole, PriorTurn>();
   const requests = new Set<string>();
   const usage: ProviderUsage[] = [];
@@ -46,6 +48,7 @@ export async function lineage(
     await verifyChecks(ctx.location.folder, prior.details.evidence);
     const { results } = await reviewProgress(ctx.location.folder, point.sequence, prior);
     ensure(results.length === roles.length && results.some(r => r.report.status === 'blocked'));
+    reports.push(results.map(item => item.report));
     for (const [index, item] of results.entries()) {
       const contextDigest = prior.contexts[index];
       ensure(contextDigest && !requests.has(item.requestId));
@@ -54,7 +57,25 @@ export async function lineage(
       previous.set(item.report.role, { requestId: item.requestId, contextDigest, revision: candidate.revision, findings: item.report.findings });
     }
   }
-  return { previous, requests, usage };
+  return { previous, requests, usage, reports };
+}
+
+/** Pair each resolved disposition with the sanitized blocker from that role's preceding turn. */
+export function resolvedBlockers(rounds: readonly (readonly RoleReport[])[]): readonly { file: string; line: number; message: string }[] {
+  const resolved = new Map<string, { file: string; line: number; message: string }>();
+  for (const [index, reports] of rounds.entries()) {
+    for (const report of reports) {
+      const prior = rounds[index - 1]?.find(item => item.role === report.role);
+      for (const disposition of report.dispositions ?? []) {
+        if (disposition.resolution !== 'resolved') continue;
+        const finding = prior?.findings.find(item => item.id === disposition.id && item.severity === 'error');
+        ensure(finding && disposition.role === report.role);
+        const { file, line, message } = finding;
+        resolved.set(digest([file, line, message]), { file, line, message });
+      }
+    }
+  }
+  return [...resolved.values()];
 }
 
 type Resolution = NonNullable<RoleReport['dispositions']>[number];

@@ -1,35 +1,49 @@
+import { sourceAnswer, sourceQuestion } from './studio-source-choice.ts';
 import { createIntakeCall, type IntakeProvider } from './studio-intake-provider.ts';
 import { isObj, only } from './workspace-ui-repair-request.ts';
 
 /** Controlled Decision 2 adapter. Only fixed decisions and this request cross the boundary. */
-export function createClassifier(config: IntakeProvider | undefined): ReturnType<typeof createIntakeCall> {
-  return createIntakeCall(
-    config,
-    input =>
-      JSON.stringify({
-        model: 'gemini-decision-2',
-        input,
-        questions: [
-          {
-            id: 'choice',
-            question:
-              'Which single workflow is requested? Requests for explanation, location or diagnosis are questions even when describing a bug. Repair requires an explicit instruction to fix a bug. Choose other for mixed, withdrawn, ambiguous or unrelated requests.',
-            choices: ['question', 'repair', 'other'],
-          },
-          {
-            id: 'inScope',
-            question:
-              'The user is in a coding workspace with a repository selected. Treat questions about functions, errors, behavior, architecture, configuration, tests and tooling as referring to this repository by default, even without a file or project name. Is this solely a request to understand that code or explicitly repair a bug in it? Exclude unrelated, mixed, negated and withdrawn requests.',
-          },
-          {
-            id: 'complete',
-            question:
-              'For a question, can investigation BEGIN in the selected repository? A clear topic and information need suffice. Repository-wide overviews count. Do not require filenames, code snippets, a known answer or reproduction steps. Unresolved references without a subject are incomplete. For repair require a goal, observed behavior and expected behavior.',
-          },
-        ],
-      }),
-    decision,
-  );
+function encode(input: string, local: boolean) {
+  return JSON.stringify({
+    model: 'gemini-decision-2',
+    input,
+    questions: [
+      {
+        id: 'choice',
+        question:
+          'Which single workflow is requested? Requests for explanation, location or diagnosis are questions even when describing a bug. Repair requires an explicit instruction to fix a bug. Choose other for mixed, withdrawn, ambiguous or unrelated requests.',
+        choices: ['question', 'repair', 'other'],
+      },
+      {
+        id: 'inScope',
+        question:
+          'The user is in a coding workspace with a repository selected. Treat questions about functions, errors, behavior, architecture, configuration, tests and tooling as referring to this repository by default, even without a file or project name. Is this solely a request to understand that code or explicitly repair a bug in it? Exclude unrelated, mixed, negated and withdrawn requests.',
+      },
+      {
+        id: 'complete',
+        question:
+          'For a question, can investigation BEGIN in the selected repository? A clear topic and information need suffice. Repository-wide overviews count. Do not require filenames, code snippets, a known answer or reproduction steps. Unresolved references without a subject are incomplete. For repair require a goal, observed behavior and expected behavior.',
+      },
+      ...(local ? [sourceQuestion] : []),
+    ],
+  });
+}
+// Both local and ordinary Auto intake spend the same reservations.
+export function createClassifier(config: IntakeProvider | undefined): { standard: ReturnType<typeof createIntakeCall>; local: ReturnType<typeof createIntakeCall> } {
+  const budget = { active: 0, calls: 0, tokens: 0 };
+  return {
+    standard: createIntakeCall(config, input => encode(input, false), decision, budget),
+    local: createIntakeCall(
+      config,
+      input => encode(input, true),
+      raw => {
+        if (!isObj(raw)) return;
+        const { source, ...workflow } = raw;
+        return decision(workflow) === 'repair' ? sourceAnswer(source) : undefined;
+      },
+      budget,
+    ),
+  };
 }
 
 function score(n: unknown): n is number {

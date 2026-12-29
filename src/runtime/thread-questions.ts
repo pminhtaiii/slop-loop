@@ -73,6 +73,17 @@ async function submit(t, text) {
       return await triageThread(t, text, status);
     }
     if (!prior && !reference) t.question = null;
+    let cancelled=false;
+    if(!prior&&!reference&&explicit&&t.project.localDelivery){
+      const cancel=el('button',tr('Cancel routing','Huỷ phân loại'));
+      cancel.type='button';
+      cancel.onclick=()=>{
+        cancelled=true;
+        cancel.disabled=true;
+        void request('conversations/intake',{action:'cancel',idempotencyKey:key}).catch(()=>{});
+      };
+      status.append(cancel);
+    }
     const receipt = prior
       ? await request(
           'conversations/questions/' +
@@ -101,6 +112,11 @@ async function submit(t, text) {
           },
           signal,
         );
+    if(cancelled||receipt.state==='cancelled')return;
+    if(receipt.localStart){
+      if(!offerAutoStart?.(t,text,key,receipt.localStart))append(t,el('p',tr('Select New repair and submit the request again.','Chọn tác vụ mới và gửi lại yêu cầu.')));
+      return;
+    }
     if (clarification(t, receipt, key)) return;
     if (receipt.state === 'manual' || receipt.state === 'cancelled') {
       append(

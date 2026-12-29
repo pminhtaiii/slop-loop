@@ -48,20 +48,26 @@ const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 function entries(data: Buffer) {
   return decoder.decode(data).split('\0').filter(Boolean);
 }
-function tracked(data: Buffer, modes: Map<string, string>, sparse?: Set<string>) {
-  const map = new Map<string, string>();
+function tracked(data: Buffer, modes: Map<string, string>, sparse?: Set<string>, strict = false) {
+  const ids = new Map<string, string>();
+  // Excluded paths can still be staged. Compare metadata only, never pass their IDs to contents().
+  const excluded = new Map<string, string>();
   for (const line of entries(data)) {
     const match = /^(?:[HS] )?100(?:644|755) (?:blob ([a-f0-9]{40,64})|([a-f0-9]{40,64}) 0)\t(.+)$/u.exec(line);
     if (!match?.[3]) throw Error('UNSUPPORTED');
     const id = match[1] ?? match[2];
     if (!id || !safeName(match[3])) throw Error('UNSUPPORTED');
     if (line.startsWith('S ')) sparse?.add(match[3]);
-    if (eligiblePath(match[3])) {
-      map.set(match[3], id);
-      modes.set(match[3], line.startsWith('100') ? line.slice(0, 6) : line.slice(2, 8));
+    const mode = line.startsWith('100') ? line.slice(0, 6) : line.slice(2, 8);
+    if (!eligiblePath(match[3])) {
+      if (strict) throw Error('UNREPRESENTABLE');
+      excluded.set(match[3], mode + ' ' + id);
+      continue;
     }
+    ids.set(match[3], id);
+    modes.set(match[3], mode);
   }
-  return map;
+  return { ids, excluded };
 }
 
 async function contents(root: string, ids: Set<string>) {
@@ -119,7 +125,30 @@ async function inventory(project: Project) {
   return hash.update(index);
 }
 
-export async function snapshot(project: Project): Promise<{ input: ProjectSnapshot; stamp: string } | undefined> {
+/** A committed choice never reads mutable layers into the repair baseline. */
+export async function committedSnapshot(project: Project, head: string): Promise<ProjectSnapshot> {
+  const modes = new Map<string, string>();
+  const { ids } = tracked(await readGit(project.root, ['ls-tree', '-rz', head]), modes, undefined, true);
+  const blobs = await contents(project.root, new Set(ids.values()));
+  const base = Object.fromEntries(
+    [...ids].map(([path, id]) => {
+      const text = blobs.get(id);
+      if (text === undefined) throw Error('INCOMPLETE');
+      return [path, text];
+    }),
+  );
+  if (!Object.keys(base).some(path => path.endsWith('.py'))) throw Error('MISSING_SOURCE');
+  const layer = Object.fromEntries(modes);
+  return { projectId: project.id, head, base, staged: {}, working: {}, untracked: {}, modes: { base: layer, staged: layer, working: layer, untracked: {} } };
+}
+
+export type SnapshotPurpose = 'capture' | 'survey';
+
+export async function snapshot(
+  project: Project,
+  strict = false,
+  purpose: SnapshotPurpose = 'capture',
+): Promise<{ input: ProjectSnapshot; stamp: string; hasUntracked: boolean; hasExcludedStaging: boolean; hasPython: boolean } | undefined> {
   const hash = await inventory(project);
   let remaining = 8 * 1024 * 1024;
   const { root, head } = project;
@@ -134,8 +163,9 @@ export async function snapshot(project: Project): Promise<{ input: ProjectSnapsh
   hash.update(stage).update(other);
   const sparse = new Set<string>();
   const modes = { base: new Map<string, string>(), staged: new Map<string, string>(), working: new Map<string, string>(), untracked: new Map<string, string>() };
-  const baseIds = tracked(tree, modes.base),
-    indexIds = tracked(stage, modes.staged, sparse);
+  const { ids: baseIds, excluded: baseExcluded } = tracked(tree, modes.base, undefined, strict);
+  const { ids: indexIds, excluded: indexExcluded } = tracked(stage, modes.staged, sparse, strict);
+  const hasExcludedStaging = Object.keys(delta(baseExcluded, indexExcluded)).length > 0;
   const blobs = await contents(root, new Set([...baseIds.values(), ...indexIds.values()]));
   const layer = (ids: Map<string, string>) =>
     new Map(
@@ -170,7 +200,8 @@ export async function snapshot(project: Project): Promise<{ input: ProjectSnapsh
     hash.update([info.dev, info.ino, info.ctimeNs].join(':'));
     (index.has(path) ? work : untracked).set(path, admit(bytes));
   }
-  if (![...work.keys(), ...untracked.keys()].some(path => path.endsWith('.py'))) throw Error('MISSING_SOURCE');
+  const hasPython = [...work.keys(), ...untracked.keys()].some(path => path.endsWith('.py'));
+  if (purpose === 'capture' && !hasPython) throw Error('MISSING_SOURCE');
   const input = Object.freeze({
     modes: Object.freeze({
       base: Object.freeze(Object.fromEntries(modes.base)),
@@ -185,5 +216,5 @@ export async function snapshot(project: Project): Promise<{ input: ProjectSnapsh
     working: delta(index, work),
     untracked: Object.freeze(Object.fromEntries(untracked)),
   });
-  return { input, stamp: hash.update(JSON.stringify(input)).digest('hex') };
+  return { input, stamp: hash.update(JSON.stringify(input)).digest('hex'), hasUntracked: other.length > 0, hasExcludedStaging, hasPython };
 }

@@ -23,6 +23,13 @@ export interface ProjectOptions {
   readonly taskPipeline?: TaskPipeline;
   /** Trusted host opt-out of the released Studio workspace setup permission. */
   readonly taskSetup?: boolean;
+  /** Trusted host permission. A preview or model suggestion cannot authorize a local branch. */
+  readonly localDelivery?: {
+    permitted(): boolean;
+    inspected?(): Promise<void>;
+    checkpoint?(phase: 'before-ref' | 'after-ref' | 'before-ack' | 'cleanup'): void;
+    cleanup?(taskId: string, branch: string, commit: string): boolean;
+  };
   readonly baseline?: BaselineHost;
   readonly beforeCompare?: () => void;
   readonly onCapture?: (input: ProjectSnapshot) => void;
@@ -69,6 +76,7 @@ interface Row {
   readonly selection: string;
 }
 export interface ProjectLibrary {
+  readonly localDelivery?: ProjectOptions['localDelivery'];
   taskReceipt(selection: string, taskId: string, binding: string): string;
   readonly checks: readonly RecipeId[];
   questions(): RefreshQuestions | undefined;
@@ -118,10 +126,19 @@ export function projectLibrary(options: ProjectOptions, operator: string, live?:
     );
   }
   function row(req: IncomingMessage, p: Profile) {
-    return { name: p.name, group: 'Local', questions: true, repair: false, selection: sign(req, p, now() + 900000), ...(options.taskPipeline ? { instructionRequired: true } : {}) };
+    return {
+      name: p.name,
+      group: 'Local',
+      questions: true,
+      repair: false,
+      selection: sign(req, p, now() + 900000),
+      ...(options.taskPipeline ? { instructionRequired: true } : {}),
+      ...(options.localDelivery && !p.identity.endsWith(':absent') ? { localDelivery: true } : {}),
+    };
   }
   let picking = false;
   return {
+    localDelivery: options.localDelivery,
     taskReceipt(selection, taskId, binding) {
       return createHmac('sha256', key)
         .update(JSON.stringify(['repair', selection, taskId, binding]))

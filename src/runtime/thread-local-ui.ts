@@ -37,6 +37,8 @@ function localOutcome(result) {
   if (result.status === 'saved') return tr('Progress saved. Check results are unavailable.', 'Đã lưu tiến độ. Chưa có kết quả kiểm thử.');
   if (result.status === 'denied') return tr('Repair denied. Check runner access and reopen the saved repair.', 'Từ chối sửa lỗi. Kiểm tra quyền chạy và mở lại tác vụ.');
   return ({
+    delivery: tr('Delivery unconfirmed. Check the saved receipt and branch before retrying.', 'Chưa xác nhận bàn giao. Kiểm tra biên nhận và nhánh trước khi thử lại.'),
+    review: tr('Review paused. Check saved findings and permissions before continuing.', 'Đã tạm dừng đánh giá. Kiểm tra bằng chứng và quyền trước khi tiếp tục.'),
     'runner-unavailable': tr('Isolated runner unavailable. Restore the runner before continuing.', 'Chưa có môi trường chạy cô lập. Khôi phục trước khi tiếp tục.'),
     'checks-failed': tr('Candidate checks failed. Inspect the saved changes.', 'Kiểm thử thất bại. Kiểm tra thay đổi đã lưu.'),
     prerequisite: tr('Bug did not reproduce. Review the baseline.', 'Chưa tái hiện lỗi. Kiểm tra trạng thái ban đầu.'),

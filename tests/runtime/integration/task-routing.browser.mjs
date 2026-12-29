@@ -1,0 +1,47 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { chromium } from 'playwright';
+import { token } from './project-library.fixture.ts';
+import { instruction, routingFixture, scores } from './task-routing.fixture.ts';
+
+test('Send offers a local source preview, supports cancellation, and needs explicit approval', async t => {
+  let answer = scores('main', 0.89);
+  const f = await routingFixture({ complete: async () => answer });
+  t.after(f.close);
+  const browser = await chromium.launch({ channel: 'chrome' });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ locale: 'en-US' });
+  page.setDefaultTimeout(120000);
+  const button = name => page.getByRole('button', { name, exact: true });
+  await page.goto(f.url + '/conversation/thread');
+  await page.fill('#token', token);
+  await page.press('#token', 'Enter');
+  await page.waitForFunction(() => document.querySelector('#local-project button:enabled'));
+  const send = async () => {
+    await page.fill('#prompt', instruction);
+    const response = page.waitForResponse(r => r.url().endsWith('/conversations/intake') && r.request().postDataJSON()?.mode === 'auto');
+    await page.click('#send');
+    const body = await (await response).json();
+    console.log('Auto response', body.result?.state, body.result?.localStart?.status, body.result?.localStart?.source, f.calls.length);
+    assert.equal(body.ok, true);
+    await page.waitForFunction(() => !document.querySelector('#prompt').disabled);
+    console.log('Local controls', await page.locator('#local-project').textContent(), await page.locator('#thread').innerText());
+  };
+  await send();
+  assert.equal(await button('Confirm repair').count(), 1);
+  assert.equal(await button('Create integration branch').count(), 0);
+  await button('Confirm repair').click();
+  await button('Use committed current branch').waitFor();
+  const cancelled = page.waitForResponse(r => r.url().endsWith('/conversations/intake') && r.request().postDataJSON()?.action === 'cancel');
+  await button('Cancel setup').click();
+  assert.equal((await (await cancelled).json()).result.state, 'cancelled');
+  assert.equal(f.git('for-each-ref', 'refs/studio', 'refs/heads/studio'), '');
+  answer = scores('main');
+  await send();
+  await button('Create integration branch').waitFor();
+  assert.equal(f.git('for-each-ref', 'refs/studio', 'refs/heads/studio'), '');
+  await button('Create integration branch').click();
+  await page.getByText(/Workspace ready/).waitFor();
+  assert.equal(f.git('for-each-ref', '--format=%(objectname)', 'refs/heads/studio'), f.git('rev-parse', 'main'));
+  assert.equal(f.calls.length, 2);
+});

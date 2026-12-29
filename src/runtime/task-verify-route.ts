@@ -36,6 +36,7 @@ export async function verifyRoute(req: IncomingMessage, res: ServerResponse, lib
   ensure(project && options.taskSetup !== false);
   const location = await taskLocation(options.directory, project, caller, { taskId });
   const setup = await loadSetup(location, project);
+  if (setup.intent.start) ensure(options.localDelivery?.permitted() === true);
   const host = options.taskPipeline ? restoreTask(options.taskPipeline, location, project.id, setup) : options.taskHost;
   ensure(host?.released === true);
   const progress = progressReport(location);

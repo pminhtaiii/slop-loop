@@ -42,7 +42,21 @@ export async function inspectRepository(project: Checkout): Promise<string> {
   await directoryId(admin);
   const common = await commonDirectory(project);
   for (const name of ['MERGE_HEAD', 'REBASE_HEAD', 'rebase-merge', 'rebase-apply', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'index.lock', 'config.worktree']) ensure(!present(join(admin, name)));
-  for (const name of ['objects', 'refs', 'refs/studio', 'worktrees', 'logs', 'logs/refs', 'logs/refs/studio', 'objects/info', 'objects/pack']) {
+  for (const name of [
+    'objects',
+    'refs',
+    'refs/studio',
+    'refs/heads',
+    'refs/heads/studio',
+    'logs/refs/heads',
+    'logs/refs/heads/studio',
+    'worktrees',
+    'logs',
+    'logs/refs',
+    'logs/refs/studio',
+    'objects/info',
+    'objects/pack',
+  ]) {
     const path = join(common, name);
     if (present(path)) await directoryId(path);
   }

@@ -1,3 +1,4 @@
+import { START_UI } from './task-start-ui.ts';
 import { TASK_HISTORY_UI } from './task-history-ui.ts';
 import { TASK_RETIRE_UI } from './task-retire-ui.ts';
 import { TASK_VERIFY_UI } from './task-verify-ui.ts';
@@ -122,9 +123,10 @@ export const CONVERSATION_TARGETS = String.raw`
   }
   var prepareButton, preparation, preparationTarget,readinessButton;
   var startWorkspace,refreshWorkspace,workspaceNote,workspaceStatus,workspaceId,workspaceRequest;
-  var runTask,progressStatus,retryTask,workspaceReceipt;
+  var runTask,progressStatus,retryTask,workspaceReceipt,sourceChooser;
   ${TASK_VERIFY_UI}
   ${TASK_HISTORY_UI}
+  ${START_UI}
   async function runAdmittedTask(){
     var active=state,target=state.target,id=workspaceId;
     if(!id||!target||active.preparing)return;
@@ -153,9 +155,11 @@ export const CONVERSATION_TARGETS = String.raw`
       drawVerification(result.verification);
       if(result.verification?.retirement?.status==="retired")return;
       progressStatus.textContent=result.verification?"Progress saved · "+result.sequence+" checkpoints.":result.status==="saved"?"Progress saved · "+result.sequence+" checkpoints. Verification is separate.":
+        result.reason==="prerequisite"&&target.localDelivery?"The reported bug did not reproduce. Start a new isolated repair to choose a different source.":
         result.reason==="prerequisite"?"The reported bug did not reproduce. Review the baseline and approve a new scope before changing prerequisites.":
         result.reason==="checks-failed"?"Candidate checks failed. The isolated changes are saved.":
         result.reason==="runner-unavailable"?"The isolated runner is unavailable. Verification is incomplete.":
+        result.reason==="instruction-changed"?"Restore the approved instruction or start a new repair for this request.":
         result.status==="denied"?"Repair unavailable. Connect a permitted isolated runner.":"Repair paused. Check saved progress before continuing.";
     }catch(_){
       if(active===state&&target===state.target&&id===workspaceId&&verificationEpoch===tick){
@@ -168,17 +172,26 @@ export const CONVERSATION_TARGETS = String.raw`
       renderPreparation(state.target);
     }
   }
-  async function inspectWorkspace(refresh){
+  async function inspectWorkspace(refresh,routed){
     var active=state,target=state.target;
     if(!target||active.preparing)return;
     active.preparing=true;
     if(!refresh&&recoveryPanel){recoveryEpoch++;recoveryPanel.hidden=true;}
+    if(routed)workspaceRequest=routed.key;
     if(!refresh&&!workspaceRequest)workspaceRequest=crypto.randomUUID();
     var key=refresh?{taskId:workspaceId}:{requestId:workspaceRequest};
     renderPreparation(target);
     workspaceStatus.textContent=refresh?"Checking for changes…":"Creating a private repair workspace…";
     try{
-      var result=await apiCall("workspace",{},{selection:target.selection,...key});
+      if(!refresh&&target.localDelivery&&target.instructionRequired&&!byId("conv-prompt-input").value.trim()){
+        workspaceStatus.textContent="Describe your repair before selecting a source.";
+        workspaceRequest=null;
+        return;
+      }
+      if(!refresh&&target.localDelivery)sourceChooser=new AbortController();
+      var result=!refresh&&target.localDelivery?
+        await startChoices(workspaceStatus,byId("conv-prompt-input"),fields=>apiCall("workspace",{},{selection:target.selection,...fields}),()=>state===active&&state.target===target,en=>en,workspaceRequest,routed?.preview??"unspecified",sourceChooser.signal):
+        await apiCall("workspace",{},{selection:target.selection,...key});
       if(active!==state||target!==state.target||(refresh&&workspaceId!==key.taskId))return;
       if(result.status==="isolated"){
         if(workspaceId!==result.taskId)progressStatus.textContent="";
@@ -187,6 +200,11 @@ export const CONVERSATION_TARGETS = String.raw`
         workspaceRequest=null;
         workspaceStatus.textContent="Isolated workspace ready · "+result.changedFiles+" agent changes."+
           (result.diverged?" Checkout changed. The task baseline is unchanged.":"");
+        if(result.branch)workspaceStatus.append(" Integration branch · "+result.branch);
+      }else if(result.status==="cancelled"){
+        workspaceRequest=null;
+        if(routed)void apiCall("auto",{},{action:"cancel",idempotencyKey:routed.key}).catch(()=>{});
+        workspaceStatus.textContent="Setup cancelled.";
       }else if(result.status==="shallow"){
         showHistoryOffer(active,target,result.history);
       }else if(result.status==="changed"||result.status==="denied"){
@@ -206,6 +224,8 @@ export const CONVERSATION_TARGETS = String.raw`
     prepareButton.hidden=!local;
 readinessButton.hidden=!local;
     if(target!==preparationTarget){
+      sourceChooser?.abort();
+      sourceChooser=null;
       preparationTarget=target;
       workspaceId=workspaceRequest=workspaceReceipt=null;
       workspaceStatus.textContent=progressStatus.textContent="";

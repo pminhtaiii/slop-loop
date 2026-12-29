@@ -1,9 +1,9 @@
+import { ensure, directoryId, taskLocation } from './task-state.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { ProjectLibrary, ProjectOptions } from './project-library.ts';
 import { idOf, only, readBody, sendJson } from './workspace-ui-repair-request.ts';
-import { ensure, directoryId, taskLocation } from './task-state.ts';
 import { withTaskLock } from './task-lock.ts';
-import { retire } from './task-retire.ts';
+import { retireProjectTask } from './task-local-retirement.ts';
 
 export async function retireRoute(req: IncomingMessage, res: ServerResponse, library: ProjectLibrary, options: ProjectOptions): Promise<void> {
   const body = await readBody(req);
@@ -17,10 +17,6 @@ export async function retireRoute(req: IncomingMessage, res: ServerResponse, lib
   ensure(project && options.taskSetup !== false);
   const location = await taskLocation(options.directory, project, caller, { taskId });
   await directoryId(location.folder, true);
-  const result = await withTaskLock(
-    location.folder,
-    () => retire({ location, project, current, host: options.taskHost, ...(options.taskPipeline ? { pipeline: options.taskPipeline } : {}) }, discard),
-    true,
-  );
+  const result = await withTaskLock(location.folder, () => retireProjectTask(options, location, project, current, discard), true);
   sendJson(res, 200, { ok: true, result });
 }
