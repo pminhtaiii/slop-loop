@@ -1,0 +1,56 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { chromium } from 'playwright';
+import { token } from './project-library.fixture.ts';
+import { publicationFixture } from './task-publication.fixture.ts';
+
+test('Unified Chat opens one approved draft from the repair summary in a separate tab', async t => {
+  const f = await publicationFixture(true);
+  t.after(f.close);
+  const before = f.state();
+  const browser = await chromium.launch({ channel: 'chrome' });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ locale: 'en-US' });
+  page.setDefaultTimeout(180000);
+  page.on('response', async response => {
+    if (!response.url().includes('/conversations/projects/')) return;
+    const data = await response.json();
+    console.log(response.url().split('/').pop(), data.result?.status, data.result?.reason);
+  });
+  await page.context().route('https://github.com/**', route => route.fulfill({ contentType: 'text/html', body: '<title>Controlled GitHub</title>' }));
+  const button = name => page.getByRole('button', { name, exact: true });
+  await page.goto(f.url + '/conversation/thread');
+  await page.fill('#token', token);
+  await page.press('#token', 'Enter');
+  await button('Add local project').click();
+  await page.fill('#prompt', f.instruction);
+  await button('Start isolated repair').click();
+  await button('Run admitted repair').click();
+
+  const panel = page.locator('#local-project');
+  await panel.getByText(/team\/demo · private/).waitFor();
+  assert.equal(await button('Preview draft PR').count(), 0);
+  const approve = button('Push and open draft PR');
+  assert.equal(await approve.count(), 1);
+  assert.equal(f.pushes.length, 0);
+  await panel.getByText('Review draft details', { exact: true }).click();
+  await panel.getByLabel('Title', { exact: true }).fill('Correct captured line');
+  assert.ok(await approve.isDisabled());
+  await button('Refresh preview').click();
+  await approve.click();
+  const link = panel.getByRole('link', { name: 'Draft PR #17' });
+  await link.waitFor();
+  const summary = await link.locator('xpath=ancestor::article[1]').innerText();
+  for (const fact of ['Delivered locally', 'main.py', 'pytest', 'Standards', 'Spec', 'Draft PR #17']) assert.ok(summary.includes(fact), fact);
+  assert.equal(await link.getAttribute('target'), '_blank');
+  assert.match(await link.getAttribute('rel'), /noopener/);
+  const [tab] = await Promise.all([page.context().waitForEvent('page'), link.click()]);
+  await tab.waitForLoadState();
+  assert.equal(tab.url(), 'https://github.com/team/demo/pull/17');
+  assert.ok(await tab.evaluate(() => window.opener === null));
+  assert.equal(f.pushes.length, 1);
+  assert.equal(f.drafts.length, 1);
+  assert.equal(f.drafts[0].title, 'Correct captured line');
+  assert.equal(await approve.count(), 0);
+  assert.deepEqual(f.state(), before);
+});

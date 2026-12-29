@@ -1,4 +1,4 @@
-/** Unified Chat offers one read-only destination question. Never infer publication approval from prose. */
+/** Unified Chat offers one combined push and draft decision. Never infer publication approval from prose. */
 export const PUBLICATION_UI = String.raw`
 function draftIntent(text){
   if(!/\b(?:pr|pull request)\b/iu.test(text))return;
@@ -8,6 +8,7 @@ function draftIntent(text){
 }
 function publicationQuestion(panel,taskId,instruction,post,current){
   const intent=draftIntent(instruction);
+  const summary=panel.querySelector('article');
   const question=el('article');
   panel.append(question);
   let busy=false;
@@ -66,6 +67,44 @@ function publicationQuestion(panel,taskId,instruction,post,current){
       preview(edits);
     }));
     question.append(review);
+    if(ready){
+      const approve=button('Push and open draft PR','Đẩy nhánh và mở PR nháp',()=>publish(value));
+      review.oninput=()=>{approve.disabled=true;};
+      question.append(approve,button('Keep local','Giữ ở máy',()=>preview({intent:'local',binding:value.binding})));
+    }
+  }
+  async function publish(value){
+    busy=true;
+    question.textContent=tr('Publishing the approved repair…','Đang đăng bản sửa đã duyệt…');
+    const result=await post('publication',{taskId,intent:'approve',binding:value.binding}).catch(()=>({status:'unknown'}));
+    busy=false;
+    if(!question.isConnected||!current())return;
+    const pushed=tr('Pushed ','Đã đẩy ')+value.repository+' · '+value.head+'. ';
+    const messages={
+      'push-rejected':tr('Push rejected. No draft was requested.','Không đẩy được nhánh. Chưa yêu cầu tạo PR.'),
+      'push-unknown':tr('Push outcome unknown. Check GitHub before continuing.','Chưa rõ kết quả đẩy nhánh. Hãy kiểm tra GitHub.'),
+      'pushed':pushed+tr('Could not reconfirm the destination. No draft was requested.','Không thể xác nhận lại đích. Chưa yêu cầu tạo PR.'),
+      'draft-rejected':pushed+tr('GitHub rejected the draft request.','GitHub đã từ chối tạo PR nháp.'),
+      'draft-unknown':pushed+tr('Draft outcome unknown. Check GitHub before continuing.','Chưa rõ kết quả tạo PR nháp. Hãy kiểm tra GitHub.'),
+      'stale':tr('This decision is no longer current. Review the latest preview.','Quyết định đã cũ. Hãy xem bản xem trước mới nhất.'),
+      'held':tr('Publication stopped. Check the destination and permissions.','Đã dừng. Kiểm tra đích và quyền truy cập.')
+    };
+    if(result.status==='published'&&typeof result.url==='string'){
+      const prefix='https://github.com/'+value.repository+'/pull/';
+      const number=result.url.slice(prefix.length);
+      if(result.url.startsWith(prefix)&&/^[1-9][0-9]*$/u.test(number)){
+        const line=el('p',value.title+' · '+value.passed+tr(' passed · Standards and Spec passed · ',' đạt · Đạt đánh giá Standards và Spec · '));
+        const link=el('a',tr('Draft PR #','PR nháp #')+number);
+        link.href=result.url;
+        link.target='_blank';
+        link.rel='noopener noreferrer';
+        line.append(link);
+        if(summary){question.remove();summary.append(line);}
+        else question.replaceChildren(line);
+        return;
+      }
+    }
+    question.textContent=messages[result.status]||tr('Publication outcome unknown. Check GitHub before continuing.','Chưa rõ kết quả. Hãy kiểm tra GitHub.');
   }
   async function preview(fields){
     busy=true;

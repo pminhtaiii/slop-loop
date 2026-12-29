@@ -63,7 +63,7 @@ export interface GitHubTarget {
   readonly repositoryId: number;
   readonly visibility: 'public' | 'private' | 'internal';
 }
-export async function githubTarget(host: PublicationHost, target: NonNullable<Awaited<ReturnType<typeof localTarget>>>): Promise<GitHubTarget> {
+export async function githubTarget(host: PublicationHost, target: NonNullable<Awaited<ReturnType<typeof localTarget>>>, pushed?: string): Promise<GitHubTarget> {
   const { remote, repository, head } = target;
   const prefix = 'repos/' + repository;
   const user = await host.github('user');
@@ -95,20 +95,26 @@ export async function githubTarget(host: PublicationHost, target: NonNullable<Aw
   // Git rejects both an occupied branch and a file/directory ref collision.
   const prefixName = head.split('/')[0];
   ensure(prefixName);
-  const heads = await refs(prefixName);
+  const heads = await refs(pushed ? head : prefixName);
   const proposed = 'refs/heads/' + head;
-  ensure(
-    Array.isArray(heads) &&
-      heads.every(
-        (item: unknown) =>
-          isObj(item) &&
-          typeof item.ref === 'string' &&
-          item.ref.startsWith('refs/heads/' + prefixName) &&
-          item.ref !== proposed &&
-          !item.ref.startsWith(proposed + '/') &&
-          !proposed.startsWith(item.ref + '/'),
-      ),
-  );
+  if (pushed) {
+    ensure(Array.isArray(heads));
+    const exact = heads.filter((row: unknown) => isObj(row) && row.ref === proposed);
+    const row: unknown = exact[0];
+    ensure(exact.length === 1 && isObj(row) && isObj(row.object) && row.object.type === 'commit' && row.object.sha === pushed);
+  } else
+    ensure(
+      Array.isArray(heads) &&
+        heads.every(
+          (item: unknown) =>
+            isObj(item) &&
+            typeof item.ref === 'string' &&
+            item.ref.startsWith('refs/heads/' + prefixName) &&
+            item.ref !== proposed &&
+            !item.ref.startsWith(proposed + '/') &&
+            !proposed.startsWith(item.ref + '/'),
+        ),
+    );
   const rules = await host.github(prefix + '/rules/branches/' + encodeURIComponent(head));
   ensure(Array.isArray(rules) && rules.length === 0);
   return { remote, repository, head, base, baseTip: ref.object.sha, account: user.login, accountId: user.id, repositoryId: repo.id, visibility };

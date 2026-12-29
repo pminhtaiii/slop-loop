@@ -1,3 +1,4 @@
+import { submit, type Approval } from './task-publication-submit.ts';
 import { isolate, materialize } from './task-publication-scope.ts';
 import { recheck } from './task-publication-checks.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -17,6 +18,7 @@ import { cleanCandidate } from './task-publication-candidate.ts';
 interface Pending {
   token: string;
   overlap?: string;
+  approval?: Approval;
 }
 const previews = new WeakMap<ProjectLibrary, Map<string, Pending>>();
 
@@ -34,7 +36,7 @@ function field(value: unknown, length: number, multiline = false) {
   return value;
 }
 
-/** A preview is scoped to one authenticated task and invalidated on replacement. No remote mutation is available here. */
+/** A preview is scoped to one authenticated task and invalidated on replacement. Approval consumes the exact prepared value under the same task lock. */
 export async function publicationRoute(req: IncomingMessage, res: ServerResponse, library: ProjectLibrary, options: ProjectOptions): Promise<void> {
   const body = await readBody(req);
   ensure(req.method === 'POST' && !Array.isArray(body) && only(body, ['selection', 'taskId', 'intent', 'remote', 'base', 'head', 'title', 'description', 'binding', 'resolution']));
@@ -44,13 +46,11 @@ export async function publicationRoute(req: IncomingMessage, res: ServerResponse
   ensure(typeof selection === 'string' && typeof caller === 'string' && taskId);
   const current = () => library.resolve(req, selection);
   const project = await current();
-  ensure(project && options.taskSetup !== false && options.localDelivery?.permitted());
+  ensure(project);
   const location = await taskLocation(options.directory, project, caller, { taskId });
   const result = await withTaskLock(
     location.folder,
     async () => {
-      const offer = await readLocalDelivery(location, project);
-      ensure(offer);
       const active = previews.get(library) ?? new Map<string, Pending>();
       previews.set(library, active);
       const key = location.owner + taskId;
@@ -59,6 +59,20 @@ export async function publicationRoute(req: IncomingMessage, res: ServerResponse
       ensure(include || body.resolution === undefined);
       if ((binding !== undefined || include) && (!pending || binding !== pending.token || (include && !pending.overlap))) return { status: 'stale' };
       active.delete(key);
+      ensure(options.taskSetup !== false && options.localDelivery?.permitted());
+      const offer = await readLocalDelivery(location, project);
+      ensure(offer);
+      if (intent === 'approve') {
+        if (!pending?.approval || binding !== pending.token || include) return { status: 'stale' };
+        ensure(only(body, ['selection', 'taskId', 'intent', 'binding']));
+        const approval = pending.approval;
+        ensure(approval.selection === selection && approval.identity === project.identity && approval.receipt === digest(offer));
+        return submit(options.publication ?? githubHost, project, offer, approval, async () => {
+          ensure(options.taskSetup !== false && options.localDelivery?.permitted() && (await current())?.identity === project.identity);
+          const receipt = await readLocalDelivery(location, project);
+          ensure(receipt && digest(receipt) === approval.receipt);
+        });
+      }
       if (intent !== 'draft') return { status: intent === 'local' || intent === 'takeover' ? intent : 'clarify' };
       const reports = offer.assessment?.reports;
       ensure(
@@ -81,7 +95,8 @@ export async function publicationRoute(req: IncomingMessage, res: ServerResponse
       const remote = field(body.remote, 100),
         base = field(body.base, 150),
         head = field(body.head, 150);
-      const target = await localTarget(project.root, offer, { ...(remote ? { remote } : {}), ...(base ? { base } : {}), ...(head ? { head } : {}) });
+      const input = { ...(remote ? { remote } : {}), ...(base ? { base } : {}), ...(head ? { head } : {}) };
+      const target = await localTarget(project.root, offer, input);
       if (!target) return { status: 'destination' };
       const destination = await githubTarget(options.publication ?? githubHost, target);
       const currentDelivery = async () => {
@@ -130,7 +145,21 @@ export async function publicationRoute(req: IncomingMessage, res: ServerResponse
       };
       const token = library.taskReceipt(selection, taskId, digest([randomUUID(), location.owner, project.identity, offer.binding, value]));
       if (active.size >= 1024) active.delete(active.keys().next().value ?? '');
-      active.set(key, { token });
+      active.set(key, {
+        token,
+        approval: {
+          selection,
+          identity: project.identity,
+          receipt: digest(offer),
+          input,
+          destination,
+          commit: value.commit,
+          tree: value.tree,
+          comparison: digest([value.history, value.diff]),
+          title: value.title,
+          description: value.description,
+        },
+      });
       return { status: 'preview', ...value, binding: token };
     },
     true,
