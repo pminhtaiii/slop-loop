@@ -1,4 +1,4 @@
-import { digest, type IntegrationStart } from './task-state.ts';
+import { digest, localPolicy, type IntegrationStart } from './task-state.ts';
 import type { Project, ProjectLibrary } from './project-library.ts';
 import type { Source } from './task-start-source.ts';
 
@@ -26,16 +26,28 @@ export interface Preview {
   readonly source: Source;
   readonly commit: string;
   readonly branch: string;
-  readonly approval: string;
+  readonly approval?: string;
+  readonly policy?: string;
 }
 /** Sign the observed state identically for manual choices and read-only Auto suggestions. */
 export function previewStart(
   { library, selection, requestId, caller, project, instruction }: PreviewContext,
-  { source, observed, checkout, commit }: { source: Source; observed: string; checkout: string; commit: string },
+  { source, observed, checkout, commit, branch: current }: { source: Source; observed: string; checkout: string; commit: string; branch: string },
 ): { taskId: string; start: IntegrationStart; preview: Preview } {
   const taskId = digest([digest([project.id, caller]), requestId]);
   const branch = 'refs/heads/studio/' + taskId;
-  const start: IntegrationStart = { source, branch, observed, checkout, instruction: digest(instruction) };
+  const start: IntegrationStart = {
+    source,
+    branch,
+    observed,
+    checkout,
+    instruction: digest(instruction),
+    ...(library.localDelivery?.automatic === true ? { authority: localPolicy, sourceBranch: source === 'main' ? 'refs/heads/main' : current } : {}),
+  };
+  if (start.authority) {
+    const policy = library.taskReceipt(selection, taskId, digest(['integration', start]));
+    return { taskId, start, preview: { status: 'preview', source, commit, branch, policy } };
+  }
   const approval = library.taskReceipt(selection, taskId, digest(['integration', start]));
   return { taskId, start, preview: { status: 'preview', source, commit, branch, approval } };
 }

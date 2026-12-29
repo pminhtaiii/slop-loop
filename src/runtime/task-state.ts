@@ -71,7 +71,10 @@ function layerDigests(input: ProjectSnapshot) {
   return (['base', 'staged', 'working', 'untracked'] as const).map(key => digest([input[key], input.modes?.[key]]));
 }
 
+export const localPolicy = 'local-policy-v1';
 export interface IntegrationStart {
+  readonly authority?: typeof localPolicy;
+  readonly sourceBranch?: string;
   readonly source: 'main' | 'current' | 'working' | 'delivered';
   readonly previous?: string;
   readonly branch: string;
@@ -90,7 +93,11 @@ function integrationStart(value: unknown, taskId: string): IntegrationStart | un
     ensure(typeof branch === 'string' && /^refs\/heads\/studio\/[a-f0-9]{64}$/u.test(branch));
   } else ensure((source === 'main' || source === 'current' || source === 'working') && branch === 'refs/heads/studio/' + taskId && previous === undefined);
   ensure(typeof observed === 'string' && typeof checkout === 'string' && typeof instruction === 'string' && [observed, checkout, instruction].every(s => /^[0-9a-f]{64}$/u.test(s)));
-  return { source, branch, observed, checkout, instruction, ...(typeof previous === 'string' ? { previous } : {}) };
+  const { authority, sourceBranch } = value;
+  const start: IntegrationStart = { source, branch, observed, checkout, instruction, ...(typeof previous === 'string' ? { previous } : {}) };
+  if (authority === undefined) return start;
+  ensure(authority === localPolicy && source !== 'delivered' && typeof sourceBranch === 'string' && /^refs\/heads\/[^\s\0]+$/u.test(sourceBranch));
+  return { ...start, authority, sourceBranch };
 }
 
 async function intentFor(location: TaskLocation, project: Project, input: ProjectSnapshot, workspaceId: string, start?: IntegrationStart) {

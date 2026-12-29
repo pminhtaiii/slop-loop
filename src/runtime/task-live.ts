@@ -76,7 +76,16 @@ export function liveOwners(directory: string, env: Record<string, string | undef
             inputs.state.evidence.includes(host.approval) &&
             Object.keys(inputs.delta).every(path => path === scope.source),
           independent: () => false,
-          assess: () => 'sensitive',
+          // The ordinary path still runs the deterministic risk screen and checks the exact edit grant.
+          assess: inputs =>
+            host.integration &&
+            host.automatic &&
+            host.current() &&
+            env.STUDIO_LOCAL_DELIVERY === '1' &&
+            inputs.state.evidence.includes(host.approval) &&
+            Object.keys(inputs.delta).every(path => path === scope.source)
+              ? 'ordinary'
+              : 'sensitive',
           async check({ phase, files, identity, recipe, signal }) {
             ensure(host.current());
             const allowed = admittedFiles(scope, files);

@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { previewStart, currentPreview } from './task-start-preview.ts';
+import { previewStart, currentPreview, type Preview } from './task-start-preview.ts';
 import { digest, ensure, loadSetup, taskLocation } from './task-state.ts';
 import { withWriterLock } from './task-lock.ts';
 import { isolatedTask, type TaskSummary } from './task-workspace.ts';
@@ -21,7 +21,7 @@ interface Start {
 type Reply =
   | { status: 'denied' | 'held' | 'changed' }
   | { status: 'choose' | 'missing-main'; choices: readonly Source[] }
-  | { status: 'preview'; source: Source; commit: string; branch: string; approval: string }
+  | Preview
   | (TaskSummary & { branch: string; source: Source; receipt: string | undefined });
 
 export async function startRoute(context: Start, body: Record<string, unknown>): Promise<Reply> {
@@ -29,7 +29,7 @@ export async function startRoute(context: Start, body: Record<string, unknown>):
   const { options, current, library, selection, requestId, caller } = context;
   if (options.taskSetup === false || options.localDelivery?.permitted() !== true) return { status: 'denied' };
   if (
-    !only(body, ['source', 'selection', 'requestId', 'instruction', 'approval']) ||
+    !only(body, ['source', 'selection', 'requestId', 'instruction', 'approval', 'policy']) ||
     (source !== 'main' && source !== 'current' && source !== 'working' && source !== 'unspecified') ||
     typeof instruction !== 'string' ||
     (options.taskPipeline && !instruction.trim()) ||
@@ -45,9 +45,10 @@ export async function startRoute(context: Start, body: Record<string, unknown>):
   if (resolved.status !== 'resolved') return resolved;
   const { commit, observed } = resolved;
   const { taskId, start, preview } = previewStart({ library, selection, requestId, caller, project, instruction }, resolved);
-  const { approval, branch } = preview;
-  if (!('approval' in body)) return preview;
-  if (!currentPreview(library, selection, requestId) || source !== resolved.source || body.approval !== approval) return { status: 'changed' };
+  const { branch } = preview;
+  if (!('approval' in body || 'policy' in body)) return preview;
+  const matches = preview.policy ? !('approval' in body) && body.policy === preview.policy : !('policy' in body) && body.approval === preview.approval;
+  if (!matches || !currentPreview(library, selection, requestId) || source !== resolved.source) return { status: 'changed' };
   return withWriterLock<Reply>(join(options.directory, 'start-' + project.id + '.writer'), async () => {
     const verify = async () => {
       const next = await current();
@@ -55,6 +56,7 @@ export async function startRoute(context: Start, body: Record<string, unknown>):
       ensure(start.source !== 'delivered');
       const recheck = await inspectSource(next, start.source);
       ensure(recheck.status === 'resolved' && recheck.observed === observed && digest(recheck.input) === digest(resolved.input));
+      ensure((options.localDelivery?.automatic === true) === !!start.authority);
       ensure(currentPreview(library, selection, requestId) && options.taskSetup !== false && options.localDelivery?.permitted() === true);
       return recheck;
     };

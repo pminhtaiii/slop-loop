@@ -27,6 +27,8 @@ export interface ProjectOptions {
   readonly taskSetup?: boolean;
   /** Trusted host permission. A preview or model suggestion cannot authorize a local branch. */
   readonly localDelivery?: {
+    /** Permit ordinary tasks to use bound host policy in place of human setup and delivery decisions. */
+    readonly automatic?: boolean;
     permitted(): boolean;
     inspected?(): Promise<void>;
     checkpoint?(phase: 'before-ref' | 'after-ref' | 'before-ack' | 'cleanup'): void;
