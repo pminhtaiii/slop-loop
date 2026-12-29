@@ -64,7 +64,8 @@ export function metrics() {
     const name = String(p.name).split('.').at(-1);
     const args = object(p.arguments);
     // Only classify a leading, unconditional invocation. Never evaluate saved tool input.
-    const nested = name === 'exec' && /^(?:\/\/ @exec:[^\n]*\n)?\s*(?:text\(\(?|(?:let|var|const) \w+\s*=\s*)?await tools\.exec_command\(\{\s*cmd\s*:\s*(['"\x60])([^\r\n]*?)\1\s*[,}]/.exec(p.input ?? '');
+    const nested =
+      name === 'exec' && /^(?:\/\/ @exec:[^\n]*\n)?\s*(?:text\(\(?|(?:let|var|const) \w+\s*=\s*)?await tools\.exec_command\(\{\s*cmd\s*:\s*(['"\x60])([^\r\n]*?)\1\s*[,}]/.exec(p.input ?? '');
     if (name === 'exec' && !nested) totals.opaqueCalls++;
     const cmd = nested ? nested[2] : ['exec_command', 'shell_command', 'shell'].includes(name) ? (args?.cmd ?? args?.command) : null;
     const call = { name, time, args };

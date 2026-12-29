@@ -11,10 +11,8 @@ export function assertTicketReferences(text, repo, issueByNumber) {
       const number = Number(digits);
       if ((qualified ?? linked ?? repo).toLowerCase() === repo.toLowerCase() && !seen.has(number)) {
         const issue = issueByNumber(number);
-        if (issue?.number !== number || !(issue.body === null || typeof issue.body === 'string'))
-          throw new Error('Cannot verify closing reference #' + digits + '. Use Refs #' + digits + '.');
-        if (/<!-- paired-issue:sha256:[a-f0-9]{64} -->/i.test(issue.body))
-          throw new Error('Managed ticket requires verified completion. Replace closing directive with Refs #' + digits + '.');
+        if (issue?.number !== number || !(issue.body === null || typeof issue.body === 'string')) throw new Error('Cannot verify closing reference #' + digits + '. Use Refs #' + digits + '.');
+        if (/<!-- paired-issue:sha256:[a-f0-9]{64} -->/i.test(issue.body)) throw new Error('Managed ticket requires verified completion. Replace closing directive with Refs #' + digits + '.');
         seen.add(number);
       }
       const separator = /^\s*(?:,|and\b)\s*/i.exec(text.slice(reference.lastIndex));

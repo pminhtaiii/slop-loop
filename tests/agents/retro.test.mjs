@@ -119,7 +119,8 @@ test('desktop worker receipts, opaque wrappers and direct shell invocations', as
     out('a', '{"task_name":"/root/example"}'),
     item('custom_tool_call', { name: 'exec', input: "text((await tools.exec_command({cmd:'gh pr checks 17'})).output)" }),
     item('custom_tool_call', { name: 'exec', input: "text('tools.exec_command()')" }),
-    event('task_started'), done(1),
+    event('task_started'),
+    done(1),
   ]);
   const { totals } = await report(options);
   assert.equal(totals.workerLaunches, 1);

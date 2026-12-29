@@ -30,6 +30,11 @@ export function bindings(root, entry) {
   };
 }
 
+// Hash the entire roster independently of presentation limits or registry ordering.
+export function rosterDigest(workers) {
+  return digest(workers.map(row => JSON.stringify(row)).sort());
+}
+
 function saveCheckpoint(entry, root, candidate, event, entries) {
   const workers = entries.filter(other => other !== entry && other.role === 'worker' && other.session === entry.session);
   const previous = entry.checkpoint;
@@ -39,6 +44,7 @@ function saveCheckpoint(entry, root, candidate, event, entries) {
     ...candidate,
     event,
     at: entry.updatedAt,
+    roster: rosterDigest(workers.map(worker => [worker.owner, worker.task, worker.status])),
     workers: workers.slice(0, 64).map(worker => [worker.owner, worker.task, worker.status]),
     omitted: Math.max(0, workers.length - 64),
     ...(previous?.published && { published: previous.published }),

@@ -112,7 +112,7 @@ async function main() {
   const argv = process.argv.slice(2);
   if (argv[0] === 'status' || (argv[0] === 'resume' && argv.includes('--owner'))) {
     const { statusCommand } = await import('./session-status.mjs');
-    if (argv[1] === '--help') return console.log('status --owner <id> --task <id> [--json] [--root <checkout>]');
+    if (argv[1] === '--help') return console.log('status --owner <id> --task <id> [--json] [--guidance] [--root <checkout>]');
     return statusCommand(argv.slice(1));
   }
   const args = parseArguments(argv);

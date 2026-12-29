@@ -48,7 +48,8 @@ export async function updateSelection(root, entry, values, candidate, receipts) 
     const decision = { selected: parseIds(selection), approval: await pin(root, approval), at: entry.updatedAt };
     const history = [...(previous?.history ?? []), decision];
     entry.reviewScope = { history, ...decision, integrated: [], ...(snapshot && { snapshot: await pin(root, snapshot, true) }) };
-    if (previous?.claimed === candidate.head) entry.reviewScope.claimed = previous.claimed;
+    // Repeating the same selection is a resume. Changed inputs invalidate the old claim.
+    if (previous && scopeKey(previous) === scopeKey(entry.reviewScope)) entry.reviewScope = previous;
     return;
   }
   if (!previous) throw new Error('Record the approved session selection first.');
@@ -66,15 +67,22 @@ export async function updateSelection(root, entry, values, candidate, receipts) 
     return;
   }
   if (event !== 'reviewing' || receipts.nextAction !== 'review') throw new Error('Cannot claim this review. Inspect agent-context status before dispatch.');
-  previous.claimed = candidate.head;
+  previous.claimed = { head: candidate.head, scope: scopeKey(previous), prior: receipts.reviewId };
+}
+
+function scopeKey({ selected, approval, snapshot }) {
+  return digest(JSON.stringify([[...selected].sort(), approval, snapshot]));
 }
 
 export function reviewAction(scope, candidate, receipts) {
   if (!scope) return 'check-scope';
   if (scope.selected.some(id => !scope.integrated.includes(id))) return 'continue-selection';
   if (scope.head !== candidate.head || receipts.merger !== 'verified' || receipts.mergerHash !== scope.mergerHash) return 'reverify-integration';
-  if (receipts.review === 'verified') return 'check-publication';
-  if (scope.optOut || receipts.review === 'opted-out') return 'confirm-opt-out';
-  if (scope.claimed === candidate.head) return 'recover-review';
+  if (scope.optOut) return 'confirm-opt-out';
+  const claim = scope.claimed;
+  if (claim?.head === candidate.head && claim.scope === scopeKey(scope)) {
+    if (receipts.review === 'verified' && receipts.reviewId && claim.prior !== receipts.reviewId) return 'check-publication';
+    return 'recover-review';
+  }
   return 'review';
 }

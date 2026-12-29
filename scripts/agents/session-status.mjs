@@ -9,7 +9,7 @@ import { samePath, resolveRoot } from './agent-context-common.mjs';
 import { featureBranch } from './pr-conventions.mjs';
 import { verifyReviewReceipt } from './pr-workflow-receipts.mjs';
 import { recordVerificationReceipt, verificationSummary } from './verification-receipt.mjs';
-import { bindings, candidateState } from './session-checkpoint.mjs';
+import { bindings, candidateState, rosterDigest } from './session-checkpoint.mjs';
 import { reviewAction, sourceState } from './session-review.mjs';
 
 async function publication(repo, { branch, head, dirty }) {
@@ -57,6 +57,7 @@ async function publication(repo, { branch, head, dirty }) {
     if (!dirty && codeReview.head === head) {
       try {
         await verifyReviewReceipt({ root: repo.root, review: codeReview, head });
+        result.reviewId = JSON.stringify([codeReview.recordedAt, codeReview.reportHashes]);
         result.review = codeReview.optedOut ? 'opted-out' : 'verified';
       } catch {
         result.review = 'invalid';
@@ -89,7 +90,7 @@ export async function sessionStatus(repo, entry, entries, candidate = candidateS
     if ((other.role === 'coordinator' && role === 'coordinator') || other.ownedPaths?.some(path => ownedPaths?.includes(path))) conflicts.push(other.owner + '/' + other.task);
   }
   if (conflicts.length) drift.push('conflicting-assignment');
-  if (checkpoint && checkpoint.workers?.some(([id, job, state]) => !workers.some(([worker, name, observed]) => id === worker && name === job && observed === state))) drift.push('workers-changed');
+  if (checkpoint && checkpoint.roster !== rosterDigest(workers)) drift.push('workers-changed');
   const authorization = await sourceState(repo.root, scope?.approval);
   const snapshot = await sourceState(repo.root, scope?.snapshot, true);
   if (scope && authorization !== 'current') drift.push('approval-source');
@@ -134,20 +135,30 @@ export async function sessionStatus(repo, entry, entries, candidate = candidateS
 }
 
 export async function statusCommand(args) {
-  const { values } = parseArgs({ args, options: { owner: { type: 'string' }, task: { type: 'string' }, root: { type: 'string' }, json: { type: 'boolean' } } });
+  const { values } = parseArgs({ args, options: { owner: { type: 'string' }, task: { type: 'string' }, root: { type: 'string' }, json: { type: 'boolean' }, guidance: { type: 'boolean' } } });
   if (!values.owner || !values.task) throw new Error('status requires --owner and --task.');
   const root = await resolveRoot(values.root);
   const { entries } = await readWorkerState(root);
   const matches = entries.filter(row => row.owner === values.owner && row.task === values.task);
   if (matches.length !== 1) throw new Error('Assignment missing or ambiguous. Inspect active-task list.');
   const report = await sessionStatus(await repository(root), matches[0], entries);
+  // Only expose free-form assignment notes on explicit local request.
+  if (values.guidance) {
+    const brief = value =>
+      String(value ?? '')
+        .replace(/\s+/g, ' ')
+        .slice(0, 240);
+    const { summary, next, verification } = matches[0];
+    report.guidance = { objective: brief(summary), next: brief(next), evidence: brief(verification) };
+  }
   if (values.json) return console.log(JSON.stringify(report));
   const { candidate, owner, task, status, selected, remaining, workers, approval, snapshot, context, drift, nextAction } = report;
   const list = items => items.slice(0, 8).join(',') + (items.length > 8 ? '…' : '') || '-';
   console.log(
     [
       owner + '/' + task + ' ' + status + ' ' + candidate.branch + '@' + candidate.head + (candidate.dirty ? ' dirty' : ' clean'),
-      'Selected ' + list(selected) + ' remaining ' + list(remaining) + ' workers ' + workers.length + ' (liveness unknown)',
+      ...(report.guidance ? ['Objective ' + report.guidance.objective, 'Saved next ' + report.guidance.next + ' evidence ' + report.guidance.evidence] : ['Private assignment notes: --guidance']),
+      'Selected ' + list(selected) + ' remaining ' + list(remaining) + ' workers ' + (workers.length + report.omitted) + ' (liveness unknown)',
       'Owned ' + list(report.ownedPaths) + ' approval ' + (approval ?? 'missing') + ' ' + report.authorization + ' snapshot ' + snapshot + ' context ' + context,
       'Merger ' + report.merger + ' review ' + report.review + ' PR ' + (report.pr ?? '-') + ' ' + report.publication + ' CI ' + report.ci + ' human ' + report.human,
       'Evidence ' + (report.record ?? 'missing') + ' drift ' + list(drift) + ' next ' + nextAction + ' (offline, verify authority)',

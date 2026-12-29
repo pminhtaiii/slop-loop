@@ -21,8 +21,7 @@ export function assess({ head, pr, checks, convention, publicationMode, studio =
   // Skipped local suites need remote regression evidence, in addition to the branch-policy checks.
   const policy = publicationMode === 'push-only' ? { ...active, required: [...active.required, 'build', 'contributor-tooling-tests', 'runtime-tests'] } : active;
   const required = selectLatest({ policy, head, checks });
-  result.pendingChecks = required.filter(({ check }) => check?.status !== 'completed')
-    .map(({ name, check }) => ({ name, status: check?.status ?? 'missing' }));
+  result.pendingChecks = required.filter(({ check }) => check?.status !== 'completed').map(({ name, check }) => ({ name, status: check?.status ?? 'missing' }));
   const latest = required.map(({ check }) => check);
   // Commit-level checks include manual and unrelated PR runs. Only consume scoped Studio results.
   latest.push(...studio);

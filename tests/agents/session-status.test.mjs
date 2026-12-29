@@ -86,6 +86,12 @@ test('offline recovery rechecks current assignment, candidate, receipts and CI w
   await assert.rejects(async () => update('--integrated', '01'), /merger evidence/);
   update('--status', 'blocked', '--next', 'resolve');
   assert.equal((await report()).nextAction, 'resolve-blocker');
+  const saved = JSON.parse(cli('agent-context', 'resume', ...ids, '--json', '--guidance')).guidance;
+  assert.equal(saved.next, 'resolve');
+  assert.equal(saved.objective, 'objective-private');
+  const extended = await load();
+  extended.push({ role: 'worker', owner: 'later', task: 'later', session, status: 'active' });
+  assert.ok((await sessionStatus(repo, extended[0], extended)).drift.includes('workers-changed'));
   update('--status', 'active');
   const merger = { owner: 'merger', task: 'verify', session, agentId: 'merger-agent' };
   cli('active-task', 'start', '--owner', merger.owner, '--task', merger.task, '--session', session, '--role', 'worker', '--summary', 'verify', '--next', 'check', '--owned-path', 'evidence.md');

@@ -16,7 +16,13 @@ test('preserve ordinary administration and non-closing links without unnecessary
   assert.deepEqual(seen, [4]);
 });
 test('fail closed on unavailable or mismatched identity', () => {
-  for (const read of [() => undefined, () => issue(5), () => { throw new Error('offline'); }])
+  for (const read of [
+    () => undefined,
+    () => issue(5),
+    () => {
+      throw new Error('offline');
+    },
+  ])
     assert.throws(() => assertTicketReferences('closes #17', repo, read));
 });
 
@@ -32,10 +38,18 @@ test('draft, edit and retry reject managed closing text before any write', async
   await writeFile(path, 'Resolves #17');
   for (const record of [{}, { pr: 2 }, { publicationStarted: true }]) {
     const calls = [];
-    await assert.rejects(publishCommand({
-      record, values: { publication: {}, 'body-file': path }, remote: repo,
-      json: (...args) => { calls.push(args); return issue(17); },
-    }), /Refs #17/);
+    await assert.rejects(
+      publishCommand({
+        record,
+        values: { publication: {}, 'body-file': path },
+        remote: repo,
+        json: (...args) => {
+          calls.push(args);
+          return issue(17);
+        },
+      }),
+      /Refs #17/,
+    );
     assert.deepEqual(calls, [['api', 'repos/org/app/issues/17']]);
   }
 });

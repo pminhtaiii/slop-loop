@@ -25,8 +25,7 @@ export function discover(root, name) {
   if (!existsSync(path)) return;
   const header = readFileSync(path, 'utf8').split(/^---\s*$/m)[1];
   const description = header?.match(/^description: (.+)$/m)?.[1];
-  if (description && header.match(/^name: (.+)$/m)?.[1] === name)
-    return { name, description, explicitOnly: /^disable-model-invocation: true\s*$/m.test(header) };
+  if (description && header.match(/^name: (.+)$/m)?.[1] === name) return { name, description, explicitOnly: /^disable-model-invocation: true\s*$/m.test(header) };
 }
 
 export function recommend(prompt, root = '.') {
@@ -38,5 +37,4 @@ export function recommend(prompt, root = '.') {
   return { name, action: explicit ? 'explicit' : skill.explicitOnly ? 'suggest' : 'route' };
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url))
-  console.log(JSON.stringify(recommend(process.argv.slice(2).join(' '))));
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) console.log(JSON.stringify(recommend(process.argv.slice(2).join(' '))));

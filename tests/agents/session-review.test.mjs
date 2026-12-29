@@ -30,6 +30,21 @@ test('selected 01 and 02 in a larger feature trigger one integrated review and s
   assert.equal(action(), 'recover-review');
   await assert.rejects(update({ event: 'reviewing' }), /Cannot claim/);
   receipts.review = 'verified';
+  receipts.reviewId = 'first';
+  assert.equal(action(), 'check-publication');
+  await update({ selection: '01', approval: 'decisions.md' });
+  await update({ integrated: '01' });
+  assert.equal(action(), 'review');
+  await update({ event: 'reviewing' });
+  assert.equal(action(), 'recover-review');
+  await update({ selection: '01,02', approval: 'decisions.md' });
+  await update({ integrated: '01,02' });
+  assert.equal(action(), 'review');
+  await update({ event: 'reviewing' });
+  assert.equal(action(), 'recover-review');
+  await update({ selection: '02,01', approval: 'decisions.md' });
+  assert.equal(action(), 'recover-review');
+  receipts.reviewId = 'expanded';
   assert.equal(action(), 'check-publication');
   candidate.head = 'b'.repeat(40);
   receipts.review = 'stale';
@@ -44,11 +59,22 @@ test('selected 01 and 02 in a larger feature trigger one integrated review and s
   await update({ selection: '01', approval: 'decisions.md' });
   assert.deepEqual(
     entry.reviewScope.history.map(d => d.selected),
-    [['01', '02'], ['01']],
+    [['01', '02'], ['01'], ['01', '02'], ['01']],
   );
   await update({ integrated: '01' });
   await update({ event: 'opt-out', approval: 'decisions.md' });
   assert.equal(action(), 'confirm-opt-out');
   await writeFile(join(root, 'decisions.md'), 'changed');
   assert.equal(await sourceState(root, entry.reviewScope.approval), 'stale');
+});
+
+import { rosterDigest } from '../../scripts/agents/session-checkpoint.mjs';
+
+test('new workers and changes beyond the visible roster invalidate recovery', () => {
+  const rows = Array.from({ length: 65 }, (_, i) => ['owner' + i, 'task', 'active']);
+  const pin = rosterDigest(rows);
+  assert.equal(rosterDigest([...rows].reverse()), pin);
+  assert.notEqual(rosterDigest([...rows, ['new', 'task', 'active']]), pin);
+  rows[64][2] = 'blocked';
+  assert.notEqual(rosterDigest(rows), pin);
 });
