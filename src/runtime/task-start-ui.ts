@@ -54,6 +54,11 @@ function startChoices(parent, field, post, active, tr, requestId, initial, signa
     }else if(result.status==='choose'||result.status==='missing-main'){
       title.textContent=result.status==='choose'?tr('You have unfinished work. ','Bạn còn công việc chưa hoàn tất. '):tr('Local main is missing. Choose a source. ','Không có nhánh main cục bộ. Hãy chọn nguồn. ');
       result.choices.forEach(id=>button(choices,labels[id],()=>show(id)));
+    }else if(result.status==='preview'&&result.policy){
+      title.textContent=tr('Creating branch…','Đang tạo nhánh…');
+      chooser.replaceChildren(title);
+      field.removeEventListener('input',cancel);
+      end(await post({requestId,source:result.source,instruction,policy:result.policy}));
     }else if(result.status==='preview'){
       const label=result.source==='main'?'main':result.source==='current'?tr('Committed current branch','Commit hiện tại'):tr('Working state','Trạng thái hiện tại');
       title.textContent=label+' · '+result.commit+' → '+result.branch+tr('. Bulk pushes may publish this branch and inherited edits. ','. Đẩy nhiều nhánh có thể công khai nhánh này và các thay đổi. ');

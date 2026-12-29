@@ -23,7 +23,7 @@ async function commonDirectory(project: Checkout) {
 }
 
 const safeConfig =
-  /^(?:core\.(?:repositoryformatversion|filemode|bare|logallrefupdates|symlinks|ignorecase|longpaths|autocrlf|eol|safecrlf|precomposeunicode|protecthfs|protectntfs)|extensions\.objectformat|user\.(?:name|email)|remote\..+\.(?:url|fetch|pushurl)|branch\..+\.(?:remote|merge|rebase|vscode-merge-base))$/iu;
+  /^(?:core\.(?:repositoryformatversion|filemode|bare|logallrefupdates|symlinks|ignorecase|longpaths|autocrlf|eol|safecrlf|precomposeunicode|protecthfs|protectntfs)|extensions\.objectformat|user\.(?:name|email)|remote\..+\.(?:url|fetch|pushurl)|branch\..+\.(?:remote|merge|rebase|gh-merge-base|vscode-merge-base))$/iu;
 
 export async function shallowRepository(project: Checkout): Promise<boolean> {
   return present(join(await commonDirectory(project), 'shallow'));

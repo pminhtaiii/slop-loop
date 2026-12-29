@@ -6,7 +6,7 @@ import { writeObjects } from './task-git.ts';
 import { reconstruct } from './task-delivery-tree.ts';
 import { target } from './task-delivery-ref.ts';
 import { publishRecord } from './task-durable.ts';
-import { digest, ensure } from './task-state.ts';
+import { digest, ensure, localPolicy } from './task-state.ts';
 import type { TaskContext } from './task-save.ts';
 import { exhausted } from './task-journal.ts';
 import type { ProjectOptions } from './project-library.ts';
@@ -44,6 +44,7 @@ async function proposal(ctx: TaskContext, previous?: string) {
     taskId: location.taskId,
     projectId: project.id,
     source: start.source,
+    ...(start.sourceBranch ? { sourceBranch: start.sourceBranch } : {}),
     diverged: await divergence(ctx, previous),
     ...(start.previous ? { previous: start.previous } : {}),
     branch: start.branch,
@@ -71,7 +72,7 @@ async function proposal(ctx: TaskContext, previous?: string) {
 export type Offer = Awaited<ReturnType<typeof proposal>>['offer'];
 type Result = ({ status: 'delivered' | 'delivery-approval' } & Offer) | { status: 'rejected' };
 
-/** Under the task lock, require a fresh approval matching the disclosed checkout state.
+/** Under the task lock, require bound host authority or a fresh approval matching the disclosed checkout state.
  * Rejection persists. An interrupted approval may acknowledge the exact final effect only,
  * never repeat the branch update or reinterpret a subsequent developer edit. */
 export async function deliver(ctx: TaskContext, options: ProjectOptions, choice?: Choice): Promise<Result> {
@@ -80,13 +81,16 @@ export async function deliver(ctx: TaskContext, options: ProjectOptions, choice?
   const policy = options.localDelivery;
   const previous = (await readRegular(folder, decisionName, maxIntent))?.toString();
   const { plan, offer, current, verified } = await proposal(ctx, previous);
-  const allowed = () => ensure(options.taskSetup !== false && options.localDelivery === policy && policy?.permitted() === true && current());
+  const automatic = ctx.setup.intent.start?.authority === localPolicy && verified.review.ordinary;
+  const allowed = () => ensure(options.taskSetup !== false && options.localDelivery === policy && policy?.permitted() === true && (!automatic || policy.automatic === true) && current());
   allowed();
-  ensure(!choice || choice.binding === offer.binding);
-  const intent = (decision: Choice['decision']) => JSON.stringify({ owner: location.owner, identity: project.identity, decision, offer });
-  ensure(Buffer.byteLength(intent('approve')) <= maxIntent);
+  ensure(!choice || (!automatic && choice.binding === offer.binding));
+  const intent = (decision: Choice['decision'] | typeof localPolicy) => JSON.stringify({ owner: location.owner, identity: project.identity, decision, offer });
+  const authority = automatic ? localPolicy : 'approve';
+  const authorized = intent(authority);
+  ensure(Buffer.byteLength(authorized) <= maxIntent);
 
-  const receipt = acknowledgment(offer, intent('approve'));
+  const receipt = acknowledgment(offer, authorized, authority);
   const saved = (await readRegular(folder, receiptName))?.toString();
   if (previous === intent('reject')) {
     ensure(!saved);
@@ -94,18 +98,18 @@ export async function deliver(ctx: TaskContext, options: ProjectOptions, choice?
   }
   if (previous) {
     // An interrupted ref operation is never replayed. Only its exact final effect can be acknowledged.
-    ensure(previous === intent('approve') && (!saved || saved === receipt));
+    ensure(previous === authorized && (!saved || saved === receipt));
   } else {
     ensure(!saved);
     await target(ctx, offer.parent);
     allowed();
-    if (!choice) return { ...offer, status: 'delivery-approval' };
-    await publishRecord(folder, decisionName, intent(choice.decision));
-    if (choice.decision === 'reject') return { status: 'rejected' };
+    if (!automatic && !choice) return { ...offer, status: 'delivery-approval' };
+    await publishRecord(folder, decisionName, intent(choice?.decision ?? authority));
+    if (choice?.decision === 'reject') return { status: 'rejected' };
     allowed();
     await writeObjects(project.root, plan);
     policy?.checkpoint?.('before-ref');
-    ensure((await readRegular(folder, decisionName, maxIntent))?.toString() === intent('approve'));
+    ensure((await readRegular(folder, decisionName, maxIntent))?.toString() === authorized);
     ensure((await readRegular(folder, 'verified.json', 32 * 1024 * 1024))?.toString() === JSON.stringify(verified));
     await target(ctx, offer.parent, plan);
     allowed();

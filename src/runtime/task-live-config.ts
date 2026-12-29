@@ -4,7 +4,7 @@ import { isAbsolute, join, relative, sep } from 'node:path';
 import { freeGroqIdentity, FREE_GROQ } from '../contracts/foundation/free-groq.ts';
 import { isExistingTestPath } from './real-tier-patch-receiver.ts';
 import { containsCredential, eligiblePath } from './project-source.ts';
-import { digest, ensure } from './task-state.ts';
+import { digest, ensure, localPolicy } from './task-state.ts';
 import type { TaskIdentity } from './task-instruction.ts';
 import { isObj, only } from './workspace-ui-repair-request.ts';
 export interface Scope {
@@ -25,6 +25,7 @@ export interface Authority {
   readonly config: string;
   readonly approval: string;
   readonly integration?: boolean;
+  readonly automatic?: boolean;
   readonly id: TaskIdentity;
   current(): boolean;
 }
@@ -65,6 +66,7 @@ export function authorized(directory: string, id: TaskIdentity, config: string, 
     config,
     approval,
     id,
+    automatic: isObj(intent.start) && intent.start.authority === localPolicy,
     integration:
       isObj(intent.start) &&
       (intent.start.branch === 'refs/heads/studio/' + id.taskId ||
