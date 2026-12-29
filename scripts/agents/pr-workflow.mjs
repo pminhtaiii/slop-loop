@@ -7,7 +7,7 @@ import { recordVerificationReceipt, verificationSummary, verifyVerificationRecei
 import { publicationTargets } from './publication-targets.mjs';
 import { recordAppStateReceipt, recordReviewReceipt, verifyReviewReceipt } from './pr-workflow-receipts.mjs';
 import { assertAvailableBranch, assertNewBranch } from './pr-conventions.mjs';
-import { assess, featureName, validSummary, workflowSummary as statusSummary } from './pr-workflow-status.mjs';
+import { watchStep, assess, featureName, validSummary, workflowSummary as statusSummary } from './pr-workflow-status.mjs';
 import { hasLocalVerification, localGateStatus, publicationMode } from './pr-workflow-push-only.mjs';
 import { validatePushOnlyCompletion } from './publication-policy.mjs';
 import { POLICIES } from '../ci/required-checks.mjs';
@@ -271,15 +271,14 @@ export async function runWorkflow(args, dependencies = {}) {
   while (now() < deadline) {
     try {
       const record = await withLock(`${path}.lock`, processCommand);
-      if (record.status !== previous) {
-        (dependencies.report ?? console.log)(JSON.stringify(workflowSummary(record)));
-        previous = record.status;
-      }
+      const summary = workflowSummary(record);
+      previous = watchStep(summary, previous);
+      if (previous.changed) (dependencies.report ?? console.log)(JSON.stringify(summary));
       if (!['WAITING_CI', 'WAITING_REVIEW', 'PUBLISHED'].includes(record.status)) return record;
     } catch (error) {
       if (now() < deadline) throw error;
     }
-    const delay = Math.max(0, Math.min(15_000, deadline - now()));
+    const delay = Math.max(0, Math.min(previous?.delay ?? 15_000, deadline - now()));
     await (dependencies.sleep ?? (ms => new Promise(done => setTimeout(done, ms))))(delay);
   }
   return { status: 'TIMED_OUT', reason: 'Ten-minute watch ended; state is retained. Resume status/watch later.' };

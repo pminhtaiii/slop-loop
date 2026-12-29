@@ -1,3 +1,4 @@
+import { assertTicketReferences } from './managed-references.mjs';
 import { randomUUID } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
@@ -17,6 +18,7 @@ export async function publishCommand({ values, record, branch, repo, remote, git
   if ((await stat(bodyPath)).size > 65_536) throw new Error('PR body exceeds 65536 bytes.');
   const body = await readFile(bodyPath, 'utf8');
   if (!body.trim() || Buffer.byteLength(body) > 65_536) throw new Error('PR body must contain 1–65536 bytes.');
+  assertTicketReferences(title + '\n' + body, remote, number => json('api', 'repos/' + remote + '/issues/' + number));
   if (git('status', '--porcelain', '--untracked-files=all')) throw new Error('Commit the assigned changes before publishing; checkout must be clean.');
   assertNoTrackedArtifacts(git('ls-files', '-z'));
   const initialPr = find();

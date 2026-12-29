@@ -19,7 +19,7 @@ Delegate hands-on implementation and debugging to fresh implementers. Communicat
 
 ## 1. Resolve the feature and integration branch
 
-Read `AGENTS.md`, `context/workflow.md`, `context/planning.md`, the selected `specs/<feature>/spec.md`, every ticket under `tickets/`, and `contracts/decisions.md`. Read linked research or contracts when the selected ticket depends on them. Confirm the pipeline completed in order: `/to-tickets` writes files, the validator passes, both review lanes run, plan approval is recorded, then mandatory `publish-tickets.mjs` publication succeeds. Confirm the requested tickets are released. Missing or inconsistent approval sources block dispatch; report the concrete gap.
+Read `AGENTS.md`, `context/workflow.md`, `context/planning.md`, the selected `specs/<feature>/spec.md`, selected tickets and required dependencies under `tickets/`, and `contracts/decisions.md`. Read linked research or contracts when the selected ticket depends on them. Confirm the pipeline completed in order: `/to-tickets` writes files, the validator passes, both review lanes run, plan approval is recorded, then mandatory `publish-tickets.mjs` publication succeeds. Confirm the requested tickets are released. Missing or inconsistent approval sources block dispatch; report the concrete gap.
 
 Preserve the user's existing feature branch as the integration branch. If a branch must be created, follow `docs/agents/pr-conventions.md`. Identify its exact base and tip before dispatch. Complete the contributor preparation, managed-session registration and factory manifest checks described in `context/workflow.md` and `docs/agents/orchestration-tools.md`. The coordinator pins the manifest and evidence digests; a passing dispatch check is required before a worker starts.
 
@@ -33,7 +33,7 @@ node scripts/agents/agent-context.mjs assignment --ticket specs/<feature>/ticket
 
 `task --ticket <path>` retrieves the same source context. Legacy `task --tasks <tasks.md> --task T017` remains available for Spec Kit features. These commands report dependency readiness without granting authorization or changing Status.
 
-Intersect the validator's `readyFrontier` with released scope and ownership availability. The validator excludes `in-progress` and `done` tickets; resume an existing assignment through the lifecycle rather than dispatching a duplicate. Promote an eligible `pending-dependencies` ticket to `ready-for-agent` only after confirming its blockers and other prerequisites. Recompute the frontier after every accepted integration.
+Intersect the validator's `readyFrontier` with the approved session selection, released scope and ownership availability. The validator excludes `in-progress` and `done` tickets; resume an existing assignment through the lifecycle rather than dispatching a duplicate. Promote an eligible `pending-dependencies` ticket to `ready-for-agent` only after confirming its blockers and other prerequisites. Recompute the frontier after every accepted integration.
 
 ## 3. Dispatch one fresh implementer per ticket
 
@@ -61,11 +61,11 @@ The criteria file binds every ticket criterion and the applicable integration co
 
 Verify reusable source snapshots again at integration. Changed sources require refreshed context and reassessment. Require the passing final-candidate factory handoff check before consuming worker evidence. Record the merger's identity and candidate-bound criterion verdict. A failure returns to the coordinator for a bounded repair and merger recheck; workers and the coordinator cannot substitute their own acceptance.
 
-Only after all applicable criteria pass independent merger verification does the authorized ledger owner check the ticket's criteria and set **Status: done**, then the coordinator reruns `publish-tickets.mjs` with the same feature and prefix. Rerun publication after every Status change. Keep rejected or partial work incomplete. Release ownership and recompute the frontier, starting newly available tickets until every released ticket is accepted. If unreleased tickets remain, report that gate; do not claim the entire feature is complete.
+Only after all applicable criteria pass independent merger verification does the authorized ledger owner check the ticket's criteria and set **Status: done**, then the coordinator reruns `publish-tickets.mjs` with the same feature and prefix. Rerun publication after every Status change. Keep rejected or partial work incomplete. Release ownership and recompute the frontier, starting newly available tickets until every selected ticket is accepted. If unreleased tickets remain, report that gate; do not claim the entire feature is complete.
 
 ## 5. Review the completed integration branch
 
-Once all feature tickets are `done`, run `code-review` once on the pinned integration branch against its immediate base, the spec and applicable standards, unless the user explicitly opts out. Give the branch-wide findings to one fresh implementer for a single correction batch using `tdd` and the same ownership/handoff contract. Return corrections to the independent merger and rerun affected verification and review axes under `context/workflow.md`. Retain current-candidate review and verification receipts. Review is separate from merger acceptance.
+Once all selected tickets are implemented, integrated and merger-verified, follow the [session review rule](../../../context/workflow.md#workflow-pipeline) and run `code-review` once on the pinned integration branch against its immediate base, the spec and applicable standards, unless the user explicitly opts out. Give the branch-wide findings to one fresh implementer for a single correction batch using `tdd` and the same ownership/handoff contract. Return corrections to the independent merger and rerun affected verification and review axes under `context/workflow.md`. Retain current-candidate review and verification receipts. Review is separate from merger acceptance.
 
 ## 6. Publish, complete public tickets and refresh context
 
@@ -75,7 +75,7 @@ Follow [PR workflow](../../../docs/agents/pr-workflow.md) and its local publish 
 node scripts/agents/pr-workflow.mjs publish --mode push-only --base main --body-file <pr-body.md> --summary "<short summary>" --reason "Repository PR-first workflow; regression suites run in CI" --root <integration-checkout>
 ```
 
-Open the draft early after the first accepted integration passes local publish gates; update it after the final review. Use the helper's title, public publication and review-request behavior, preserving closing references and recording the current reports. Worker handoff alone is not contributor completion. Required CI and review evidence, readiness and human merge authority remain governed by the existing PR workflow.
+Open the draft early after the first accepted integration passes local publish gates; update it after the final review. Use the helper's title, public publication and review-request behavior, using non-closing references such as `Refs #123` for managed tickets and recording the current reports. Worker handoff alone is not contributor completion. Required CI and review evidence, readiness and human merge authority remain governed by the existing PR workflow.
 
 Public ticket publication and completion are mandatory. Follow [public completion](../../../docs/agents/paired-publication.md#automatic-completion): verify every criterion and retain the exact stable key, the public issue URL, public resolving PR and evidence. When a ticket's resolving PR merges, the coordinator closes the issue only through `complete-paired-issues.mjs --apply` with that evidence, or queues `issue-completion-job.mjs start` to wait for the required merge and evidence gates. This is the only way an issue closes. Repository ticket Status and public issue completion remain separate; incomplete or dependency-blocked tickets stay open.
 

@@ -50,3 +50,5 @@ Follow-up makes no remote writes. Omit `--evidence-file` for read-only discovery
 ## Privacy and configuration
 
 Use only the public origin. Never publish private repository names, URLs, credentials or local records. Check any optional issue project configuration before use.
+
+For managed tickets use non-closing references such as `Refs #123` in drafts, edits and retries. The publisher checks closing directives against the public issue marker before pushing. Leave tickets open until [verified completion](paired-publication.md#automatic-completion) confirms criterion evidence, merge and passing exact-head CI. Ordinary issue administration remains separate.

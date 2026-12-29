@@ -2,6 +2,7 @@
   "requiredDocuments": [
     "AGENTS.md",
     "context/README.md",
+    "context/features.md",
     "context/active_task.md",
     "context/project_overview.md",
     "context/tech_stack.md",
@@ -41,7 +42,7 @@
     {
       "id": "uc03",
       "source": "specs/001-verified-code-repair/contracts/decisions.md",
-      "summaries": ["AGENTS.md", "specs/001-verified-code-repair/spec.md", "specs/001-verified-code-repair/plan.md", "specs/001-verified-code-repair/quickstart.md"]
+      "summaries": ["context/features.md", "specs/001-verified-code-repair/spec.md", "specs/001-verified-code-repair/plan.md", "specs/001-verified-code-repair/quickstart.md"]
     }
   ]
 }
