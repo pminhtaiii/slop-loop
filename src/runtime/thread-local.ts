@@ -1,3 +1,4 @@
+import { ACTIVITY_UI } from './task-activity-ui.ts';
 import { INVESTIGATION_UI } from './task-investigation-ui.ts';
 import { PUBLICATION_UI } from './task-publication-ui.ts';
 import { DELIVERY_UI } from './task-delivery-ui.ts';
@@ -8,6 +9,7 @@ import { threadLocalUi } from './thread-local-ui.ts';
 export const threadLocal = String.raw`
 ${threadLocalUi}
 ${INVESTIGATION_UI}
+${ACTIVITY_UI}
 ${START_UI}
 ${DELIVERY_UI}
 ${PUBLICATION_UI}
@@ -80,6 +82,7 @@ function localProject(target, signal) {
   const note = el('small', tr('Task objects remain in local Git and a mirror push can publish them.', 'Đối tượng tác vụ nằm trong Git cục bộ và có thể bị đẩy khi dùng mirror.'));
   localPanel.append(actions, note, report, status);
   const post = (path, fields) => request('conversations/projects/' + path, { selection: target.selection, ...fields }, signal);
+  const activity=compactActivity(status,post,signal);
   let busy = false;
   async function perform(message, operation) {
     if (busy || signal.aborted) return;
@@ -286,7 +289,13 @@ function localProject(target, signal) {
     if (saved.value !== fields.taskId) return;
     next?.remove();
     perform(tr('Running repair with checkpoints…', 'Đang sửa và lưu tiến độ…'), async () => {
-      const result = await post(path, fields);
+      if(path==='progress')activity.watch(fields.taskId);
+      let result;
+      try {
+        result = await post(path,path==='progress'?{...fields,locale:lang.value}:fields);
+      } finally {
+        if(path==='progress')activity.finish();
+      }
       if(result.status==='plan-approval')reviewPlan(result,fields);
       else if(investigationHold(result.reason,tr))status.textContent=investigationHold(result.reason,tr);
       else if (path === 'verify' || result.verification) await showReview(fields.taskId, result.verification || result);
@@ -299,6 +308,7 @@ function localProject(target, signal) {
   }
   async function reopen() {
     const taskId = saved.value;
+    activity.restore(taskId);
     next?.remove();
     start.hidden = !!taskId;
     if (!taskId) {

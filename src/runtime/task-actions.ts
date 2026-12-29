@@ -6,6 +6,7 @@ import { withTaskLock } from './task-lock.ts';
 import { decidePlan } from './task-investigation.ts';
 import { startRun, runAndVerify } from './task-runtime.ts';
 import { containsCredential } from './project-source.ts';
+import { currentActivity, planActivity } from './task-activity.ts';
 
 export async function progressRoute(req: IncomingMessage, res: ServerResponse, library: ProjectLibrary, options: ProjectOptions): Promise<void> {
   const body = await readBody(req);
@@ -13,7 +14,9 @@ export async function progressRoute(req: IncomingMessage, res: ServerResponse, l
   const taskId = idOf(body.taskId),
     caller = req.headers['x-studio-caller'] ?? '';
   const { taskPipeline } = options;
-  const fields = taskPipeline ? ['selection', 'taskId', 'instruction', 'receipt', 'decision', 'binding'] : ['selection', 'taskId'];
+  if ('locale' in body && body.locale !== 'en' && body.locale !== 'vi') return sendJson(res, 400, { ok: false, error: 'INVALID_INPUT' });
+  const reading = 'activity' in body;
+  const fields = reading ? ['selection', 'taskId', 'activity'] : taskPipeline ? ['selection', 'taskId', 'instruction', 'receipt', 'decision', 'binding', 'locale'] : ['selection', 'taskId'];
   if (req.method !== 'POST' || req.url !== '/api/conversations/projects/progress' || !only(body, fields) || !taskId || typeof caller !== 'string' || typeof body.selection !== 'string')
     return sendJson(res, 400, { ok: false, error: 'INVALID_INPUT' });
   const current = () => library.resolve(req, body.selection);
@@ -25,6 +28,11 @@ export async function progressRoute(req: IncomingMessage, res: ServerResponse, l
   const setup = await loadSetup(location, project);
   const start = setup.intent.start;
   if (start && options.localDelivery?.permitted() !== true) return deny();
+  if (reading) {
+    if (body.activity !== 'en' && body.activity !== 'vi') return deny();
+    const activity = currentActivity(location, setup.intent.binding, body.activity);
+    return sendJson(res, 200, { ok: true, result: activity ? { ...activity, watch: activity.watch && !!options.taskActivity?.onPlan } : { status: 'empty' } });
+  }
   const context = { location, project, setup, current };
   let bind = () => options.taskHost;
   if (taskPipeline) {
@@ -37,7 +45,7 @@ export async function progressRoute(req: IncomingMessage, res: ServerResponse, l
     bind = () => taskPipeline.bind({ instruction, taskId, projectId: project.id, binding, tree, owner: location.owner });
   }
   const result = await withTaskLock(location.folder, async () => {
-    if (!('decision' in body || 'binding' in body)) return startRun(context, bind);
+    if (!('decision' in body || 'binding' in body)) return startRun(context, bind, planActivity(location, setup.intent.binding, options.taskActivity, body.locale === 'vi' ? 'vi' : 'en'));
     const { decision, binding, instruction } = body;
     const host = bind();
     if (!host?.investigator || typeof instruction !== 'string' || typeof binding !== 'string' || (decision !== 'approve' && decision !== 'reject' && decision !== 'clarify'))
@@ -45,7 +53,12 @@ export async function progressRoute(req: IncomingMessage, res: ServerResponse, l
     const ctx = { ...context, host };
     const result = await decidePlan(ctx, instruction, binding, decision);
     if ('status' in result) return result;
-    return runAndVerify(ctx, result.run, result.progress);
+    const done = planActivity(location, setup.intent.binding, options.taskActivity, body.locale === 'vi' ? 'vi' : 'en').approved(instruction, binding);
+    try {
+      return await runAndVerify(ctx, result.run, result.progress);
+    } finally {
+      done();
+    }
   });
   sendJson(res, 200, { ok: true, result });
 }
