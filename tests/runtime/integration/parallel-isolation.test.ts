@@ -107,7 +107,7 @@ test('without an additional host grant the approved single coder uses the existi
 });
 
 for (const failure of ['rename', 'deletion', 'mode change', 'changed base', 'directory link', 'unknown ownership', 'permission loss'] as const) {
-  test('a successful tool grant cannot submit a ' + failure, async t => {
+  test('submission is held after a tool grant when the checkout shows ' + failure, async t => {
     let granted = false;
     let contention: unknown;
     const f = await isolationFixture(true, true, owner => ({
@@ -141,7 +141,8 @@ for (const failure of ['rename', 'deletion', 'mode change', 'changed base', 'dir
                 symlinkSync(join(writer, 'tests'), join(writer, 'linked'), 'junction');
                 break;
               case 'unknown ownership':
-                writeFileSync(join(writer, '.git'), 'missing');
+                // Open the existing hidden marker without the create flag on Windows.
+                writeFileSync(join(writer, '.git'), 'missing', { flag: 'r+' });
                 break;
               case 'permission loss':
                 f.env.STUDIO_ASSIGNMENT_WORKTREES = '0';
