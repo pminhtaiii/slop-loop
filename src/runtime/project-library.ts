@@ -15,7 +15,9 @@ import type { BaselineHost } from './project-readiness.ts';
 import type { TaskHost } from './task-host.ts';
 import type { TaskPipeline } from './task-instruction.ts';
 import type { RepairOwners } from './task-pipeline.ts';
+import type { PublicationHost } from './task-publication-cli.ts';
 export interface ProjectOptions {
+  readonly publication?: PublicationHost;
   /** Trusted host-owned bare repository allowed as a local history source. Never supplied by the browser. */
   readonly historyMirror?: string;
   readonly repairOwners?: RepairOwners;
@@ -25,6 +27,8 @@ export interface ProjectOptions {
   readonly taskSetup?: boolean;
   /** Trusted host permission. A preview or model suggestion cannot authorize a local branch. */
   readonly localDelivery?: {
+    /** Permit ordinary tasks to use bound host policy in place of human setup and delivery decisions. */
+    readonly automatic?: boolean;
     permitted(): boolean;
     inspected?(): Promise<void>;
     checkpoint?(phase: 'before-ref' | 'after-ref' | 'before-ack' | 'cleanup'): void;

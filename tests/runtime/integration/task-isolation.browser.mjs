@@ -1,0 +1,30 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { chromium } from 'playwright';
+import { token } from './project-library.fixture.ts';
+import { isolated } from './task-isolation.fixture.ts';
+
+test('an overlapping edit needs its own decision in Unified Chat before the draft preview', async t => {
+  const f = await isolated('overlap');
+  t.after(f.close);
+  const browser = await chromium.launch({ channel: 'chrome' });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ locale: 'en-US', extraHTTPHeaders: { 'x-studio-caller': 'test' } });
+  page.setDefaultTimeout(120000);
+  await page.goto(f.url + '/conversation/thread');
+  await page.fill('#token', token);
+  await page.press('#token', 'Enter');
+  const panel = page.locator('#local-project');
+  const button = name => panel.getByRole('button', { name, exact: true });
+  await button('Preview draft PR').click();
+  await panel.getByText(/overlaps pre-existing work/u).waitFor();
+  await button('Keep local').waitFor();
+  await button('Take over manually').waitFor();
+  assert.equal(f.checks.length, 0);
+  await button('Include shown edit').click();
+  await panel.getByText(/team\/demo · private/).waitFor();
+  await panel.getByText('Review draft details', { exact: true }).click();
+  assert.match(await panel.innerText(), /\+fixed/u);
+  assert.equal(f.reviews.length, 2);
+  assert.equal(f.bare('for-each-ref', '--format=%(refname)'), 'refs/heads/main');
+});

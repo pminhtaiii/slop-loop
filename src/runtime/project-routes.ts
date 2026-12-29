@@ -1,3 +1,4 @@
+import { publicationRoute } from './task-publication-route.ts';
 import { deliveryRoute } from './task-delivery-route.ts';
 import { retireRoute } from './task-retire-route.ts';
 import { continueRoute } from './task-continue-route.ts';
@@ -52,7 +53,7 @@ export function prepareProjects(options: WorkspaceUiCliArgs, env: Record<string,
   const projectsConfig = options.studio?.projects ?? (live ? { directory: join(homedir(), '.slop-loop', 'projects') } : undefined);
   const delivery =
     projectsConfig && !projectsConfig.localDelivery && env.STUDIO_LOCAL_DELIVERY === '1'
-      ? { ...projectsConfig, localDelivery: { permitted: () => env.STUDIO_LOCAL_DELIVERY === '1', cleanup: () => env.STUDIO_LOCAL_CLEANUP === '1' } }
+      ? { ...projectsConfig, localDelivery: { automatic: true, permitted: () => env.STUDIO_LOCAL_DELIVERY === '1', cleanup: () => env.STUDIO_LOCAL_CLEANUP === '1' } }
       : projectsConfig;
   const automatic = options.live && projectsConfig && !projectsConfig.taskHost && !projectsConfig.taskPipeline && !projectsConfig.repairOwners;
   if (automatic && env.STUDIO_LIVE_REVIEW && !env.GROQ_API_KEY?.trim()) throw Error('STUDIO_LIVE_REVIEW requires GROQ_API_KEY');
@@ -120,6 +121,10 @@ export function studioProjects(
       }
       if (projects && path === checksPath) {
         void checks(req, res, projects).catch(() => sendJson(res, 400, { ok: false, error: 'INVALID_PROJECT' }));
+        return true;
+      }
+      if (projects && config && path === '/api/conversations/projects/publication') {
+        void publicationRoute(req, res, projects, config).catch(() => sendJson(res, 200, { ok: true, result: { status: 'held', reason: 'publication' } }));
         return true;
       }
       if (projects && config && path === '/api/conversations/projects/deliver') {

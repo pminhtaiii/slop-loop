@@ -1,3 +1,4 @@
+import { PUBLICATION_UI } from './task-publication-ui.ts';
 import { DELIVERY_UI } from './task-delivery-ui.ts';
 import { START_UI } from './task-start-ui.ts';
 import { threadLocalUi } from './thread-local-ui.ts';
@@ -7,6 +8,7 @@ export const threadLocal = String.raw`
 ${threadLocalUi}
 ${START_UI}
 ${DELIVERY_UI}
+${PUBLICATION_UI}
 const addLocal = el('button');
 $('project').after(addLocal);
 const localPanel = el('section');
@@ -114,7 +116,7 @@ function localProject(target, signal) {
   saved.append(new Option(tr('New repair', 'Tác vụ mới'), ''));
   actions.append(saved);
   saved.hidden = true;
-  let cursor, requestId, draft;
+  let cursor, requestId, draft, publicationRequest;
   $('prompt').addEventListener('input', () => {
     draft = { taskId: saved.value, text: $('prompt').value };
   }, { signal });
@@ -193,6 +195,7 @@ function localProject(target, signal) {
         status.textContent = tr('Enter a repair instruction without links (up to 4096 bytes).', 'Nhập yêu cầu không có liên kết (tối đa 4096 byte).');
         return;
       }
+      publicationRequest={taskId,instruction};
       draft = null;
       $('prompt').value = '';
       render();
@@ -208,6 +211,9 @@ function localProject(target, signal) {
     deliveryPanel(status,value,fields=>perform(tr('Checking local delivery…','Đang kiểm tra bàn giao cục bộ…'),()=>runDelivery(taskId,fields)),tr,lifecycle);
   }
   function lifecycle(value,panel){
+    const text=publicationRequest?.taskId===value.taskId?publicationRequest.instruction:'';
+    publicationRequest=null;
+    publicationQuestion(panel,value.taskId,text,post,()=>!signal.aborted&&!localPanel.inert&&saved.value===value.taskId);
     const continuation=el('button',tr('Continue on this branch','Tiếp tục trên nhánh này'));
     const hint=el('div',tr('Describe the next repair below. Continuing creates a fresh workspace on this delivered revision.','Mô tả thay đổi mới bên dưới. Tạo môi trường mới từ bản đã bàn giao.'));
     continuation.type='button';
