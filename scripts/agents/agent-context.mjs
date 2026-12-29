@@ -109,9 +109,15 @@ function parseArguments(argv) {
 }
 
 async function main() {
-  const args = parseArguments(process.argv.slice(2));
+  const argv = process.argv.slice(2);
+  if (argv[0] === 'status' || (argv[0] === 'resume' && argv.includes('--owner'))) {
+    const { statusCommand } = await import('./session-status.mjs');
+    if (argv[1] === '--help') return console.log('status --owner <id> --task <id> [--json] [--root <checkout>]');
+    return statusCommand(argv.slice(1));
+  }
+  const args = parseArguments(argv);
   if (args.help) {
-    process.stdout.write(`${usage}\n`);
+    process.stdout.write(`${usage}\n  node scripts/agents/agent-context.mjs status --owner <id> --task <id> [--json] [--root <checkout>]\n`);
     return;
   }
   const values = args.values;
