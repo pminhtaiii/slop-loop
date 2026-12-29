@@ -32,7 +32,7 @@ export async function localTarget(root: string, offer: Offer, input: Destination
   const values = (key: string) => config.filter(row => row.startsWith(key + '\n')).map(row => row.slice(key.length + 1));
   const remotes = new Set(config.flatMap(row => /^remote\.(.+)\.url\n/u.exec(row)?.[1] ?? []));
   const candidates = [...remotes].filter(name => values('remote.' + name + '.url').some(url => repository(url)));
-  const remote = input.remote ?? (remotes.has('origin') ? 'origin' : candidates.length === 1 ? candidates[0] : undefined);
+  const remote = input.remote ?? (candidates.includes('origin') ? 'origin' : candidates.length === 1 ? candidates[0] : undefined);
   if (!remote) return;
   ensure(/^[a-z0-9][a-z0-9._-]{0,99}$/iu.test(remote) && remotes.has(remote));
   const fetch = values('remote.' + remote + '.url'),

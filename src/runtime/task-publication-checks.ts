@@ -50,15 +50,13 @@ async function authority(location: TaskLocation, offer: Offer) {
   return { identity, state, scope, sequence };
 }
 
-export async function recheck(
-  options: ProjectOptions,
-  location: TaskLocation,
-  offer: Offer,
-  change: Scope,
-  current: () => Promise<void>,
-  root: string,
-): Promise<{ passed: number; failed: 0; unrelated: string[]; reviews: { role: string; status: string }[]; evidence: string }> {
-  const { identity, state, scope, sequence } = await authority(location, offer);
+interface Rechecked {
+  readonly summary: { passed: number; failed: 0; unrelated: string[]; reviews: { role: string; status: string }[]; evidence: string };
+  assertApplicable(): Promise<void>;
+}
+export async function recheck(options: ProjectOptions, location: TaskLocation, offer: Offer, change: Scope, current: () => Promise<void>, root: string): Promise<Rechecked> {
+  const saved = await authority(location, offer);
+  const { identity, state, scope, sequence } = saved;
   const owner = options.taskPipeline?.restore?.(identity) ?? (options.taskPipeline ? undefined : options.taskHost);
   const host = owner?.verification,
     review = owner?.review;
@@ -71,6 +69,7 @@ export async function recheck(
     await current();
     ensure(owner?.released && host?.released && digest(host.policy) === digest(policy));
   }
+  const grants: { phase: Phase; id: string }[] = [];
   const run = async (phase: Phase, recipe: Recipe) => {
     const id = digest(['publication', inputs, commit, policy, phase, recipe]);
     const allowed = async () => {
@@ -84,6 +83,7 @@ export async function recheck(
     const raw = structuredClone(await Promise.race([host.check({ phase, files, recipe: structuredClone(recipe), identity: id, signal }), expiry]));
     await allowed();
     ensure(!signal.aborted && isObj(raw) && only(raw, ['identity', 'recipe', 'passed', 'failed', 'stable']) && raw.stable === true && digest(raw.recipe) === digest(recipe));
+    grants.push({ phase, id });
     return validateEvidence(raw, phase, id);
   };
   const first = policy.checks[0];
@@ -111,6 +111,17 @@ export async function recheck(
     baseline: digest(baseline),
     modeChanges: change.modeChanges,
   };
-  const reports = await reviewOutgoing(root, change.baseTree, candidate, review, change.input.base, permitted);
-  return { passed, failed: 0, unrelated: [], reviews: reports.map(({ role, status }) => ({ role, status })), evidence: digest([candidate, reports]) };
+  const { reports, policyDigest } = await reviewOutgoing(root, change.baseTree, candidate, review, change.input.base, permitted);
+  // A paid review is never repeated just to check its continuing applicability.
+  async function assertApplicable() {
+    ensure(digest(await authority(location, offer)) === digest(saved));
+    const restored = options.taskPipeline?.restore?.(structuredClone(identity)) ?? (options.taskPipeline ? undefined : options.taskHost);
+    const checks = restored?.verification;
+    const reviewer = restored?.review;
+    ensure(restored?.released && checks?.released && reviewer && digest(checkedPolicy(checks)) === digest(policy));
+    for (const { phase, id } of grants) ensure(checks.permitted(structuredClone(inputs), phase, id));
+    const reviewPolicy = reviewer.policy(structuredClone(candidate));
+    ensure(reviewPolicy && digest(reviewPolicy) === policyDigest && reviewer.permitted(structuredClone(candidate), structuredClone(reviewPolicy)));
+  }
+  return { assertApplicable, summary: { passed, failed: 0, unrelated: [], reviews: reports.map(({ role, status }) => ({ role, status })), evidence: digest([candidate, reports, policyDigest]) } };
 }

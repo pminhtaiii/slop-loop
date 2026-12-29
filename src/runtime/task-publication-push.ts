@@ -1,3 +1,4 @@
+import { githubEnvironment } from './task-publication-environment.ts';
 /** A disposable Git directory borrows only objects, never project refs, config, helpers or hooks. */
 import { execFile } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -17,7 +18,10 @@ export interface Push {
 export type PushOutcome = 'created' | 'rejected' | 'unknown';
 type Transport = (url: string) => string;
 
-export async function createHead(input: Push, localTransport?: Transport): Promise<PushOutcome> {
+async function dispose(folder: string) {
+  await rm(folder, { recursive: true, force: true, maxRetries: 2 });
+}
+export async function createHead(input: Push, localTransport?: Transport, cleanup = dispose): Promise<PushOutcome> {
   const { common, head, commit, repository } = input;
   const url = 'https://github.com/' + repository + '.git';
   const remote = localTransport ? localTransport(url) : url;
@@ -25,17 +29,7 @@ export async function createHead(input: Push, localTransport?: Transport): Promi
   ensure(/^[a-f0-9]{40}$/u.test(commit));
   const cwd = await mkdtemp(join(tmpdir(), 'studio-publish-'));
   const env = {
-    PATH: process.env['PATH'],
-    SystemRoot: process.env['SystemRoot'],
-    HOME: process.env['HOME'],
-    USERPROFILE: process.env['USERPROFILE'],
-    APPDATA: process.env['APPDATA'],
-    LOCALAPPDATA: process.env['LOCALAPPDATA'],
-    XDG_CONFIG_HOME: process.env['XDG_CONFIG_HOME'],
-    GH_CONFIG_DIR: process.env['GH_CONFIG_DIR'],
-    GH_HOST: 'github.com',
-    GH_PROMPT_DISABLED: '1',
-    GH_NO_UPDATE_NOTIFIER: '1',
+    ...githubEnvironment(),
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
     GIT_ALLOW_PROTOCOL: localTransport ? 'file' : 'https',
@@ -79,6 +73,7 @@ export async function createHead(input: Push, localTransport?: Transport): Promi
     if (typeof result === 'string') return result;
     return result.stdout.split(/\r?\n/u).some(row => row.startsWith('*\t' + commit + ':' + ref + '\t')) ? 'created' : 'unknown';
   } finally {
-    await rm(cwd, { recursive: true, force: true });
+    // A temporary directory cleanup failure cannot change a confirmed remote outcome.
+    await cleanup(cwd).catch(() => process.emitWarning('Studio could not remove the temporary publication directory.', { code: 'STUDIO_PUBLICATION_CLEANUP' }));
   }
 }

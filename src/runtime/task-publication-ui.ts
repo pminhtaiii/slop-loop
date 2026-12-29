@@ -3,11 +3,12 @@ export const PUBLICATION_UI = String.raw`
 function draftIntent(text){
   if(!/\b(?:pr|pull request)\b/iu.test(text))return;
   if(/[?"'\x60]|\b(?:never|not|don't|dont|without|no|before|if|maybe|avoid|only|instead|unless|whether|example|example[s]|later|skip|local|cannot|can't)\b/iu.test(text))return null;
-  const draft=/(?:^|[,;.]\s*|\b(?:and|then)\s+)(?:please\s+)?(?:open|create|submit|make|raise)\s+(?:a\s+|the\s+)?(?:draft\s+)?(?:PR|pull request)(?:\s+(?:against|into|to)\s+([a-z0-9_/-]+))?[.!]?\s*$/iu.exec(text);
+  const draft=/(?:^|[,;.]\s*|\b(?:and|then)\s+)(?:please\s+)?(?:open|create|submit|make|raise)\s+(?:a\s+|the\s+)?(?:draft\s+)?(?:PR|pull request)(?:\s+(?:against|into|to)\s+([a-z0-9_/-][a-z0-9_./-]*?))?[.!]?\s*$/iu.exec(text);
   return draft?(draft[1]?{base:draft[1]}:{}):null;
 }
 function publicationQuestion(panel,taskId,instruction,post,current){
   const intent=draftIntent(instruction);
+  const needsBase=intent===null&&/\b(?:pr|pull request)\b.*\b(?:against|into|to|targeting|base)\b/iu.test(instruction);
   const summary=panel.querySelector('article');
   const question=el('article');
   panel.append(question);
@@ -54,7 +55,7 @@ function publicationQuestion(panel,taskId,instruction,post,current){
     const fields={};
     for(const [key,label] of [['remote',tr('Remote','Remote')],['base',tr('Base branch','Nhánh đích')],['head',tr('Head branch','Nhánh nguồn')],['title',tr('Title','Tiêu đề')],['description',tr('Description','Mô tả')]]){
       const field=el(key==='description'?'textarea':'input');
-      field.value=value[key]||'';
+      field.value=value[key]||submitted[key]||'';
       field.setAttribute('aria-label',label);
       fields[key]=field;
       const row=el('label',label);
@@ -64,6 +65,7 @@ function publicationQuestion(panel,taskId,instruction,post,current){
     review.append(button('Refresh preview','Cập nhật bản xem trước',()=>{
       const edits={binding:value.binding};
       for(const [key,node] of Object.entries(fields))if(node.value.trim())edits[key]=node.value;
+      if((needsBase||submitted.base)&&!edits.base){fields.base.focus();return;}
       preview(edits);
     }));
     question.append(review);
@@ -113,7 +115,8 @@ function publicationQuestion(panel,taskId,instruction,post,current){
     busy=false;
     if(question.isConnected&&current())details(result,fields);
   }
-  if(intent)void preview(intent);
+  if(needsBase)details({status:'destination'},{});
+  else if(intent)void preview(intent);
   else ask();
 }
 `;

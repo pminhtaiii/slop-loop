@@ -16,7 +16,7 @@ export async function reviewOutgoing(
   host: TaskReviewHost,
   files: TaskFiles,
   current: () => Promise<void>,
-): Promise<RoleReport[]> {
+): Promise<{ reports: RoleReport[]; policyDigest: string }> {
   const policy = structuredClone(host.policy(structuredClone(candidate)));
   ensure(policy);
   const { task, profile, readMs } = policy;
@@ -78,5 +78,5 @@ export async function reviewOutgoing(
     reports.push(reportFor(role, result, candidate.revision));
   }
   ensure(reports.every(r => r.status === 'pass'));
-  return reports;
+  return { reports, policyDigest: digest(policy) };
 }

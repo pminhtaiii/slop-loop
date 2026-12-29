@@ -1,4 +1,5 @@
 /** Authenticated GitHub.com operations run on the trusted host, outside the project. */
+import { githubEnvironment } from './task-publication-environment.ts';
 import { execFile } from 'node:child_process';
 import { homedir } from 'node:os';
 import { promisify } from 'node:util';
@@ -25,7 +26,7 @@ function options() {
     timeout: 12000,
     maxBuffer: 512 * 1024,
     windowsHide: true,
-    env: { ...process.env, GH_HOST: 'github.com', GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1', GH_DEBUG: '', GH_TOKEN: '', GITHUB_TOKEN: '' },
+    env: githubEnvironment(),
   };
 }
 const api = ['api', '--hostname', 'github.com', '--method'];
