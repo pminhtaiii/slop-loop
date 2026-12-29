@@ -13,6 +13,7 @@ export interface Assignment {
   readonly paths: readonly string[];
   readonly checks: readonly string[];
   readonly predecessors: readonly string[];
+  readonly independentOf?: readonly string[];
 }
 export interface Proposal {
   readonly fixPlan: Fix;
@@ -45,20 +46,33 @@ export function validateProposal(raw: unknown, scope: readonly string[], checks:
   const ids = new Set<string>();
   for (const item of raw.executionPlan) {
     const value: unknown = item;
-    if (!fields(value, ['id', 'objective', 'paths', 'checks', 'predecessors'])) return;
-    const { id, objective, paths, checks: required, predecessors } = value;
+    const keys = ['id', 'objective', 'paths', 'checks', 'predecessors'];
+    if (!fields(value, keys) && !fields(value, [...keys, 'independentOf'])) return;
+    const { id, objective, paths, checks: required, predecessors, independentOf } = value;
     if (!identifier(id) || ids.has(id) || !text(objective) || !strings(paths, scopedChanges) || !strings(required, checks)) return;
     if (!Array.isArray(predecessors) || predecessors.length >= raw.executionPlan.length || !predecessors.every(identifier) || new Set(predecessors).size !== predecessors.length) return;
     ids.add(id);
-    executionPlan.push({ id, objective, paths, checks: required, predecessors });
+    if (
+      independentOf !== undefined &&
+      (!Array.isArray(independentOf) || independentOf.length >= raw.executionPlan.length || !independentOf.every(identifier) || new Set(independentOf).size !== independentOf.length)
+    )
+      return;
+    executionPlan.push({ id, objective, paths, checks: required, predecessors, ...(independentOf ? { independentOf } : {}) });
   }
   if (!scopedChanges.every(path => executionPlan.some(item => item.paths.includes(path))) || !checks.every(check => executionPlan.some(item => item.checks.includes(check)))) return;
   if (executionPlan.some(item => item.predecessors.some(p => !ids.has(p)))) return;
-  const visited = new Set<string>();
+  const visited = new Map<string, Set<string>>();
   while (visited.size < ids.size) {
     const ready = executionPlan.find(item => !visited.has(item.id) && item.predecessors.every(p => visited.has(p)));
     if (!ready) return;
-    visited.add(ready.id);
+    const ancestors = new Set(ready.predecessors);
+    for (const id of ready.predecessors) for (const prior of visited.get(id) ?? []) ancestors.add(prior);
+    visited.set(ready.id, ancestors);
+  }
+  for (const item of executionPlan) {
+    for (const peer of item.independentOf ?? []) {
+      if (peer === item.id || !ids.has(peer) || visited.get(item.id)?.has(peer) || visited.get(peer)?.has(item.id)) return;
+    }
   }
   return { fixPlan: { diagnosis, strategy, suspectedCauseLocations, scopedChanges }, executionPlan };
 }

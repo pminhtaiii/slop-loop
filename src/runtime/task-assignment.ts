@@ -22,34 +22,39 @@ export function assignedRun(ctx: TaskContext, base: Progress, run: TaskRun, assi
     async run({ events }) {
       const lease = await createCheckout(ctx, base, assignment.id, revision);
       const scope = await reserveScope(ctx, base, lease, Object.freeze([...run.scope]), paths);
-      let edits: Delta | undefined,
-        closed = false;
-      const files = Object.freeze(savedFiles(base.input));
-      try {
-        await run.run({
-          files,
-          ownership: scope.ownership,
-          events: {
-            stage: unsupported,
-            verified: unsupported,
-            before: unsupported,
-            requestCheckpoint: unsupported,
-            async batch(delta) {
-              ensure(!closed && !edits);
-              const proposed = Object.freeze({ ...delta });
-              ensure(Object.keys(proposed).every(path => scope.ownership.paths.includes(path)) && run.authorize('batch', proposed) === true);
-              scope.close();
-              edits = proposed;
-            },
-          },
-        });
-      } finally {
-        closed = true;
-        scope.close();
-      }
-      ensure(edits && run.authorize('batch', edits) === true);
+      const edits = await generate(base, run, scope);
       await submit(ctx, base, lease, scope.ownership.paths, edits, scope.ownership.revision);
       await events.batch(edits);
     },
   };
+}
+
+export async function generate(base: Progress, run: TaskRun, scope: Awaited<ReturnType<typeof reserveScope>>): Promise<Delta> {
+  let edits: Delta | undefined,
+    closed = false;
+  const files = Object.freeze(savedFiles(base.input));
+  try {
+    await run.run({
+      files,
+      ownership: scope.ownership,
+      events: {
+        stage: unsupported,
+        verified: unsupported,
+        before: unsupported,
+        requestCheckpoint: unsupported,
+        async batch(delta) {
+          ensure(!closed && !edits);
+          const proposed = Object.freeze({ ...delta });
+          ensure(Object.keys(proposed).every(path => scope.ownership.paths.includes(path)) && run.authorize('batch', proposed) === true);
+          scope.close();
+          edits = proposed;
+        },
+      },
+    });
+  } finally {
+    closed = true;
+    scope.close();
+  }
+  ensure(edits && run.authorize('batch', edits) === true);
+  return edits;
 }

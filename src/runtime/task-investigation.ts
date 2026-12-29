@@ -18,12 +18,14 @@ import { reproduce } from './task-gates.ts';
 import { publishRecord } from './task-durable.ts';
 import { digest, ensure } from './task-state.ts';
 import { assignedRun } from './task-assignment.ts';
+import { scheduledRun } from './task-schedule.ts';
+import { parallelAllowed } from './task-parallel-host.ts';
 
 export interface Investigator {
   readonly instruction: string;
   propose(files: TaskFiles, evidenceRef: string): Promise<Investigation>;
 }
-export function liveInvestigator(host: Authority, key: string, send: typeof fetch): Investigator {
+export function liveInvestigator(host: Authority, key: string, send: typeof fetch, split = false): Investigator {
   const { scope } = host;
   return {
     instruction: scope.instruction,
@@ -35,7 +37,16 @@ export function liveInvestigator(host: Authority, key: string, send: typeof fetc
       const evidence = Object.entries(selected).map(([path, boundedExcerpt]) => ({ path, revisionDigest: revision, boundedExcerpt, resultCount: 1, truncated: false }));
       const admission = admitProvider(host, base, 'investigator', digest([host.id.taskId, 'investigator']), computeContextDigest(state, evidence));
       if (!admission) return { reason: 'investigator-unavailable' };
-      const result = await investigate(provider(host, key, send), state, evidence, admission.request, admission.context, [scope.source], ['pytest'], containsCredential);
+      const result = await investigate(
+        provider(host, key, send, undefined, false, undefined, split),
+        state,
+        evidence,
+        admission.request,
+        admission.context,
+        [scope.source],
+        ['pytest'],
+        containsCredential,
+      );
       ensure(host.current());
       return result;
     },
@@ -65,7 +76,7 @@ export async function proposeInvestigation(ctx: TaskContext, progress: Progress)
   const evidenceRef = digest(result);
   const answer = await investigator.propose(savedFiles(progress.input), evidenceRef);
   if ('reason' in answer) return { status: 'held' as const, reason: answer.reason };
-  if (answer.proposal.executionPlan.length !== 1) return { status: 'held' as const, reason: 'parallel-unavailable' };
+  if (answer.proposal.executionPlan.length !== 1 && !parallelAllowed(ctx.host)) return { status: 'held' as const, reason: 'parallel-unavailable' };
   ensure(await ctx.current());
   const record = planRecord(ctx, answer.proposal, evidenceRef);
   await publishRecord(ctx.location.folder, 'investigation.json', JSON.stringify(record));
@@ -89,10 +100,10 @@ async function currentPlan(ctx: TaskContext) {
     history.scope,
     policy.checks.map(item => item.recipe),
   );
-  if (!proposal || proposal.executionPlan.length !== 1 || containsCredential(JSON.stringify(proposal))) return;
+  if (!proposal || (proposal.executionPlan.length !== 1 && !parallelAllowed(host)) || containsCredential(JSON.stringify(proposal))) return;
   const record = planRecord(ctx, proposal, digest(result));
   if (JSON.stringify(record) !== bytes.toString()) return;
-  return { record, progress: history.progress };
+  return { record, progress: history.progress, reproduced: result };
 }
 /** Rebuild the developer view from a verified admission. Never redispatch on read. */
 export async function pendingPlan(ctx: TaskContext): Promise<PlanView | undefined> {
@@ -106,9 +117,12 @@ export async function decidePlan(ctx: TaskContext, instruction: string, binding:
   const { record, progress } = current;
   await publishRecord(location.folder, 'plan-decision.json', JSON.stringify({ binding, decision, revision: record.revision }));
   if (decision !== 'approve') return { status: 'held' as const, reason: 'awaiting-direction' };
-  const run = await host.admit(location.taskId, ctx.project.id, { fixPlan: record.view.fixPlan, binding, evidenceRef: record.evidenceRef });
+  const approved = { fixPlan: record.view.fixPlan, binding, evidenceRef: record.evidenceRef };
+  const run = await host.admit(location.taskId, ctx.project.id, approved);
   ensure(run && digest(run.scope) === digest(record.view.fixPlan.scopedChanges) && run.authorize('resume', {}) && (await ctx.current()));
   const assignment = record.proposal.executionPlan[0];
   ensure(assignment);
+  if (record.proposal.executionPlan.length > 1)
+    return { run: scheduledRun(ctx, progress, run, { approved, assignments: record.proposal.executionPlan, revision: record.revision, reproduced: current.reproduced }), progress };
   return { run: host.assignment?.permitted() === true ? assignedRun(ctx, progress, run, assignment, record.revision) : run, progress };
 }

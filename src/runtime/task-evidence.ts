@@ -67,13 +67,22 @@ export interface Evidence {
 function isFailure(value: unknown): value is Failure {
   return isObj(value) && only(value, ['test', 'cause']) && id(value.test) && id(value.cause);
 }
-export async function check(ctx: TaskContext, host: VerificationHost, policy: CheckPolicy, progress: Progress, inputs: Inputs, phase: Phase, recipe: Recipe): Promise<Evidence> {
+export async function check(
+  ctx: TaskContext,
+  host: VerificationHost,
+  policy: CheckPolicy,
+  progress: Progress,
+  inputs: Inputs,
+  phase: Phase,
+  recipe: Recipe,
+  assignmentReceipt?: string,
+): Promise<Evidence> {
   ensure(!exhausted(inputs.state.budgets));
   const files = savedFiles(phase === 'candidate' ? progress.input : ctx.setup.intent.input);
-  const identity = digest([inputs, progress.commit, policy, phase, recipe]);
+  const identity = digest([inputs, progress.commit, policy, phase, recipe, ...(assignmentReceipt ? [assignmentReceipt] : [])]);
   const permitted = () => ctx.host.released === true && host.released === true && digest(host.policy) === digest(policy) && host.permitted(structuredClone(inputs), phase, identity) === true;
   ensure((await ctx.current()) && permitted());
-  if (host instanceof IsolatedChecks && phase === 'candidate' && recipe === policy.checks[0]) {
+  if (!assignmentReceipt && host instanceof IsolatedChecks && phase === 'candidate' && recipe === policy.checks[0]) {
     // Consume the handoff before dispatch. A crash or timeout after this point has uncertain effects.
     const folder = ctx.location.folder;
     const marker = lstatSync(join(folder, 'checks-started'), { throwIfNoEntry: false }) ? progress.sequence + '.checks-started' : 'checks-started';

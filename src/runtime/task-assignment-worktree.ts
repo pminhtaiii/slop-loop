@@ -30,22 +30,24 @@ async function checkPermission(ctx: TaskContext) {
   ensure(await ctx.current());
   ensure(ctx.host.released === true && ctx.host.assignment?.permitted() === true);
 }
-async function checkBase(ctx: TaskContext, base: Progress, common: string) {
+async function checkBase(ctx: TaskContext, base: Progress, common: string, tip: Progress = base) {
   const { intent } = ctx.setup;
   ensure((await directoryId(ctx.location.folder, true)) === intent.folderId);
   ensure((await admitRepository(ctx.project)) === common);
-  ensure((await directRef(common, 'refs/studio/' + intent.taskId + '/checkpoint')) === base.commit);
+  ensure((await directRef(common, 'refs/studio/' + intent.taskId + '/checkpoint')) === tip.commit);
+  if (base.commit !== tip.commit) await readGit(ctx.project.root, ['merge-base', '--is-ancestor', base.commit, tip.commit]);
   if (intent.start) ensure((await directRef(common, intent.start.branch)) === intent.input.head);
   ensure((await readGit(ctx.project.root, ['rev-parse', '--verify', base.commit + '^{tree}'])).toString().trim() === base.tree);
   await checkPermission(ctx);
 }
 
 export interface Checkout extends Names {
+  readonly tip: () => Progress;
   readonly common: string;
   readonly input: ReturnType<typeof baseline>;
   readonly registration: Readonly<Record<'taskId' | 'run' | 'capture' | 'id' | 'revision' | 'base' | 'tree' | 'key' | 'workspaceId' | 'admin' | 'adminId', string>>;
 }
-export async function createCheckout(ctx: TaskContext, base: Progress, id: string, revision: string): Promise<Checkout> {
+export async function createCheckout(ctx: TaskContext, base: Progress, id: string, revision: string, tip: () => Progress = () => base): Promise<Checkout> {
   const { folder, taskId } = ctx.location;
   const capture = ctx.setup.intent.binding;
   const run = await readRegular(folder, 'run.json');
@@ -72,20 +74,20 @@ export async function createCheckout(ctx: TaskContext, base: Progress, id: strin
   const registration = { ...identity, key, workspaceId, admin, adminId };
   await checkPermission(ctx);
   await publishRecord(folder, name + '.registered.json', JSON.stringify(registration));
-  return { common, registration, workspace, name, ref, input };
+  return { common, registration, workspace, name, ref, input, tip };
 }
 
 export async function checkWriter(ctx: TaskContext, base: Progress, lease: Checkout): Promise<void> {
   const { workspace, name, ref, common, registration } = lease;
   const { workspaceId, admin, adminId } = registration;
-  await checkBase(ctx, base, common);
+  await checkBase(ctx, base, common, lease.tip());
   ensure((await readRegular(ctx.location.folder, name + '.registered.json'))?.toString() === JSON.stringify(registration));
   ensure((await directoryId(workspace, true)) === workspaceId && (await worktreeIdentity(common, workspace, base.commit)) === adminId);
   ensure((await checkedAdmin(common, workspace, base.commit, lease.input.entries, name)) === admin);
   ensure(!exists(join(common, 'logs', ref)) && (await directRef(common, ref)) === undefined);
 }
 
-export async function submit(ctx: TaskContext, base: Progress, lease: Checkout, paths: readonly string[], delta: Delta, revision: string): Promise<void> {
+export async function submit(ctx: TaskContext, base: Progress, lease: Checkout, paths: readonly string[], delta: Delta, revision: string): Promise<{ receipt: string; verify(): Promise<void> }> {
   const { workspace, name, ref, common, registration } = lease;
   const { folder } = ctx.location;
   const { admin } = registration;
@@ -111,5 +113,21 @@ export async function submit(ctx: TaskContext, base: Progress, lease: Checkout, 
   const bytes = await readGit(workspace, ['cat-file', 'commit', plan.commit]);
   ensure(plan.objects.get(plan.commit)?.data.equals(bytes));
   const fingerprint = digest((await inventory(workspace, common, admin)).map(item => item.fingerprint).sort());
-  await publishRecord(folder, name + '.complete.json', JSON.stringify({ binding, fingerprint, receipt: digest([registration, binding, fingerprint]) }));
+  const record = { binding, fingerprint, receipt: digest([registration, binding, fingerprint]) };
+  await publishRecord(folder, name + '.complete.json', JSON.stringify(record));
+  return {
+    receipt: record.receipt,
+    async verify() {
+      await checkBase(ctx, base, common, lease.tip());
+      for (const [suffix, value] of Object.entries({ registered: registration, submission: binding, complete: record })) {
+        ensure((await readRegular(folder, name + '.' + suffix + '.json'))?.toString() === JSON.stringify(value));
+      }
+      ensure((await directRef(common, ref)) === binding.commit);
+      ensure((await checkedAdmin(common, workspace, plan.commit, plan.entries, name)) === admin);
+      ensure((await directoryId(workspace, true)) === registration.workspaceId);
+      ensure(digest((await inventory(workspace, common, admin)).map(item => item.fingerprint).sort()) === fingerprint);
+      ensure((await readGit(workspace, ['cat-file', 'commit', binding.commit])).equals(bytes));
+      ensure((await readGit(workspace, ['rev-parse', '--verify', binding.commit + '^{tree}'])).toString().trim() === binding.tree);
+    },
+  };
 }

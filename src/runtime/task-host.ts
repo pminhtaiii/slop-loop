@@ -1,6 +1,7 @@
 /** Only the trusted workflow owner supplies authorization, state and execution.
  * Its isolated runner sees admitted files and can propose deltas, never a Git path. */
 import type { Fix } from '../agents/investigator/proposal.ts';
+import type { ParallelPolicy, AssignmentTurn } from './task-parallel-host.ts';
 import type { Investigator } from './task-investigation.ts';
 export type TaskFiles = Readonly<Record<string, string>>;
 export type Delta = Readonly<Record<string, string | null>>;
@@ -34,6 +35,7 @@ export interface AssignmentOwnership {
   extend(expected: string, paths: readonly string[], reason: string): Promise<boolean>;
 }
 export interface AssignmentPolicy {
+  readonly parallel?: ParallelPolicy;
   permitted(): boolean;
   /** A trusted owner may narrow the starting reservation. */
   initial?(paths: readonly string[]): readonly string[];
@@ -43,6 +45,7 @@ import type { RetirementHost } from './task-delivery.ts';
 import type { TaskReviewHost } from './task-review-host.ts';
 import type { CorrectionOwner } from './task-review-assignment.ts';
 export interface ApprovedInvestigation {
+  readonly assignment?: AssignmentTurn;
   readonly fixPlan: Fix;
   readonly evidenceRef: string;
   readonly binding: string;

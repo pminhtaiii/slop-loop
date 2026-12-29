@@ -1,6 +1,7 @@
 /** One non-streaming Groq request for one admitted role. Never replay unknown effects. */
 import type { ModelPortV02, ProviderRequest, ProviderUsage, SourceEvidence, TaskState } from '../contracts/foundation/uc03.ts';
 import { investigatorPrompt } from '../agents/investigator/prompt.ts';
+import type { AssignmentTurn } from './task-parallel-host.ts';
 import { computeContextDigest } from '../foundation/model.ts';
 import { isObj, only } from './workspace-ui-repair-request.ts';
 import { remember, type Session } from './task-live-sessions.ts';
@@ -55,7 +56,7 @@ async function readReply(response: Response): Promise<unknown> {
   }
 }
 
-export function provider(host: Authority, key: string, send: typeof fetch, session?: Session, includeFix = false): ModelPortV02 {
+export function provider(host: Authority, key: string, send: typeof fetch, session?: Session, includeFix = false, assignment?: AssignmentTurn, split = false): ModelPortV02 {
   return {
     provenance: 'real',
     async propose(state, evidence, request) {
@@ -68,12 +69,21 @@ export function provider(host: Authority, key: string, send: typeof fetch, sessi
         goal: state.goal,
         ...(role === 'investigator' ? { failure: state.taskContext?.observedBehavior, check: host.scope.test } : {}),
         source: host.scope.source,
+        ...(role === 'coder' && assignment ? { assignment: { id: assignment.id, objective: assignment.objective } } : {}),
         ...(includeFix && role === 'coder' && state.plan && request.purpose === 'propose-patch' ? { approvedFix: { diagnosis: state.plan.diagnosis, strategy: state.plan.strategy } } : {}),
         files: evidence.map(({ path, boundedExcerpt }) => ({ path, text: boundedExcerpt })),
         findings: state.reviewFindings,
       };
       const messages = [
-        { role: 'system', content: role === 'investigator' ? investigatorPrompt : role === 'coder' ? coderPrompt : reviewPrompt },
+        {
+          role: 'system',
+          content:
+            role === 'investigator'
+              ? investigatorPrompt + (split ? '' : ' This host permits only one assignment.')
+              : role === 'coder'
+                ? coderPrompt + (assignment ? ' Implement only the assigned objective within the approved fix. Preserve all unrelated work.' : '')
+                : reviewPrompt,
+        },
         { role: 'user', content: JSON.stringify(user) },
       ];
       // Count every message byte (including restored turns) with room for the pinned chat template.

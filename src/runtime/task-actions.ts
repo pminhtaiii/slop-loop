@@ -17,7 +17,8 @@ export async function progressRoute(req: IncomingMessage, res: ServerResponse, l
   if ('locale' in body && body.locale !== 'en' && body.locale !== 'vi') return sendJson(res, 400, { ok: false, error: 'INVALID_INPUT' });
   const reading = 'activity' in body;
   const fields = reading ? ['selection', 'taskId', 'activity'] : taskPipeline ? ['selection', 'taskId', 'instruction', 'receipt', 'decision', 'binding', 'locale'] : ['selection', 'taskId'];
-  if (req.method !== 'POST' || req.url !== '/api/conversations/projects/progress' || !only(body, fields) || !taskId || typeof caller !== 'string' || typeof body.selection !== 'string')
+  const route = req.url === '/api/conversations/projects/progress' || (reading && req.url === '/api/conversations/projects/activity');
+  if (req.method !== 'POST' || !route || !only(body, fields) || !taskId || typeof caller !== 'string' || typeof body.selection !== 'string')
     return sendJson(res, 400, { ok: false, error: 'INVALID_INPUT' });
   const current = () => library.resolve(req, body.selection);
   const project = await current();
@@ -50,10 +51,11 @@ export async function progressRoute(req: IncomingMessage, res: ServerResponse, l
     const host = bind();
     if (!host?.investigator || typeof instruction !== 'string' || typeof binding !== 'string' || (decision !== 'approve' && decision !== 'reject' && decision !== 'clarify'))
       return { status: 'denied' };
-    const ctx = { ...context, host };
+    const activity = planActivity(location, setup.intent.binding, options.taskActivity, body.locale === 'vi' ? 'vi' : 'en');
+    const ctx = { ...context, host, activity };
     const result = await decidePlan(ctx, instruction, binding, decision);
     if ('status' in result) return result;
-    const done = planActivity(location, setup.intent.binding, options.taskActivity, body.locale === 'vi' ? 'vi' : 'en').approved(instruction, binding);
+    const done = activity.approved(instruction, binding);
     try {
       return await runAndVerify(ctx, result.run, result.progress);
     } finally {

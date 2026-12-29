@@ -32,7 +32,7 @@ function compactActivity(status,post,signal) {
    if(run!==version||signal.aborted)return;
    let follow=false;
    try{
-    const value=await post('progress',{taskId:selected,activity:locale});
+    const value=await post('activity',{taskId:selected,activity:locale});
     if(run!==version||signal.aborted||locale!==lang.value)return;
     follow=value.watch;
     const key=JSON.stringify(value);

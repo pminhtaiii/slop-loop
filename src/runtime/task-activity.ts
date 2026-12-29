@@ -72,6 +72,7 @@ export interface ActivityOptions {
   readonly onPlan?: (publish: (event: ActivityEvent) => void, identity: { taskId: string; run: string; binding: string }) => void;
 }
 export interface PlanActivity {
+  update(event: ActivityEvent): void;
   begin(instruction: string): void;
   finish(binding: string | undefined): void;
   approved(instruction: string, binding: string): () => void;
@@ -149,6 +150,7 @@ export function planActivity(location: TaskLocation, capture: string, options: A
     return { en, vi };
   }
   let topic: Subject;
+  let update: (event: ActivityEvent) => void = () => undefined;
   function emit(plan: string, event: ActivityEvent) {
     if (!Number.isSafeInteger(event.sequence) || event.sequence < 1 || !validRows(event.rows)) return;
     const rows = event.rows.map(({ role, action, reason, evidence }) => ({ role, action, ...(reason ? { reason } : {}), ...(evidence ? { evidence } : {}) }));
@@ -158,6 +160,9 @@ export function planActivity(location: TaskLocation, capture: string, options: A
     if (accepted && event.sequence > 3 && !text && options?.wording && input) requestWording(stream, plan, event.sequence, input, options.wording);
   }
   return {
+    update(event) {
+      update(event);
+    },
     begin(goal) {
       topic = describe(goal);
       emit(capture, { sequence: 1, rows: [{ role: 'investigator', action: 'investigate' }] });
@@ -169,6 +174,9 @@ export function planActivity(location: TaskLocation, capture: string, options: A
     approved(goal, binding) {
       topic = describe(goal);
       let active = true;
+      update = event => {
+        if (active) emit(binding, { ...event, sequence: event.sequence + 3 });
+      };
       emit(binding, { sequence: 3, rows: [{ role: 'coder', action: 'edit' }] });
       try {
         options?.onPlan?.(

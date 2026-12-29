@@ -34,9 +34,13 @@ export function liveOwners(directory: string, env: Record<string, string | undef
       if (!host) return;
       return {
         released: true,
-        assignment: { permitted: () => env.STUDIO_ASSIGNMENT_WORKTREES === '1' && env.STUDIO_INVESTIGATOR === '1' && host.current() },
+        assignment: {
+          permitted: () => env.STUDIO_ASSIGNMENT_WORKTREES === '1' && env.STUDIO_INVESTIGATOR === '1' && host.current(),
+          // The one approved source is unchanged. Leave room for diagnosis and both reviews.
+          parallel: { maxCalls: Math.max(0, scope.calls - 3), independent: (a, b) => a.independentOf?.includes(b.id) === true && a.objective !== b.objective },
+        },
         review: review(host, key, send),
-        ...(env.STUDIO_INVESTIGATOR === '1' ? { investigator: liveInvestigator(host, key, send) } : {}),
+        ...(env.STUDIO_INVESTIGATOR === '1' ? { investigator: liveInvestigator(host, key, send, env.STUDIO_ASSIGNMENT_WORKTREES === '1' && scope.calls >= 5) } : {}),
         correction: {
           limit: Math.max(0, Math.floor(scope.calls / 3) - 1),
           permitted: a =>
