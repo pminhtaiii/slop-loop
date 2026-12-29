@@ -17,6 +17,7 @@ import { checkedPolicy } from './task-evidence.ts';
 import { reproduce } from './task-gates.ts';
 import { publishRecord } from './task-durable.ts';
 import { digest, ensure } from './task-state.ts';
+import { assignedRun } from './task-assignment.ts';
 
 export interface Investigator {
   readonly instruction: string;
@@ -107,5 +108,7 @@ export async function decidePlan(ctx: TaskContext, instruction: string, binding:
   if (decision !== 'approve') return { status: 'held' as const, reason: 'awaiting-direction' };
   const run = await host.admit(location.taskId, ctx.project.id, { fixPlan: record.view.fixPlan, binding, evidenceRef: record.evidenceRef });
   ensure(run && digest(run.scope) === digest(record.view.fixPlan.scopedChanges) && run.authorize('resume', {}) && (await ctx.current()));
-  return { run, progress };
+  const assignment = record.proposal.executionPlan[0];
+  ensure(assignment);
+  return { run: host.assignment?.permitted() === true ? assignedRun(ctx, progress, run, assignment, record.revision) : run, progress };
 }

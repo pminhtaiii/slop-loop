@@ -19,12 +19,14 @@ export function exists(path: string): boolean {
 }
 
 export async function adminName(common: string, location: TaskLocation, setup: Setup): Promise<string> {
-  const { workspace } = location;
+  return checkedAdmin(common, location.workspace, setup.intent.commit, setup.plan.entries, 'work');
+}
+export async function checkedAdmin(common: string, workspace: string, commit: string, expected: ReadonlyMap<string, string>, name: string): Promise<string> {
   const pointer = (await readRegular(workspace, '.git', 4096))?.toString().trim();
   ensure(pointer?.startsWith('gitdir: ') && pointer);
   const admin = resolve(workspace, pointer.slice(8));
-  ensure(dirname(admin) === join(common, 'worktrees') && /^work\d*$/u.test(basename(admin)));
-  await worktreeIdentity(common, workspace, setup.intent.commit);
+  ensure(dirname(admin) === join(common, 'worktrees') && basename(admin).startsWith(name) && /^\d*$/u.test(basename(admin).slice(name.length)));
+  await worktreeIdentity(common, workspace, commit);
   // Git resolves removal by path. A second registration could redirect removal to foreign metadata.
   const registrations = (await readGit(workspace, ['worktree', 'list', '--porcelain', '-z'])).toString().split('\0');
   const canonical = (path: string) => (process.platform === 'win32' ? resolve(path).toLowerCase() : resolve(path));
@@ -38,7 +40,7 @@ export async function adminName(common: string, location: TaskLocation, setup: S
   }
   // The detached index still describes the original saved baseline, even after private checkpoints.
   ensure(await readRegular(admin, 'index', 8 * 1024 * 1024));
-  const entries = new Map(setup.plan.entries);
+  const entries = new Map(expected);
   for (const row of (await readGit(workspace, ['ls-files', '--stage', '-z'])).toString().split('\0')) {
     if (!row) continue;
     const [mode, path] = row.split('\t');

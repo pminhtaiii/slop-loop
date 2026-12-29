@@ -1,6 +1,6 @@
 /** Compose host-registered repair capabilities only. Browser input supplies no scope, budget or command. */
 import type { ProjectOptions } from './project-library.ts';
-import type { TaskRun, TaskHost, Workflow, ApprovedInvestigation } from './task-host.ts';
+import type { TaskRun, TaskHost, Workflow, ApprovedInvestigation, AssignmentOwnership } from './task-host.ts';
 import type { TaskIdentity, TaskInstruction } from './task-instruction.ts';
 import type { VerificationHost } from './task-verify-host.ts';
 import { edit, type TaskCoder } from './task-coder.ts';
@@ -9,10 +9,12 @@ import { ensure } from './task-state.ts';
 import { IsolatedChecks } from './task-runner.ts';
 
 export interface RepairPlan extends TaskCoder, Pick<TaskRun, 'scope' | 'authorize'> {
+  takeOwnership?(ownership: AssignmentOwnership): Promise<void>;
   state(): Omit<Workflow, 'next'>;
 }
 type Checkpoint = Parameters<NonNullable<TaskHost['resume']>>[0];
 export interface RepairOwner {
+  readonly assignment?: TaskHost['assignment'];
   readonly investigator?: TaskHost['investigator'];
   readonly correction?: TaskHost['correction'];
   readonly review?: TaskHost['review'];
@@ -58,6 +60,7 @@ function bind(owners: RepairOwners, identity: TaskIdentity, instruction?: string
       return released();
     },
     verification,
+    ...(owner.assignment ? { assignment: owner.assignment } : {}),
     ...(owner.investigator ? { investigator: owner.investigator } : {}),
     ...(owner.correction ? { correction: owner.correction } : {}),
     ...(owner.review ? { review: owner.review } : {}),
@@ -80,8 +83,9 @@ function bind(owners: RepairOwners, identity: TaskIdentity, instruction?: string
         scope,
         state,
         authorize: (event, delta) => plan.authorize(event, delta),
-        async run({ files, events }) {
-          const delta = await edit(request, files, plan, scope, permitted);
+        async run({ files, events, ownership }) {
+          if (ownership) await plan.takeOwnership?.(ownership);
+          const delta = await edit(request, files, plan, ownership?.paths ?? scope, permitted);
           ensure(permitted());
           next = 'checks';
           await events.batch(delta);

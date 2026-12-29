@@ -34,6 +34,7 @@ export function liveOwners(directory: string, env: Record<string, string | undef
       if (!host) return;
       return {
         released: true,
+        assignment: { permitted: () => env.STUDIO_ASSIGNMENT_WORKTREES === '1' && env.STUDIO_INVESTIGATOR === '1' && host.current() },
         review: review(host, key, send),
         ...(env.STUDIO_INVESTIGATOR === '1' ? { investigator: liveInvestigator(host, key, send) } : {}),
         correction: {
@@ -91,7 +92,7 @@ export function liveOwners(directory: string, env: Record<string, string | undef
               : 'sensitive',
           async check({ phase, files, identity, recipe, signal }) {
             ensure(host.current());
-            const allowed = admittedFiles(scope, files);
+            const allowed = Object.freeze(admittedFiles(scope, files));
             const pass = await (services.check ? services.check(phase, allowed) : isolated(scope, allowed, signal));
             ensure(host.current() && typeof pass === 'boolean');
             return { identity, recipe, passed: pass ? ['pytest'] : [], failed: pass ? [] : [{ test: 'pytest', cause: 'failure' }], stable: true };

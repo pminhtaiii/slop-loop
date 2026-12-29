@@ -10,6 +10,7 @@ import { validDelivery, type Delivery } from './task-delivery.ts';
 import { exists, type Refs } from './task-cleanup.ts';
 
 export interface Retirement {
+  readonly assignments?: string;
   readonly revision: string;
   readonly inventory?: readonly string[];
   readonly admin: string;
@@ -25,7 +26,8 @@ function count(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 function valid(value: unknown): value is Retirement {
-  if (!isObj(value) || !only(value, ['revision', 'admin', 'managed', 'refs', 'delivery', 'verification', 'inventory'])) return false;
+  if (!isObj(value) || !only(value, ['revision', 'admin', 'managed', 'refs', 'delivery', 'verification', 'inventory', 'assignments'])) return false;
+  if (value.assignments !== undefined && (!oid(value.assignments) || value.assignments.length !== 64)) return false;
   if (value.inventory !== undefined && (!Array.isArray(value.inventory) || value.inventory.length > 20102 || !value.inventory.every(oid))) return false;
   const { revision, admin, managed, refs, delivery, verification } = value;
   if (!oid(revision) || revision.length !== 64 || typeof admin !== 'string' || !/^work\d*$/u.test(admin) || typeof managed !== 'boolean') return false;

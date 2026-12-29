@@ -25,7 +25,19 @@ export interface TaskRun {
   state(): Workflow;
   /** Check current plan, edit approvals and exact scope. This grants only the checkpoint. */
   authorize(event: Boundary, delta: Delta): boolean;
-  run(task: { readonly files: TaskFiles; readonly events: TaskEvents }): Promise<void>;
+  run(task: { readonly files: TaskFiles; readonly events: TaskEvents; readonly ownership?: AssignmentOwnership }): Promise<void>;
+}
+export interface AssignmentOwnership {
+  readonly revision: string;
+  readonly paths: readonly string[];
+  readonly extensions: readonly { readonly at: string; readonly reason: string; readonly prior: string; readonly paths: readonly string[] }[];
+  extend(expected: string, paths: readonly string[], reason: string): Promise<boolean>;
+}
+export interface AssignmentPolicy {
+  permitted(): boolean;
+  /** A trusted owner may narrow the starting reservation. */
+  initial?(paths: readonly string[]): readonly string[];
+  permitExtension?(paths: readonly string[], reason: string): boolean;
 }
 import type { RetirementHost } from './task-delivery.ts';
 import type { TaskReviewHost } from './task-review-host.ts';
@@ -36,6 +48,8 @@ export interface ApprovedInvestigation {
   readonly binding: string;
 }
 export interface TaskHost {
+  /** Additional detached checkouts require a fresh host decision at every effect. */
+  readonly assignment?: AssignmentPolicy;
   readonly investigator?: Investigator;
   readonly correction?: CorrectionOwner;
   readonly review?: TaskReviewHost;

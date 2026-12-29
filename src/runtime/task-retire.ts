@@ -17,6 +17,7 @@ import { readVerified } from './task-commit.ts';
 import { adminName, exists, deletions, removeRefs, type Refs } from './task-cleanup.ts';
 import { inventory, finishRemoval } from './task-retirement.ts';
 import { confirmed, type RetirementHost } from './task-delivery.ts';
+import { assignmentRetirement } from './task-assignment-receipt.ts';
 
 interface Context {
   readonly localRetirement?: RetirementHost;
@@ -65,8 +66,9 @@ async function inspect(ctx: Context) {
   const input = h?.progress.input ?? setup.intent.input;
   const admin = await adminName(common, location, setup);
   const approval = await readDecision(folder, location.owner);
-  const revision = digest([setup.intent.binding, h?.operationId, verified?.receipt, approval, admin, refs]);
-  return { admin, common, revision, verified, refs, setup, input, workspace };
+  const assignments = await assignmentRetirement(location, common, setup.intent.binding, project);
+  const revision = digest([setup.intent.binding, h?.operationId, verified?.receipt, approval, admin, refs, ...(assignments ? [assignments.binding] : [])]);
+  return { admin, common, revision, verified, refs, setup, input, workspace, assignments, assignmentPolicy: host?.assignment };
 }
 
 function allowed(ctx: Context, plan: Retirement) {
@@ -78,13 +80,14 @@ function allowed(ctx: Context, plan: Retirement) {
 async function prepare(ctx: Context, key: string, prior: Retirement | undefined, discard: string | undefined) {
   const { location, project, host } = ctx;
   const { taskId, folder, workspace } = location;
-  const { revision, verified, refs, setup, input, common, admin } = await inspect(ctx);
+  const { revision, verified, refs, setup, input, common, admin, assignments, assignmentPolicy } = await inspect(ctx);
   if (discard !== undefined) ensure(discard === revision);
   const owner = ctx.localRetirement ?? host?.retirement;
   const delivery = prior ? prior.delivery : discard === undefined && verified && owner ? await confirmed(owner, taskId, verified.commit) : undefined;
   if (!prior && discard === undefined && !delivery) return { status: 'active' as const, revision };
   const verification = verified ? { commit: verified.commit, passed: verified.review.passed, failed: verified.review.failed, unrelated: verified.review.unrelated } : null;
-  let plan: Retirement = { revision, admin, refs, delivery: delivery ?? null, verification, managed: !!owner };
+  ensure(!assignments || assignmentPolicy?.permitted() === true);
+  let plan: Retirement = { revision, admin, refs, delivery: delivery ?? null, verification, managed: !!owner, ...(assignments ? { assignments: assignments.binding } : {}) };
   if (prior) ensure(digest(prior) === digest(plan));
   allowed(ctx, plan);
   await deletions(common, taskId, refs, false);
@@ -105,6 +108,11 @@ async function prepare(ctx: Context, key: string, prior: Retirement | undefined,
   ensure((await admitRepository(project)) === common);
   allowed(ctx, plan);
   await deletions(common, taskId, refs, false);
+  if (assignments)
+    await assignments.remove(() => {
+      allowed(ctx, plan);
+      ensure(assignmentPolicy?.permitted() === true);
+    });
   await finishRemoval(
     workspace,
     common,
@@ -132,6 +140,7 @@ export async function retire(ctx: Context, discard?: string): Promise<Record<str
     plan = result.plan;
   }
   ensure(plan && (discard === undefined || discard === plan.revision));
+  if (plan.assignments) ensure((await readRegular(folder, 'assignments-retired.json'))?.toString() === JSON.stringify({ binding: plan.assignments }));
   const common = await admitRepository(project);
   // The journal binds the confirmed receipt to this candidate and destination
   // before removal. Finalization still needs permission, not another network read.
