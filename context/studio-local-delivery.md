@@ -6,4 +6,4 @@ For [local delivery](../src/runtime/task-delivery-receipt.ts), recover the authe
 
 If checkout divergence changes after preview, request a new preview before approving. Reopening shows the divergence recorded at approval and identifies resolved review blockers from prior findings.
 
-Cleanup requires a separate [host grant](tools_permissions.md). Automatic and manual cleanup must respect restored pipeline permissions. A pending PR destination keeps scratch intact. Set `STUDIO_LOCAL_CLEANUP=1` alongside local delivery to enable it. Inspect the branch before any bulk push, which could publish inherited edits.
+Cleanup requires a separate [host grant](tools_permissions.md). Automatic and manual cleanup must respect restored pipeline permissions. A pending PR destination keeps scratch intact. If cleanup stops after removing scratch, retry it before continuing. Studio checks the saved setup against the retirement journal and delivery receipt, then rechecks permission before removing private refs. Set `STUDIO_LOCAL_CLEANUP=1` alongside local delivery to enable it. Inspect the branch before any bulk push, which could publish inherited edits.
