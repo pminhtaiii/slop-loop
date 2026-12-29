@@ -30,7 +30,7 @@ interface Controls {
   modify?(pull: Record<string, unknown>): void;
 }
 type Reply = Record<string, unknown>;
-type Fixture = Omit<Awaited<ReturnType<typeof automaticFixture>>, 'repair'> & {
+type Fixture = Omit<Awaited<ReturnType<typeof automaticFixture>>, 'repair' | 'control'> & {
   readonly control: Controls;
   readonly pushes: readonly Push[];
   readonly drafts: readonly Draft[];
