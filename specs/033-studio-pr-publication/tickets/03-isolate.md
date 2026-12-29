@@ -4,7 +4,7 @@
 
 **Blocked by:** 02
 
-**Status:** pending-dependencies
+**Status:** in-progress
 
 Part of #646 under #641. See ../spec.md stories 6–8 and ../contracts/decisions.md. Add independent Unified Chat browser and authenticated HTTP checks with temporary Git repositories, a local bare remote and controlled GitHub CLI, provider and runner responses.
 
