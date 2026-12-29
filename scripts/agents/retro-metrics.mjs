@@ -32,11 +32,12 @@ export const definitions = {
   checkFailures: 'Verification commands with observed nonzero exit.',
   repairs: 'Inferred verification reruns after failure and a patch attempt.',
   recoveries: 'Recognized direct recovery commands.',
-  followUps: 'User message events after the first, intent unknown.',
+  followUps: 'User messages or, if unavailable, task starts after the first as a proxy. Intent unknown.',
   missingExits: 'Direct commands without an observed exit.',
   missingLifetimes: 'Worker launches without a measured lifetime.',
   missingWaits: 'Wait calls without a measured interval.',
   missingUsage: 'Sessions without token observations.',
+  opaqueCalls: 'Custom exec calls without a direct literal command. Shell activity may be unobservable.',
   unknown: 'Authorization delays, acceptance, intent, defects and causality require independent evidence.',
 };
 
@@ -51,7 +52,8 @@ export function metrics() {
     failed = new Set(),
     reads = new Set(),
     workers = new Map();
-  let users = 0,
+  let userTurns = 0,
+    users = 0,
     compacted = 0,
     events = 0,
     repair = false,
@@ -61,7 +63,10 @@ export function metrics() {
     totals.calls++;
     const name = String(p.name).split('.').at(-1);
     const args = object(p.arguments);
-    const cmd = ['exec_command', 'shell_command', 'shell'].includes(name) ? (args?.cmd ?? args?.command) : null;
+    // Only classify a leading, unconditional invocation. Never evaluate saved tool input.
+    const nested = name === 'exec' && /^(?:\/\/ @exec:[^\n]*\n)?\s*(?:text\(\(?|(?:let|var|const) \w+\s*=\s*)?await tools\.exec_command\(\{\s*cmd\s*:\s*(['"\x60])([^\r\n]*?)\1\s*[,}]/.exec(p.input ?? '');
+    if (name === 'exec' && !nested) totals.opaqueCalls++;
+    const cmd = nested ? nested[2] : ['exec_command', 'shell_command', 'shell'].includes(name) ? (args?.cmd ?? args?.command) : null;
     const call = { name, time, args };
     if (name === 'apply_patch') {
       editing = true;
@@ -97,8 +102,9 @@ export function metrics() {
     if (!call) return;
     pending.delete(p.call_id);
     const result = object(output);
-    if (call.name === 'spawn_agent' && result?.agent_id) {
-      workers.set(result.agent_id, time);
+    const worker = result?.agent_id ?? result?.task_name;
+    if (call.name === 'spawn_agent' && typeof worker === 'string' && worker) {
+      workers.set(worker, time);
       totals.workerLaunches++;
       totals.missingLifetimes++;
     }
@@ -132,6 +138,7 @@ export function metrics() {
     add(row) {
       const p = row.payload,
         time = Date.parse(row.timestamp);
+      if (row.type === 'event_msg' && p.type === 'task_started') userTurns++;
       if (row.type === 'compacted') compacted++;
       if (row.type === 'event_msg') {
         if (p.type === 'user_message') users++;
@@ -145,7 +152,7 @@ export function metrics() {
     },
     finish() {
       totals.compactions = Math.max(events, compacted);
-      totals.followUps = Math.max(0, users - 1);
+      totals.followUps = Math.max(0, (users || userTurns) - 1);
       totals.missingUsage = Number(totals.tokens === null);
       const task = editing ? 'editing' : totals.verifications ? 'verification' : totals.ciPolls ? 'monitoring' : reads.size ? 'inspection' : 'other';
       return { task, totals };

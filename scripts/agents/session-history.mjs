@@ -161,7 +161,7 @@ if (import.meta.main) {
   try {
     const { values } = parseArgs({ options: { root: { type: 'string' }, thread: { type: 'string' }, reader: { type: 'string' }, sessions: { type: 'string' } } });
     if (!values.reader) throw new Error('Reader result required');
-    const { records, lines, ...diagnostic } = await recover({ ...values, observed: values.reader });
+    const { records, lines, ...diagnostic } = await recover({ root: values.root, sessions: values.sessions, thread: values.thread, observed: values.reader });
     console.log(JSON.stringify({ ...diagnostic, recordCount: records.length, firstLine: lines?.[0], lastLine: lines?.at(-1) }));
     if (diagnostic.source === 'none') process.exitCode = 1;
   } catch {

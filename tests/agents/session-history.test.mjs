@@ -71,3 +71,16 @@ test('host and fallback diagnostics never confuse unavailable storage with a ver
   assert.equal(fallback.source, 'rollout');
   assert.equal(fallback.records[0].payload.type, 'task_complete');
 });
+
+import { execFileSync } from 'node:child_process';
+
+test('CLI preserves the observed host result without invoking a string as a reader', async t => {
+  for (const reader of ['healthy', 'malformed']) {
+    const sessions = await mkdtemp(join(tmpdir(), 'empty-'));
+    t.after(() => rm(sessions, { recursive: true }));
+    await writeFile(join(sessions, 'rollout-test.jsonl'), [meta, event('task_complete')].map(row => JSON.stringify(row)).join('\n'));
+    const result = JSON.parse(execFileSync(process.execPath, ['scripts/agents/session-history.mjs', '--sessions', sessions, '--reader', reader, '--thread', thread]));
+    assert.equal(result.primary, reader);
+    assert.equal(result.source, reader === 'healthy' ? 'primary' : 'rollout');
+  }
+});

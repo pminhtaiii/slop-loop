@@ -1,3 +1,4 @@
+import { checkpointPublication } from './session-checkpoint.mjs';
 import { assertTicketReferences } from './managed-references.mjs';
 import { randomUUID } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
@@ -137,6 +138,7 @@ export async function publishCommand({ values, record, branch, repo, remote, git
   });
   Object.assign(record, { pr: pr.number, url: pr.url, head, publishedHead: head, size, status: 'PUBLISHED' });
   await save();
+  await checkpointPublication(repo, record);
   if (values['request-review'] && record.requestedReviewHead !== head) {
     const request = `@coderabbitai review\n\n<!-- slop-loop-review:${head} -->`;
     const pages = json('api', '--paginate', '--slurp', `repos/${remote}/issues/${pr.number}/comments?per_page=100`);

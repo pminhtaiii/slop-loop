@@ -110,3 +110,21 @@ test('worker duration requires paired observations and missing command exits rem
   const { totals } = await report(options);
   assert.deepEqual([totals.workerMs, totals.missingLifetimes, totals.missingWaits, totals.missingExits, totals.failedCommands], [5000, 0, 1, 1, 0]);
 });
+
+test('desktop worker receipts, opaque wrappers and direct shell invocations', async t => {
+  const { add, options } = await fixture(t);
+  await add('desktop', 'one', [
+    event('task_started'),
+    item('function_call', { name: 'spawn_agent', call_id: 'a' }),
+    out('a', '{"task_name":"/root/example"}'),
+    item('custom_tool_call', { name: 'exec', input: "text((await tools.exec_command({cmd:'gh pr checks 17'})).output)" }),
+    item('custom_tool_call', { name: 'exec', input: "text('tools.exec_command()')" }),
+    event('task_started'), done(1),
+  ]);
+  const { totals } = await report(options);
+  assert.equal(totals.workerLaunches, 1);
+  assert.equal(totals.missingLifetimes, 1);
+  assert.equal(totals.ciPolls, 1);
+  assert.equal(totals.opaqueCalls, 1);
+  assert.equal(totals.followUps, 1);
+});

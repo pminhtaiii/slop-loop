@@ -33,7 +33,7 @@ node scripts/agents/agent-context.mjs assignment --ticket specs/<feature>/ticket
 
 `task --ticket <path>` retrieves the same source context. Legacy `task --tasks <tasks.md> --task T017` remains available for Spec Kit features. These commands report dependency readiness without granting authorization or changing Status.
 
-Intersect the validator's `readyFrontier` with the approved session selection, released scope and ownership availability. The validator excludes `in-progress` and `done` tickets; resume an existing assignment through the lifecycle rather than dispatching a duplicate. Promote an eligible `pending-dependencies` ticket to `ready-for-agent` only after confirming its blockers and other prerequisites. Recompute the frontier after every accepted integration.
+Record the [approved session selection](../../../docs/agents/session-status.md) with `--selection` and `--approval`. On recovery check scoped status before dispatch. Intersect the validator's `readyFrontier` with the approved session selection, released scope and ownership availability. The validator excludes `in-progress` and `done` tickets; resume an existing assignment through the lifecycle rather than dispatching a duplicate. Promote an eligible `pending-dependencies` ticket to `ready-for-agent` only after confirming its blockers and other prerequisites. Recompute the frontier after every accepted integration.
 
 ## 3. Dispatch one fresh implementer per ticket
 
@@ -65,7 +65,7 @@ Only after all applicable criteria pass independent merger verification does the
 
 ## 5. Review the completed integration branch
 
-Once all selected tickets are implemented, integrated and merger-verified, follow the [session review rule](../../../context/workflow.md#workflow-pipeline) and run `code-review` once on the pinned integration branch against its immediate base, the spec and applicable standards, unless the user explicitly opts out. Give the branch-wide findings to one fresh implementer for a single correction batch using `tdd` and the same ownership/handoff contract. Return corrections to the independent merger and rerun affected verification and review axes under `context/workflow.md`. Retain current-candidate review and verification receipts. Review is separate from merger acceptance.
+Record each cumulative integration after its merger receipt. When status recommends review, claim it with `--event reviewing` before launch and recover an existing claim instead of duplicating it. Once all selected tickets are implemented, integrated and merger-verified, follow the [session review rule](../../../context/workflow.md#workflow-pipeline) and run `code-review` once on the pinned integration branch against its immediate base, the spec and applicable standards, unless the user explicitly opts out. Give the branch-wide findings to one fresh implementer for a single correction batch using `tdd` and the same ownership/handoff contract. Return corrections to the independent merger and rerun affected verification and review axes under `context/workflow.md`. Retain current-candidate review and verification receipts. Review is separate from merger acceptance.
 
 ## 6. Publish, complete public tickets and refresh context
 
