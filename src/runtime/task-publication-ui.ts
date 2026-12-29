@@ -22,8 +22,21 @@ function publicationQuestion(panel,taskId,instruction,post,current){
     if(intent===null)question.append(el('p',tr('Would you like to prepare a draft PR for this repair?','Bạn có muốn chuẩn bị PR nháp cho bản sửa này?')));
     question.append(button('Preview draft PR','Xem trước PR nháp',()=>preview({})));
   }
-  function details(value){
+  function details(value,submitted){
     question.replaceChildren();
+    if(value.reason==='overlap'||value.reason==='uncertain'){
+      const resolve=(intent,resolution)=>preview({...submitted,intent,binding:value.binding,resolution});
+      question.append(el('p',tr('The repair overlaps pre-existing work. Nothing has been published.','Bản sửa trùng với thay đổi có sẵn. Chưa có nội dung nào được đăng.')));
+      if(value.subset){
+        question.append(el('pre',value.subset),el('p',tr('Include this edit and recheck the repair before previewing?','Bao gồm thay đổi này và kiểm tra lại trước khi xem trước?')),button('Include shown edit','Bao gồm thay đổi này',()=>resolve('draft','include')));
+      }else question.append(el('p',tr('Cannot safely separate edits in ','Không thể tách an toàn các thay đổi trong ')+value.path));
+      question.append(button('Keep local','Giữ ở máy',()=>resolve('local')),button('Take over manually','Tự xử lý',()=>resolve('takeover')));
+      return;
+    }
+    if(value.status==='local'||value.status==='takeover'){
+      question.append(el('p',tr('Repair kept locally. No remote changes.','Đã giữ bản sửa ở máy. Không thay đổi remote.')));
+      return;
+    }
     const ready=value.status==='preview';
     if(ready)question.append(el('p',tr('Prepare a draft PR as ','Chuẩn bị PR nháp với tài khoản ')+value.account+' · '+value.repository+' · '+value.visibility+' · '+value.head+' → '+value.base+'?'));
     else question.append(el('p',value.status==='destination'?tr('Choose a project remote and base branch.','Chọn remote và nhánh đích.'):value.status==='stale'?tr('Preview replaced. Refresh to review again.','Bản xem trước đã thay đổi. Hãy tải lại.'):tr('Preview unavailable. Check GitHub CLI access, destination and the delivered changes. Your repair remains local.','Không thể xem trước. Kiểm tra quyền GitHub CLI, nhánh đích và thay đổi. Bản sửa vẫn ở máy cục bộ.')));
@@ -59,7 +72,7 @@ function publicationQuestion(panel,taskId,instruction,post,current){
     question.textContent=tr('Checking the draft destination…','Đang kiểm tra nhánh đích…');
     const result=await post('publication',{taskId,intent:'draft',...fields}).catch(()=>({status:'held'}));
     busy=false;
-    if(question.isConnected&&current())details(result);
+    if(question.isConnected&&current())details(result,fields);
   }
   if(intent)void preview(intent);
   else ask();
