@@ -16,10 +16,13 @@ import type { TaskHost } from './task-host.ts';
 import type { TaskPipeline } from './task-instruction.ts';
 import type { RepairOwners } from './task-pipeline.ts';
 import type { PublicationHost } from './task-publication-cli.ts';
+import { timing, type WatchOptions } from './task-pr-policy.ts';
+import { closeWatches } from './task-pr-watch.ts';
 import type { ActivityOptions } from './task-activity.ts';
 export interface ProjectOptions {
   readonly taskActivity?: ActivityOptions;
   readonly publication?: PublicationHost;
+  readonly watch?: WatchOptions;
   /** Trusted host-owned bare repository allowed as a local history source. Never supplied by the browser. */
   readonly historyMirror?: string;
   readonly repairOwners?: RepairOwners;
@@ -92,6 +95,7 @@ export interface ProjectLibrary {
   resolve(req: IncomingMessage, selection: unknown): Promise<Project | undefined>;
 }
 export function projectLibrary(options: ProjectOptions, operator: string, live?: ProjectHosts): ProjectLibrary {
+  timing(options.watch);
   const directory = resolve(options.directory);
   const file = createHash('sha256').update(operator).digest('hex') + '.json';
   const key = randomBytes(32);
@@ -152,7 +156,10 @@ export function projectLibrary(options: ProjectOptions, operator: string, live?:
     },
     checks: options.checks ?? ['pytest'],
     questions: () => options.refresh ?? live?.session(),
-    close: async () => live?.close(),
+    async close() {
+      closeWatches(this);
+      await live?.close();
+    },
     async pick(req: IncomingMessage) {
       if (picking) throw Error('PICKER_BUSY');
       picking = true;

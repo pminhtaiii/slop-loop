@@ -103,6 +103,32 @@ function publicationQuestion(panel,taskId,instruction,post,current){
         line.append(link);
         if(summary){question.remove();summary.append(line);}
         else question.replaceChildren(line);
+        const watch=el('section');
+        watch.setAttribute('aria-live','polite');
+        line.after(watch);
+        watch.textContent=tr('Watching draft checks…','Đang theo dõi kiểm tra PR…');
+        async function refresh(){
+          if(!watch.isConnected||!current())return;
+          const state=await post('publication',{intent:'watch',taskId}).catch(()=>({status:'unavailable'}));
+          if(!watch.isConnected||!current())return;
+          const labels={
+            'checks-passed':tr('Checks passed. Feedback still needs review.','Kiểm tra đạt. Cần xem phản hồi.'),
+            'local-only':tr('Local verification only. No CI configured.','Chỉ kiểm tra cục bộ. Không có CI.'),
+            'unknown-ci':tr('CI configuration is unconfirmed.','Chưa xác nhận cấu hình CI.'),
+            'pending':tr('Checks running','Đang kiểm tra'),
+            'blocked':tr('Checks need attention','Cần xem kết quả kiểm tra'),
+            'human':tr('Developer action required','Cần nhà phát triển xử lý'),
+            'ended':tr('Draft monitoring ended','Đã dừng theo dõi PR nháp'),
+            'expired':tr('Monitoring window expired. Readiness unconfirmed.','Hết thời gian theo dõi. Chưa xác nhận sẵn sàng.'),
+            'superseded':tr('Revision changed. Waiting for current checks.','Phiên bản đã thay đổi. Đang chờ kiểm tra mới.')
+          };
+          watch.replaceChildren(el('p',labels[state.status]||tr('Check evidence unavailable.','Chưa có kết quả kiểm tra.')));
+          if(state.head)watch.append(el('code',state.head));
+          if(state.source)watch.append(el('p',tr('Owner policy · ','Chính sách chủ dự án · ')+state.source+' v'+state.version));
+          for(const check of state.checks||[])watch.append(el('p',check.name+' · '+check.state+' · '+check.outcome+(check.required?tr(' · required',' · bắt buộc'):tr(' · optional',' · tùy chọn'))));
+          if(state.intervalMs&&!['ended','expired'].includes(state.status))setTimeout(refresh,state.intervalMs);
+        }
+        void refresh();
         return;
       }
     }

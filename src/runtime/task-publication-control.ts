@@ -1,4 +1,5 @@
 import { submit, type Approval } from './task-publication-submit.ts';
+import { startWatch, watchStatus } from './task-pr-watch.ts';
 import { isolate, materialize } from './task-publication-scope.ts';
 import { recheck } from './task-publication-checks.ts';
 import { randomUUID } from 'node:crypto';
@@ -58,6 +59,10 @@ export async function publication({
 }): Promise<Record<string, unknown>> {
   const { intent, binding } = body;
   const location = await taskLocation(options.directory, project, caller, { taskId });
+  if (intent === 'watch') {
+    ensure(only(body, ['selection', 'taskId', 'intent']));
+    return watchStatus(library, location);
+  }
   return withTaskLock(
     location.folder,
     async () => {
@@ -81,12 +86,23 @@ export async function publication({
         ensure(only(body, ['selection', 'taskId', 'intent', 'binding']));
         const approval = pending.approval;
         ensure(approval.selection === selection && approval.identity === project.identity && approval.receipt === digest(offer));
-        return submit(options.publication ?? githubHost, project, offer, approval, async () => {
+        const result = await submit(options.publication ?? githubHost, project, offer, approval, async () => {
           ensure(options.taskSetup !== false && options.localDelivery?.permitted() && (await current())?.identity === project.identity);
           const receipt = await readLocalDelivery(location, project);
           ensure(receipt && digest(receipt) === approval.receipt);
           await pending.assertApplicable?.();
         });
+        if (result.status === 'published')
+          startWatch(library, options, {
+            projectId: project.id,
+            identity: project.identity,
+            owner: location.owner,
+            taskId,
+            url: result.url,
+            target: approval.destination,
+            commit: approval.commit,
+          });
+        return result;
       }
       if (intent !== 'draft') return { status: intent === 'local' || intent === 'takeover' ? intent : 'clarify' };
       const reports = offer.assessment?.reports;
