@@ -1,5 +1,7 @@
+import { checkpointAssignment, decisionFields } from './session-checkpoint.mjs';
+import { listEntries, printCompactEntries } from './session-status.mjs';
 import { lstat, open, readFile, realpath } from 'node:fs/promises';
-import { basename, dirname, resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runWorkflow } from './pr-workflow.mjs';
 import { isDeepStrictEqual } from 'node:util';
@@ -14,8 +16,8 @@ import { pinFactoryHandoff, preserveFactoryManaged, takeStartFlags, usage, valid
 function parseArguments(args) {
   const [command, ...options] = args;
   const fields = {
-    start: ['summary', 'next', 'role', 'session', 'owned-path'], reserve: ['summary', 'next', 'session', 'owned-path', 'base-sha'],
-    bind: ['worktree'], 'edit-ready': [], update: ['next', 'verification', 'status', 'add-owned-path', 'reason'], 'pin-factory-handoff': ['manifest', 'evidence'],
+    start: ['selection', 'approval', 'snapshot', 'summary', 'next', 'role', 'session', 'owned-path'], reserve: ['summary', 'next', 'session', 'owned-path', 'base-sha'],
+    bind: ['worktree'], 'edit-ready': [], update: [...decisionFields, 'next', 'verification', 'status', 'add-owned-path', 'reason'], 'pin-factory-handoff': ['manifest', 'evidence'],
     finish: ['result'], handoff: ['result'], clear: [], archive: ['output'], list: ['owner', 'task', 'status'], render: ['output'], 'migrate-legacy': [],
     reassign: ['new-owner', 'session', 'reason', 'role', 'owned-path'], 'retire-reassigned': ['reason'], 'verify-handoff': [],
   };
@@ -48,7 +50,7 @@ function parseArguments(args) {
   if (command === 'retire-reassigned' && !values.reason) throw new Error('retire-reassigned requires --reason.');
   if (values['new-owner'] && !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(values['new-owner'])) throw new Error('A valid --new-owner ID is required.');
   if (command === 'update' && Boolean(values['add-owned-path']) !== Boolean(values.reason)) throw new Error('update requires --reason with --add-owned-path, and --reason cannot be used alone.');
-  if (command === 'update' && !['next', 'verification', 'status', 'add-owned-path'].some((name) => values[name])) throw new Error('update requires progress, verification, status, or an owned-path extension.');
+  if (command === 'update' && ![...decisionFields, 'next', 'verification', 'status', 'add-owned-path'].some((name) => values[name])) throw new Error('update requires progress, verification, status, or an owned-path extension.');
   if (values.role && !['coordinator', 'worker'].includes(values.role)) throw new Error('Role must be coordinator or worker.');
   if (command === 'update' && values.status && !['active', 'blocked'].includes(values.status)) throw new Error('Status must be active or blocked.');
   if (command === 'list' && values.status && !['active', 'blocked', 'handed-off', 'completed', 'reassigned'].includes(values.status)) {
@@ -57,31 +59,6 @@ function parseArguments(args) {
   if (command === 'archive' && !values.output) throw new Error('archive requires --output docs/verification/<name>.json.');
   if (command === 'pin-factory-handoff' && (!values.manifest || !values.evidence)) throw new Error('pin-factory-handoff requires --manifest and --evidence.');
   return { command, values };
-}
-
-function listEntries(entries, values) {
-  const current = values.compact && !values.status
-    ? new Set(['active', 'blocked', 'handed-off'])
-    : null;
-  return entries.filter((entry) =>
-    (!current || current.has(entry.status)) &&
-    (!values.owner || entry.owner === values.owner) &&
-    (!values.task || entry.task === values.task) &&
-    (!values.status || entry.status === values.status));
-}
-
-function printCompactEntries(entries) {
-  const shown = entries.slice(0, 12);
-  console.log(`Assignments: ${entries.length}`);
-  if (!shown.length) console.log('  none');
-  for (const entry of shown) {
-    const checkout = entry.checkout ? ` in ${basename(entry.checkout)}` : '';
-    const next = entry.next.replace(/\s+/g, ' ').trim();
-    const summary = next.length > 120 ? `${next.slice(0, 119)}…` : next;
-    console.log(`- ${entry.owner}/${entry.task} [${entry.status}; ${entry.role ?? 'coordinator'}]${checkout} — ${summary}`);
-  }
-  if (entries.length > shown.length) console.log(`  … ${entries.length - shown.length} more; add --owner, --task, or --status to narrow the list`);
-  console.log('Use list without --compact for the complete JSON assignment records.');
 }
 
 function validateEntries(entries) {
@@ -260,6 +237,7 @@ async function run(args) {
         entry.updatedAt = new Date().toISOString();
       }
     }
+    await checkpointAssignment(repo, entries, command, values);
     await atomicWrite(statePath, JSON.stringify(entries, null, 2) + '\n');
     console.log(command === 'archive' ? JSON.stringify({ applied: true, output: values.output, retained: entries.length }) : command === 'pin-factory-handoff' ? JSON.stringify({ owner: values.owner, task: values.task, ...entries[index].factoryHandoff }, null, 2) : `${command}: ${values.owner}/${values.task}; ${entries.length} assignment(s) retained.`);
   });

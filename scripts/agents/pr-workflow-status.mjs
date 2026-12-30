@@ -20,7 +20,9 @@ export function assess({ head, pr, checks, convention, publicationMode, studio =
   const active = createPolicyState(ACTIVE_POLICY_ID).policy;
   // Skipped local suites need remote regression evidence, in addition to the branch-policy checks.
   const policy = publicationMode === 'push-only' ? { ...active, required: [...active.required, 'build', 'contributor-tooling-tests', 'runtime-tests'] } : active;
-  const latest = selectLatest({ policy, head, checks }).map(({ check }) => check);
+  const required = selectLatest({ policy, head, checks });
+  result.pendingChecks = required.filter(({ check }) => check?.status !== 'completed').map(({ name, check }) => ({ name, status: check?.status ?? 'missing' }));
+  const latest = required.map(({ check }) => check);
   // Commit-level checks include manual and unrelated PR runs. Only consume scoped Studio results.
   latest.push(...studio);
   result.failedChecks = latest
@@ -69,10 +71,18 @@ export function workflowSummary(record) {
     publicationReason: record.publicationReason,
     checkPolicy: record.checkPolicy ?? null,
     repairRounds: record.repairRounds.length,
+    pendingChecks: record.observation?.pendingChecks ?? [],
     failedChecks: record.observation?.failedChecks ?? [],
     unresolved,
     logs,
     localVerifiedHead: localVerifiedHead(record),
     localGateStatus: localGateStatus(record, head),
   };
+}
+
+/** Slow down unchanged observations within the existing bounded watch. */
+export function watchStep(summary, previous) {
+  const key = JSON.stringify([summary.head, summary.status, summary.reason, summary.pendingChecks, summary.failedChecks, summary.unresolved]);
+  const changed = key !== previous?.key;
+  return { key, changed, delay: changed ? 15_000 : Math.min(60_000, previous.delay * 2) };
 }

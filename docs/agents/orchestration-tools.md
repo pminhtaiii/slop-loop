@@ -126,3 +126,15 @@ Pinning retains regular-file references and their digests under the registered a
 ## Source boundary lint
 
 ESLint applies source-only restrictions under `src/`: access to mock-private `transitionContexts` and `v02Calls`, including computed-string and destructuring access, and imports from `tests/runtime/support`. Runtime test support remains available to tests. Typed production methods such as `getJournalSnapshot` and ordinary `unknown` casts remain usable through their declared contracts.
+
+## Bounded observations
+
+Use [skill routing](skill-routing.md) to distinguish similar prompts. Existing agent-output retains session JSON and bounded log tails. PR status and watch emit JSON, agent-context provides compact text, and Git supports --stat. Prefer those first. For a large test, Git, browser or reviewer log retained privately under the session, use:
+
+```powershell
+node scripts/agents/evidence-summary.mjs --file .agent-work/<date>/<id>/test.log --candidate <head> --exit <observed-exit>
+```
+
+The helper streams the file, returns the supplied exit code and reports keyword counts, sample line numbers and omissions. Treat hits as investigation hints and inspect the actual evidence before acceptance. Use neutral filenames. Add --previous <digest> for changes, --verbose for extra sample locations, --errors-only to limit verbose output or --full only for private inspection of the original unredacted file. Avoid sharing raw logs. A caller-supplied exit is no attestation.
+
+Use pr-workflow watch for explicit monitoring. Unchanged observations back off from 15 to 30 to 60 seconds within the ten-minute window. Head, blocker and check changes reset the delay. Keep the pending-state handoff on timeout. On rate limits stop and respect the provider retry window before resuming. Never substitute cached observations for current readiness.

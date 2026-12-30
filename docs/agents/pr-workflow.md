@@ -18,7 +18,7 @@ A previously merged development PR can be inspected with `status`. Use `prepare-
 
 The coordinator has standing limited authorization to commit scoped contributor changes, push feature branches, and create or update their PRs through the pilot workflow. Workers can return local changes to the coordinator; they do not write to GitHub or push. The helper uses Git and the signed-in human's `gh` account; this pilot does not provision a separate GitHub bot identity.
 
-Every public review PR targets `main`. Never push directly to `main` or `development`. The helper does not merge. A human decides each merge. The coordinator may execute a merge only when explicitly instructed for that PR, after exact-head CI passes and GitHub reports no merge blocker. Authorization to open or merge another PR does not carry over; never bypass branch protections. Bot approval is optional, GitHub review approval is not a branch requirement, and there is no auto-merge.
+Target `main`. Never push directly to `main` or `development`. A human decides each merge. The coordinator may execute a merge only when explicitly instructed for that PR, after exact-head CI passes and GitHub reports no merge blocker. Never reuse merge authority or bypass protections. Bot and GitHub review approvals are optional. No auto-merge.
 
 ### Authorized merge command
 
@@ -131,3 +131,5 @@ The standard PR-first command above uses foreground push-only. Explicit `publish
 ## Repair, logs and release
 
 Fixing findings on a published head, the gate log layout, and preparing the next branch after a merge are in [repair and release](pr-repair-and-release.md).
+
+Use `Refs #123` for [managed tickets](paired-publication.md#automatic-completion).
