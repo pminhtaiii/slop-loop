@@ -1,3 +1,4 @@
+import { pendingPlan } from './task-investigation.ts';
 import { retire } from './task-retire.ts';
 import { readLocalDelivery, receiptName } from './task-delivery-receipt.ts';
 import { exists } from './task-cleanup.ts';
@@ -12,6 +13,22 @@ import { taskLocation, loadSetup } from './task-state.ts';
 import { withTaskLock } from './task-lock.ts';
 import { restoreTask } from './task-instruction.ts';
 import { recover, resume } from './task-resume.ts';
+
+// Re-selecting a project can abort the browser's first inspection while the host
+// still holds its lock. Wait only for another inspection, never queue a write.
+const inspections = new Map<string, Promise<void>>();
+async function inspectTask<T>(folder: string, read: () => Promise<T>): Promise<T> {
+  const previous = inspections.get(folder);
+  const { promise, resolve } = Promise.withResolvers<undefined>();
+  inspections.set(folder, promise);
+  try {
+    await previous;
+    return await withTaskLock(folder, read);
+  } finally {
+    resolve(undefined);
+    if (inspections.get(folder) === promise) inspections.delete(folder);
+  }
+}
 
 export async function recoveryRoute(req: IncomingMessage, res: ServerResponse, library: ProjectLibrary, options: ProjectOptions): Promise<void> {
   const body = await readBody(req);
@@ -51,10 +68,34 @@ export async function recoveryRoute(req: IncomingMessage, res: ServerResponse, l
     const receipt = options.taskPipeline && typeof body.selection === 'string' ? library.taskReceipt(body.selection, taskId, setup.intent.binding) : undefined;
     return sendJson(res, 200, { ok: true, result: { status: 'isolated', taskId, receipt } });
   }
-  const result = await withTaskLock(location.folder, async () => {
+  const locked = inspecting ? inspectTask : withTaskLock;
+  const result = await locked(location.folder, async () => {
     const restored = options.taskPipeline ? restoreTask(options.taskPipeline, location, project.id, setup) : host;
     if (!restored) return { status: 'held', reason: 'permission' };
     const ctx = { location, setup, project, current, host: restored };
+    if (!continuing && restored.investigator && typeof body.selection === 'string' && (!setup.intent.start || options.localDelivery?.permitted() === true)) {
+      const pending = await pendingPlan(ctx);
+      if (pending) return { ...pending, receipt: library.taskReceipt(body.selection, taskId, setup.intent.binding), instruction: restored.investigator.instruction };
+    }
+    if (continuing && revision && options.taskPipeline && restored.investigator && exists(join(location.folder, 'schedule.json'))) {
+      if (setup.intent.start && options.localDelivery?.permitted() !== true) return { status: 'held', reason: 'permission' };
+      const { binding, tree } = setup.intent;
+      const host = options.taskPipeline.bind({ instruction: restored.investigator.instruction, owner: location.owner, taskId, binding, tree, projectId: project.id });
+      if (!host) return { status: 'held', reason: 'permission' };
+      return resume(
+        {
+          ...ctx,
+          host: {
+            ...restored,
+            admit: host.admit.bind(host),
+            get released() {
+              return restored.released && host.released;
+            },
+          },
+        },
+        revision,
+      );
+    }
     return continuing && revision ? resume(ctx, revision) : recover(ctx, inspecting ? undefined : options);
   });
   sendJson(res, 200, { ok: true, result });

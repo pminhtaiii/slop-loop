@@ -5,7 +5,8 @@ import { randomUUID } from 'node:crypto';
 import type { ProviderRequest, ProviderUsage } from '../contracts/foundation/uc03.ts';
 import type { Authority } from './task-live-config.ts';
 import type { ReviewRole } from './task-review-host.ts';
-import { ensure } from './task-state.ts';
+import type { AssignmentTurn } from './task-parallel-host.ts';
+import { ensure, digest } from './task-state.ts';
 
 export function ledger<T>(host: Authority, fn: (db: DatabaseSync) => T, readOnly = false): T {
   const path = host.config + '.sqlite';
@@ -40,6 +41,7 @@ export function reserve(host: Authority, request: ProviderRequest, role: string,
   return ledger(host, db => {
     if (
       request.purpose !== 'propose-patch' &&
+      !(role === 'investigator' && request.purpose === 'propose-plan') &&
       !db.prepare("SELECT request FROM calls WHERE task=? AND role='coder' AND approval=? AND status='observed' AND input>0 AND output>0").get(host.id.taskId, host.approval)
     )
       return false;
@@ -98,5 +100,34 @@ export function hasSavedCoderTurn(host: Authority): boolean {
   const last = ledger(host, db => db.prepare(`SELECT role,approval,status,input,output FROM calls WHERE task=? ORDER BY rowid DESC LIMIT 1`).get(host.id.taskId), true);
   return (
     last?.role === 'coder' && last.approval === host.approval && last.status === 'observed' && typeof last.input === 'number' && last.input > 0 && typeof last.output === 'number' && last.output > 0
+  );
+}
+
+/** Bind observed results to the same task, grant and exact assignment turns.
+ * Reserved, unresolved, additional and missing operations all prevent resume. */
+export function settledAssignments(host: Authority, turns: readonly AssignmentTurn[]): boolean {
+  if (!host.current() || !lstatSync(host.config + '.sqlite', { throwIfNoEntry: false })) return false;
+  const task = host.id.taskId;
+  const expected = new Set([digest([task, 'investigator']), ...turns.map(turn => digest([task, 'coder', turn]))]);
+  return ledger(
+    host,
+    db => {
+      const rows = db.prepare('SELECT operation,approval,status,input,output FROM calls WHERE task=?').all(task);
+      return (
+        rows.length === expected.size &&
+        rows.every(
+          row =>
+            typeof row.operation === 'string' &&
+            expected.delete(row.operation) &&
+            row.approval === host.approval &&
+            row.status === 'observed' &&
+            typeof row.input === 'number' &&
+            row.input > 0 &&
+            typeof row.output === 'number' &&
+            row.output > 0,
+        )
+      );
+    },
+    true,
   );
 }

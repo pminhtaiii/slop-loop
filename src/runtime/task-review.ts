@@ -1,3 +1,6 @@
+import { exists } from './task-cleanup.ts';
+import { join } from 'node:path';
+import { changedFiles } from './task-files.ts';
 /** Run the two read-only reviews on checked task trees, under the task writer fence. */
 import { lineage, sessionFor } from './task-review-continuity.ts';
 import { reviewProgress, reviewerProgress, savedReview, startReview } from './task-review-journal.ts';
@@ -181,6 +184,7 @@ export async function assess(ctx: TaskContext, history: History, details: Checks
     const result = await reviewer.review(task, diff, prepared.evidence, req, admission);
     const usage = validateProviderUsage(reviewer.lastObservedUsage);
     if (usage.ok) await progress.charge(usage.value);
+    if (exists(join(folder, 'schedule.json'))) ensure((await changedFiles(ctx.location.workspace, history.progress.input)) === 0);
     await current();
     ensure(
       usage.ok &&

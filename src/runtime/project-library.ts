@@ -16,7 +16,9 @@ import type { TaskHost } from './task-host.ts';
 import type { TaskPipeline } from './task-instruction.ts';
 import type { RepairOwners } from './task-pipeline.ts';
 import type { PublicationHost } from './task-publication-cli.ts';
+import type { ActivityOptions } from './task-activity.ts';
 export interface ProjectOptions {
+  readonly taskActivity?: ActivityOptions;
   readonly publication?: PublicationHost;
   /** Trusted host-owned bare repository allowed as a local history source. Never supplied by the browser. */
   readonly historyMirror?: string;

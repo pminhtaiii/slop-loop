@@ -1,6 +1,7 @@
+import { liveInvestigator } from './task-investigation.ts';
 import { join } from 'node:path';
 import { publishRecord } from './task-durable.ts';
-import { hasSavedCoderTurn } from './task-live-ledger.ts';
+import { hasSavedCoderTurn, settledAssignments } from './task-live-ledger.ts';
 import type { RepairOwners } from './task-pipeline.ts';
 import type { TaskFiles } from './task-host.ts';
 import type { Phase } from './task-verify-host.ts';
@@ -33,7 +34,17 @@ export function liveOwners(directory: string, env: Record<string, string | undef
       if (!host) return;
       return {
         released: true,
+        assignment: {
+          permitted: () => env.STUDIO_ASSIGNMENT_WORKTREES === '1' && env.STUDIO_INVESTIGATOR === '1' && host.current(),
+          // The one approved source is unchanged. Leave room for diagnosis and both reviews.
+          parallel: {
+            settled: turns => settledAssignments(host, turns),
+            maxCalls: Math.max(0, scope.calls - 3),
+            independent: (a, b) => a.independentOf?.includes(b.id) === true && a.objective !== b.objective,
+          },
+        },
         review: review(host, key, send),
+        ...(env.STUDIO_INVESTIGATOR === '1' ? { investigator: liveInvestigator(host, key, send, env.STUDIO_ASSIGNMENT_WORKTREES === '1' && scope.calls >= 5) } : {}),
         correction: {
           limit: Math.max(0, Math.floor(scope.calls / 3) - 1),
           permitted: a =>
@@ -52,11 +63,12 @@ export function liveOwners(directory: string, env: Record<string, string | undef
           if (!host.current() || checkpoint.taskId !== id.taskId || checkpoint.projectId !== id.projectId || !checkpoint.state.evidence.includes(host.approval) || !hasSavedCoderTurn(host)) return;
           return { scope: [scope.source], state: () => checkpoint.state, authorize: (_, delta) => host.current() && !Object.keys(delta).length };
         },
-        async admit(request) {
+        async admit(request, approved) {
           if (request.instruction !== scope.instruction || !host.current()) return;
-          const plan = coderPlan(host, key, send);
+          if (approved && env.STUDIO_INVESTIGATOR !== '1') return;
+          const plan = coderPlan(host, key, send, undefined, approved);
           const { taskId, owner, projectId, tree, binding } = id;
-          await publishRecord(join(directory, 'tasks', taskId), 'live-owner.json', JSON.stringify({ taskId, owner, projectId, tree, binding }));
+          if (!approved) await publishRecord(join(directory, 'tasks', taskId), 'live-owner.json', JSON.stringify({ taskId, owner, projectId, tree, binding }));
           return plan;
         },
         verification: {
@@ -88,7 +100,7 @@ export function liveOwners(directory: string, env: Record<string, string | undef
               : 'sensitive',
           async check({ phase, files, identity, recipe, signal }) {
             ensure(host.current());
-            const allowed = admittedFiles(scope, files);
+            const allowed = Object.freeze(admittedFiles(scope, files));
             const pass = await (services.check ? services.check(phase, allowed) : isolated(scope, allowed, signal));
             ensure(host.current() && typeof pass === 'boolean');
             return { identity, recipe, passed: pass ? ['pytest'] : [], failed: pass ? [] : [{ test: 'pytest', cause: 'failure' }], stable: true };

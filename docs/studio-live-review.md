@@ -111,6 +111,10 @@ In a private directory outside the checkout create an operator-owned JSON file. 
 
 Set `STUDIO_LIVE_REVIEW` to the canonical absolute JSON file path and supply `GROQ_API_KEY` in the server environment from a free-only Groq account. The operator must ensure paid access is disabled at the account. Use `pnpm ui --live`, open `/conversation/thread`, authenticate and choose **Add local project**. Select the matching sample, choose **Start isolated repair**, enter the exact approved instruction and choose **Run admitted repair**. The ordinary Send action stays separate.
 
+To review a diagnosis before the first edit, set `STUDIO_INVESTIGATOR=1` alongside `STUDIO_LIVE_REVIEW` before starting Studio. Use a permitted test under `tests/` such as `tests/test_pricing.py` in the grant. Allow at least four available calls for one diagnosis, one patch and both reviews. The existing grant still limits the instruction, files, model and budget.
+
+After reproduction, **Review the fix** shows the failing check, suspected cause, proposed changes and scope. **Approve plan** lets one coder proceed against that exact proposal. **Reject plan** and **Ask for clarification** stop before editing. Opening a saved proposal does not run the Investigator again. A valid plan that needs several assignments waits for parallel execution support. Leave the switch unset to retain the preapproved single-file flow.
+
 The server runs pytest in a disposable network-disabled container using only approved file bytes, with no host mount. It must observe a failing baseline before the coder runs and passing checks before the two independent reviews. Studio holds for human approval or shows requested changes. This grant never authorizes a commit, push or delivery.
 
 ### Calls and recovery

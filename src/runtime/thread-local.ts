@@ -1,3 +1,5 @@
+import { ACTIVITY_UI } from './task-activity-ui.ts';
+import { INVESTIGATION_UI } from './task-investigation-ui.ts';
 import { PUBLICATION_UI } from './task-publication-ui.ts';
 import { DELIVERY_UI } from './task-delivery-ui.ts';
 import { START_UI } from './task-start-ui.ts';
@@ -6,6 +8,8 @@ import { threadLocalUi } from './thread-local-ui.ts';
 // Local repair is a separate, explicit action. Ordinary Send keeps the existing question and issue routes.
 export const threadLocal = String.raw`
 ${threadLocalUi}
+${INVESTIGATION_UI}
+${ACTIVITY_UI}
 ${START_UI}
 ${DELIVERY_UI}
 ${PUBLICATION_UI}
@@ -78,6 +82,7 @@ function localProject(target, signal) {
   const note = el('small', tr('Task objects remain in local Git and a mirror push can publish them.', 'Đối tượng tác vụ nằm trong Git cục bộ và có thể bị đẩy khi dùng mirror.'));
   localPanel.append(actions, note, report, status);
   const post = (path, fields) => request('conversations/projects/' + path, { selection: target.selection, ...fields }, signal);
+  const activity=compactActivity(status,post,signal);
   let busy = false;
   async function perform(message, operation) {
     if (busy || signal.aborted) return;
@@ -273,12 +278,27 @@ function localProject(target, signal) {
       next = action('Check correction and resume reviewers', 'Kiểm thử và tiếp tục đánh giá', () => decide('recheck'));
     }
   }
+  function reviewPlan(result,fields) {
+    if(signal.aborted||saved.value!==result.taskId)return;
+    const {taskId,receipt,instruction}=fields;
+    planPanel(status,result,decision=>{
+      if(!busy&&!localPanel.inert&&!signal.aborted)run('progress',{taskId,receipt,instruction,binding:result.binding,decision});
+    },tr);
+  }
   function run(path, fields) {
     if (saved.value !== fields.taskId) return;
     next?.remove();
     perform(tr('Running repair with checkpoints…', 'Đang sửa và lưu tiến độ…'), async () => {
-      const result = await post(path, fields);
-      if (path === 'verify' || result.verification) await showReview(fields.taskId, result.verification || result);
+      if(path==='progress'||path==='resume')activity.watch(fields.taskId);
+      let result;
+      try {
+        result = await post(path,path==='progress'?{...fields,locale:lang.value}:fields);
+      } finally {
+        if(path==='progress'||path==='resume')activity.finish();
+      }
+      if(result.status==='plan-approval')reviewPlan(result,fields);
+      else if(investigationHold(result.reason,tr))status.textContent=investigationHold(result.reason,tr);
+      else if (path === 'verify' || result.verification) await showReview(fields.taskId, result.verification || result);
       else if(result.reason==='instruction-changed'){
         status.textContent=tr('Restore the approved instruction and reopen the repair, or start a new repair.','Khôi phục yêu cầu đã duyệt và mở lại tác vụ hoặc tạo tác vụ mới.');
       }else if(target.localDelivery&&result.reason==='prerequisite'){
@@ -288,6 +308,7 @@ function localProject(target, signal) {
   }
   async function reopen() {
     const taskId = saved.value;
+    activity.restore(taskId);
     next?.remove();
     start.hidden = !!taskId;
     if (!taskId) {
@@ -296,7 +317,8 @@ function localProject(target, signal) {
     }
     const result = await post('recover', { taskId });
     if (signal.aborted || taskId !== saved.value) return;
-    if(result.status==='delivered'&&result.taskId===taskId){
+    if(result.status==='plan-approval'&&result.taskId===taskId)reviewPlan(result,result);
+    else if(result.status==='delivered'&&result.taskId===taskId){
       deliveryPanel(status,result,null,tr,lifecycle);
     } else if (result.taskId !== taskId) {
       status.textContent = localOutcome(result);

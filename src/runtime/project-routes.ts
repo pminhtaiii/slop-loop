@@ -102,7 +102,7 @@ export function studioProjects(
         void retireRoute(req, res, projects, config).catch(() => sendJson(res, 200, { ok: true, result: { status: 'held' } }));
         return true;
       }
-      if (projects && config && path === '/api/conversations/projects/progress') {
+      if (projects && config && (path === '/api/conversations/projects/progress' || path === '/api/conversations/projects/activity')) {
         void progressRoute(req, res, projects, config).catch(error =>
           sendJson(res, 200, {
             ok: true,

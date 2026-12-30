@@ -17,7 +17,9 @@ import { changedFiles } from './task-files.ts';
 import { reconcile } from './task-workspace.ts';
 import { admitRepository } from './task-admission.ts';
 import { candidate, applyDelta } from './task-delta.ts';
+import type { PlanActivity } from './task-activity.ts';
 export interface TaskContext {
+  readonly activity?: PlanActivity;
   readonly location: TaskLocation;
   readonly setup: Setup;
   readonly project: Project;
