@@ -4,9 +4,9 @@
 
 **Blocked by:** 01
 
-**Status:** pending-dependencies
+**Status:** in-progress
 
-Part of #648 under #641. See specs/035-studio-pr-follow-up/spec.md stories 1, 2, 8, 14 and contracts/decisions.md. Planning only until released. Add independent Unified Chat browser and authenticated Studio HTTP coverage using temporary Git repositories and controlled GitHub, provider and runner responses.
+Part of #648 under #641. See specs/035-studio-pr-follow-up/spec.md stories 1, 2, 8, 14 and contracts/decisions.md. Controlled implementation authorized in contracts/decisions.md. Add independent Unified Chat browser and authenticated Studio HTTP coverage using temporary Git repositories and controlled GitHub, provider and runner responses.
 
 - [ ] Advance the clock through expiry, pause, stop and restart. Reconcile active windows once. Retain expired and stopped states until explicit resume. End on merge or closure.
 - [ ] Race two sessions and stale commands. Observe one owner, invalidated stale decisions and preserved history. Retargeting or account drift holds before effects.
