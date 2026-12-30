@@ -40,6 +40,7 @@ interface Pending {
 }
 export interface Continuation {
   accepted: string[];
+  retained: { assignment: Schedule['assignments'][number]; tip: Pick<Progress, 'tree' | 'input'> }[];
   pending: Pending | undefined;
   deadline: number;
   revision: string;
@@ -62,6 +63,8 @@ export async function reconcileSchedule(ctx: TaskContext, tip: Progress, plan: S
   const run = await readRegular(folder, 'run.json');
   ensure(run);
   const accepted: string[] = [];
+  const retained: Continuation['retained'] = [];
+  let input = intent.input;
   const ordinals = new Set<number>();
   const chain = new Map([[intent.commit, intent.tree]]);
   const seals = [];
@@ -90,7 +93,8 @@ export async function reconcileSchedule(ctx: TaskContext, tip: Progress, plan: S
     ensure(typeof ordinal === 'number' && Number.isInteger(ordinal) && ordinal > 0 && ordinal <= count && !ordinals.has(ordinal));
     ordinals.add(ordinal);
     ensure(dispatch.schedule === digest(budget) && digest(dispatch.turn) === digest({ id, objective: assignment.objective, revision: plan.revision, base }));
-    turns.push({ id: assignment.id, objective: assignment.objective, revision: plan.revision, base });
+    const peers = plan.assignments.filter(item => item.id !== assignment.id).map(({ id, objective }) => ({ id, objective }));
+    turns.push({ id: assignment.id, objective: assignment.objective, revision: plan.revision, base, peers });
     const submission = await get('submission');
     const complete = await get('complete');
     const { commit } = submission;
@@ -105,6 +109,15 @@ export async function reconcileSchedule(ctx: TaskContext, tip: Progress, plan: S
     const { handoff } = verified;
     ensure(isObj(handoff) && handoff.previous === parent && handoff.submission === complete.receipt && handoff.delta === digest(merged) && typeof handoff.tree === 'string');
     const tree = handoff.tree;
+    const delta: Delta = Object.fromEntries(
+      Object.entries(merged).map(([path, value]) => {
+        ensure(typeof value === 'string' || value === null);
+        return [path, value];
+      }),
+    );
+    input = candidate(input, plan.approved.fixPlan.scopedChanges, delta);
+    ensure(baseline(input, proof, parent).treeId === tree);
+    retained.push({ assignment, tip: { input, tree } });
     accepted.push(assignment.id);
     const integrated = await readRegular(folder, name + '.integrated.json');
     if (sequence > tip.sequence) {
@@ -113,12 +126,7 @@ export async function reconcileSchedule(ctx: TaskContext, tip: Progress, plan: S
         name,
         proof,
         tree,
-        merged: Object.fromEntries(
-          Object.entries(merged).map(([path, value]) => {
-            ensure(typeof value === 'string' || value === null);
-            return [path, value];
-          }),
-        ),
+        merged: delta,
       };
     } else {
       const receipt = await record(folder, sequence + '.intent.json');
@@ -132,7 +140,6 @@ export async function reconcileSchedule(ctx: TaskContext, tip: Progress, plan: S
       }
     }
   }
-  if (pending?.merged) ensure(baseline(candidate(tip.input, plan.approved.fixPlan.scopedChanges, pending.merged), pending.proof, tip.commit).treeId === pending.tree);
   ensure(parent === tip.commit && ctx.host.assignment?.parallel?.settled?.(turns) !== false);
-  return { deadline, accepted, pending, revision: digest([budget, seals, tip.commit, pending]) };
+  return { deadline, retained, accepted, pending, revision: digest([budget, seals, tip.commit, pending]) };
 }
