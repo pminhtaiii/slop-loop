@@ -52,3 +52,5 @@ Used by `/wayfinder`. The **map** is a single issue labelled `wayfinder:map`, ho
 - **Frontier query**: list the map's open children (`gh issue list --state open`, scoped to the map's sub-issues / task list), drop any with an open blocker (`issue_dependencies_summary.blocked_by > 0`, or an open issue in the `Blocked by` line) or an assignee; first in map order wins.
 - **Claim**: `gh issue edit <n> --add-assignee @me`, the session's first write.
 - **Resolve**: `gh issue comment <n> --body "<answer>"`, then `gh issue close <n>`, then append a context pointer (gist + link) to the map's Decisions-so-far.
+
+For managed tickets use non-closing references such as `Refs #123` in drafts, edits and retries. The publisher checks closing directives against the public issue marker before pushing. Leave tickets open until [verified completion](paired-publication.md#automatic-completion) confirms criterion evidence, merge and passing exact-head CI. Ordinary issue administration remains separate.
