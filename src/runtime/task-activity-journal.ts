@@ -16,8 +16,10 @@ export function journal<T>(stream: Stream, readOnly: boolean, fn: (db: DatabaseS
       if (readOnly) return;
       writeFileSync(file, '', { flag: 'wx', mode: 0o600 });
     } else if (!existing.isFile() || existing.nlink !== 1) return;
-    for (const suffix of ['-journal', '-wal', '-shm']) if (lstatSync(file + suffix, { throwIfNoEntry: false })) return;
-    const db = new DatabaseSync(file, { readOnly });
+    for (const suffix of ['-wal', '-shm']) if (lstatSync(file + suffix, { throwIfNoEntry: false })) return;
+    const rollback = lstatSync(file + '-journal', { throwIfNoEntry: false });
+    if (rollback && (!rollback.isFile() || rollback.nlink !== 1)) return;
+    const db = new DatabaseSync(file, { readOnly: readOnly && !rollback });
     try {
       if (!readOnly) db.exec('CREATE TABLE IF NOT EXISTS activity(run TEXT PRIMARY KEY, cursor INTEGER, version INTEGER, plan TEXT, facts TEXT, wording TEXT)');
       return fn(db);

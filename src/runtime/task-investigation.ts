@@ -19,7 +19,7 @@ import { reproduce } from './task-gates.ts';
 import { publishRecord } from './task-durable.ts';
 import { digest, ensure } from './task-state.ts';
 import { assignedRun } from './task-assignment.ts';
-import { scheduledRun } from './task-schedule.ts';
+import { scheduledRun, scheduleBudget } from './task-schedule.ts';
 import { parallelAllowed, type Reconsider, type Continuation } from './task-parallel-host.ts';
 
 export interface Investigator {
@@ -171,22 +171,37 @@ export async function decidePlan(ctx: TaskContext, instruction: string, binding:
   const current = await currentPlan(ctx);
   if (!current || current.record.view.binding !== binding || host.investigator?.instruction !== instruction) return { status: 'held' as const, reason: 'stale-plan' };
   const { record, progress } = current;
+  const approved = { fixPlan: record.view.fixPlan, binding, evidenceRef: record.evidenceRef };
+  const schedule = {
+    approved,
+    assignments: record.proposal.executionPlan,
+    revision: record.revision,
+    reproduced: current.reproduced,
+    ...(current.continuation ? { continuation: current.continuation } : {}),
+  };
+  // Persist the budget first. Until the exact approval exists, this grants no execution authority.
+  let prepared: ReturnType<typeof scheduleBudget> | undefined;
+  if (decision === 'approve' && schedule.assignments.length > 1 && !current.continuation) {
+    const bytes = await readRegular(location.folder, 'schedule.json');
+    if (bytes) {
+      const saved: unknown = JSON.parse(bytes.toString());
+      ensure(isObj(saved) && typeof saved.deadline === 'number');
+      prepared = scheduleBudget(ctx, schedule, saved.deadline);
+      ensure(bytes.toString() === JSON.stringify(prepared));
+    } else {
+      prepared = scheduleBudget(ctx, schedule);
+      await publishRecord(location.folder, 'schedule.json', JSON.stringify(prepared));
+    }
+  }
   await publishRecord(location.folder, current.decisionFile, JSON.stringify({ binding, decision, revision: record.revision }));
   if (decision !== 'approve') return { status: 'held' as const, reason: 'awaiting-direction' };
-  const approved = { fixPlan: record.view.fixPlan, binding, evidenceRef: record.evidenceRef };
   const run = await host.admit(location.taskId, ctx.project.id, approved);
   ensure(run && digest(run.scope) === digest(record.view.fixPlan.scopedChanges) && run.authorize('resume', {}) && (await ctx.current()));
   const assignment = record.proposal.executionPlan[0];
   ensure(assignment);
   if (record.proposal.executionPlan.length > 1 || current.continuation)
     return {
-      run: scheduledRun(ctx, progress, run, {
-        approved,
-        assignments: record.proposal.executionPlan,
-        revision: record.revision,
-        reproduced: current.reproduced,
-        ...(current.continuation ? { continuation: current.continuation } : {}),
-      }),
+      run: scheduledRun(ctx, progress, run, schedule, undefined, prepared),
       progress,
     };
   return { run: host.assignment?.permitted() === true ? assignedRun(ctx, progress, run, assignment, record.revision) : run, progress };

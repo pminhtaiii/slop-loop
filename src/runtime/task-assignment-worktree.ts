@@ -108,7 +108,7 @@ export async function submit(ctx: TaskContext, base: Progress, lease: Checkout, 
   ensure((await checkedAdmin(common, workspace, plan.commit, plan.entries, name)) === admin);
   ensure((await changedFiles(workspace, input)) === 0);
   await checkPermission(ctx);
-  await readGit(ctx.project.root, ['update-ref', '--no-deref', ref, plan.commit, '0'.repeat(base.commit.length)]);
+  await readGit(ctx.project.root, ['-c', 'core.logAllRefUpdates=false', 'update-ref', '--no-deref', ref, plan.commit, '0'.repeat(base.commit.length)]);
   ensure((await directRef(common, ref)) === plan.commit);
   const bytes = await readGit(workspace, ['cat-file', 'commit', plan.commit]);
   ensure(plan.objects.get(plan.commit)?.data.equals(bytes));

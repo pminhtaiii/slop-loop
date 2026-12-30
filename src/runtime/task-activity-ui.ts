@@ -45,14 +45,14 @@ function compactActivity(status,post,signal) {
     if(run!==version||signal.aborted||locale!==lang.value)return;
     follow=value.watch;
     const token=value.stop;
-    if(!running||value.failure||typeof token!=='string'||!token||token===spent){
+    if(value.failure||typeof token!=='string'||!token||token===spent){
      removeStop();
     }else{
      stop.textContent=tr('Stop repair','Dừng sửa lỗi');
      stop.disabled=false;
      if(!stop.isConnected)status.before(stop);
      stop.onclick=async()=>{
-      if(run!==version||signal.aborted||!running||stop.disabled||token===spent)return;
+      if(run!==version||signal.aborted||stop.disabled||token===spent)return;
       spent=token;
       removeStop();
       try{

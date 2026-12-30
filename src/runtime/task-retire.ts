@@ -140,7 +140,6 @@ export async function retire(ctx: Context, discard?: string): Promise<Record<str
     plan = result.plan;
   }
   ensure(plan && (discard === undefined || discard === plan.revision));
-  if (plan.assignments) ensure((await readRegular(folder, 'assignments-retired.json'))?.toString() === JSON.stringify({ binding: plan.assignments }));
   const common = await admitRepository(project);
   // The journal binds the confirmed receipt to this candidate and destination
   // before removal. Finalization still needs permission, not another network read.
@@ -148,6 +147,20 @@ export async function retire(ctx: Context, discard?: string): Promise<Record<str
   allowed(ctx, plan);
   ensure((await ctx.current()) && (await directoryId(folder, true)) === folderId);
   ensure((await admitRepository(project)) === common);
+  if (plan.assignments) {
+    if (prior?.inventory && !exists(join(folder, 'assignments-retired.json'))) {
+      await deletions(common, taskId, plan.refs, false);
+      const setup = await loadSetup(location, project);
+      const host = ctx.pipeline ? restoreTask(ctx.pipeline, location, project.id, setup) : ctx.host;
+      const assignments = await assignmentRetirement(location, common, setup.intent.binding, project, true);
+      ensure(assignments && assignments.binding === plan.assignments && (await ctx.current()));
+      await assignments.remove(() => {
+        allowed(ctx, prior);
+        ensure(host?.assignment?.permitted() === true);
+      });
+    }
+    ensure((await readRegular(folder, 'assignments-retired.json'))?.toString() === JSON.stringify({ binding: plan.assignments }));
+  }
   if (prior?.inventory && (exists(workspace) || exists(join(common, 'worktrees', plan.admin)))) {
     await deletions(common, taskId, plan.refs, false);
     await finishRemoval(workspace, common, plan.admin, prior.inventory);

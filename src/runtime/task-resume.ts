@@ -1,10 +1,10 @@
 import { continuation } from './task-parallel-resume.ts';
 import { scheduledRun } from './task-schedule.ts';
 import { exists } from './task-cleanup.ts';
-import { publishRecord } from './task-durable.ts';
+import { publishRecord, syncDirectory } from './task-durable.ts';
 import { isDeepStrictEqual } from 'node:util';
 import { join } from 'node:path';
-import { writeFile, readdir } from 'node:fs/promises';
+import { writeFile, readdir, unlink } from 'node:fs/promises';
 import { digest, ensure } from './task-state.ts';
 import { inspectHistory, type History } from './task-history.ts';
 import { checkedPolicy } from './task-evidence.ts';
@@ -89,9 +89,17 @@ export async function resume(ctx: TaskContext, requested: string): Promise<Await
   if (interrupted(ctx, h)) {
     const { state, plan } = await continuation(ctx, h);
     ensure(state.revision === requested);
-    await publishRecord(ctx.location.folder, 'continue-' + requested + '.json', JSON.stringify({ requested }));
+    const claim = 'continue-' + requested + '.json';
+    await publishRecord(ctx.location.folder, claim, JSON.stringify({ requested }));
     const run = await ctx.host.admit(ctx.location.taskId, ctx.project.id, plan.approved);
-    ensure(run && run.authorize('resume', {}) && digest(run.scope) === digest(h.scope) && !run.state().budgets.some(b => b.reserved));
+    // Only an explicit refusal guarantees no effects. An exception retains the claim.
+    if (run === undefined) {
+      ensure((await readRegular(ctx.location.folder, claim))?.toString() === JSON.stringify({ requested }));
+      await unlink(join(ctx.location.folder, claim));
+      await syncDirectory(ctx.location.folder);
+      return { status: 'held', reason: 'permission' };
+    }
+    ensure(run.authorize('resume', {}) && digest(run.scope) === digest(h.scope) && !run.state().budgets.some(b => b.reserved));
     if (h.event === 'batch') ensure(isDeepStrictEqual(workflow(run.state()), h.state));
     const { history: fresh, acknowledge } = await inspectHistory(ctx);
     ensure(revision(fresh) === revision(h) && ctx.host.released && (await ctx.current()));

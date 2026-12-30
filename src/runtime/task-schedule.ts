@@ -62,7 +62,7 @@ export function scheduleBudget(
   const rules = plan.assignments.map(item => ({ id: item.id, expected: structuredClone(policy.outstanding?.(item)) }));
   return { revision: plan.revision, slots, deadline, calls: policy.maxCalls, rules, checks };
 }
-export function scheduledRun(ctx: TaskContext, start: Progress, parent: TaskRun, plan: Schedule, recovered?: Continuation): TaskRun {
+export function scheduledRun(ctx: TaskContext, start: Progress, parent: TaskRun, plan: Schedule, recovered?: Continuation, prepared?: ReturnType<typeof scheduleBudget>): TaskRun {
   let done = false;
   return {
     scope: parent.scope,
@@ -71,7 +71,8 @@ export function scheduledRun(ctx: TaskContext, start: Progress, parent: TaskRun,
     async run({ events }) {
       const policy = ctx.host.assignment?.parallel;
       ensure(policy);
-      const budget = scheduleBudget(ctx, plan, recovered?.deadline);
+      const budget = scheduleBudget(ctx, plan, recovered?.deadline ?? prepared?.deadline);
+      if (prepared) ensure(digest(prepared) === digest(budget));
       const { slots, deadline, rules, checks } = budget;
       const accepted = new Set(recovered?.accepted);
       const waiting = new Set(plan.assignments.filter(a => !accepted.has(a.id)));
@@ -93,7 +94,7 @@ export function scheduledRun(ctx: TaskContext, start: Progress, parent: TaskRun,
       }
       const ready = () => !closed && Date.now() < deadline && parallelAllowed(ctx.host);
       if (!ready() || (waiting.size && calls >= budget.calls)) throw new PlanPause('replan-exhausted');
-      if (!recovered) await publishRecord(ctx.location.folder, plan.continuation ? 'schedule-' + plan.continuation.round + '.json' : 'schedule.json', JSON.stringify(budget));
+      if (!recovered && plan.continuation) await publishRecord(ctx.location.folder, 'schedule-' + plan.continuation.round + '.json', JSON.stringify(budget));
       ensure(ready() && policy.permitTransition?.('scheduled') !== false);
       if (recovered?.pending) {
         const { name, proof, tree, merged } = recovered.pending;

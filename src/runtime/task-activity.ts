@@ -174,17 +174,19 @@ export function planActivity(location: TaskLocation, capture: string, options: A
     approved(goal, binding) {
       topic = describe(goal);
       let active = true;
-      update = event => {
-        if (active) emit(binding, { ...event, sequence: event.sequence + 3 });
-      };
+      let cursor = 3;
+      function producer() {
+        let last = 0;
+        return (event: ActivityEvent) => {
+          if (!active || !Number.isSafeInteger(event.sequence) || event.sequence <= last || !validRows(event.rows)) return;
+          last = event.sequence;
+          emit(binding, { ...event, sequence: ++cursor });
+        };
+      }
+      update = producer();
       emit(binding, { sequence: 3, rows: [{ role: 'coder', action: 'edit' }] });
       try {
-        options?.onPlan?.(
-          event => {
-            if (active && Number.isSafeInteger(event.sequence) && event.sequence > 0) emit(binding, { ...event, sequence: event.sequence + 3 });
-          },
-          { taskId: location.taskId, run: stream.run, binding },
-        );
+        options?.onPlan?.(producer(), { taskId: location.taskId, run: stream.run, binding });
       } catch {
         // An unavailable observer must not unwind an approved repair.
         active = false;

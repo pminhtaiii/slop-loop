@@ -14,6 +14,22 @@ import { withTaskLock } from './task-lock.ts';
 import { restoreTask } from './task-instruction.ts';
 import { recover, resume } from './task-resume.ts';
 
+// Re-selecting a project can abort the browser's first inspection while the host
+// still holds its lock. Wait only for another inspection, never queue a write.
+const inspections = new Map<string, Promise<void>>();
+async function inspectTask<T>(folder: string, read: () => Promise<T>): Promise<T> {
+  const previous = inspections.get(folder);
+  const { promise, resolve } = Promise.withResolvers<undefined>();
+  inspections.set(folder, promise);
+  try {
+    await previous;
+    return await withTaskLock(folder, read);
+  } finally {
+    resolve(undefined);
+    if (inspections.get(folder) === promise) inspections.delete(folder);
+  }
+}
+
 export async function recoveryRoute(req: IncomingMessage, res: ServerResponse, library: ProjectLibrary, options: ProjectOptions): Promise<void> {
   const body = await readBody(req);
   const continuing = req.url === '/api/conversations/projects/resume';
@@ -52,7 +68,8 @@ export async function recoveryRoute(req: IncomingMessage, res: ServerResponse, l
     const receipt = options.taskPipeline && typeof body.selection === 'string' ? library.taskReceipt(body.selection, taskId, setup.intent.binding) : undefined;
     return sendJson(res, 200, { ok: true, result: { status: 'isolated', taskId, receipt } });
   }
-  const result = await withTaskLock(location.folder, async () => {
+  const locked = inspecting ? inspectTask : withTaskLock;
+  const result = await locked(location.folder, async () => {
     const restored = options.taskPipeline ? restoreTask(options.taskPipeline, location, project.id, setup) : host;
     if (!restored) return { status: 'held', reason: 'permission' };
     const ctx = { location, setup, project, current, host: restored };

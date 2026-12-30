@@ -6,7 +6,12 @@ const browser = await chromium.launch({ channel: 'chrome' });
 const page = await browser.newPage({ locale: 'en-US' });
 page.setDefaultTimeout(180000);
 const pending = Promise.withResolvers();
-const usage = meter(async () => (usage.inputs.length === 1 ? wording('Updating discount validation and adding tests') : pending.promise), 2);
+const started = Promise.withResolvers();
+const usage = meter(async (_, signal) => {
+  if (usage.inputs.length === 1) return wording('Updating discount validation and adding tests');
+  started.resolve(signal);
+  return pending.promise;
+}, 2);
 const f = await activityFixture({ wording: usage.policy });
 const click = name => page.getByRole('button', { name, exact: true }).click();
 async function enter() {
@@ -35,24 +40,33 @@ try {
   await panel.getByText(/Waiting for a prerequisite/).waitFor();
   await line.filter({ hasText: /adding tests/ }).waitFor();
   assert.deepEqual(usage.inputs, [{ locale: 'en', subject: 'discount validation', actions: ['edit', 'test'] }]);
-  f.emit({ sequence: 4, rows: [{ role: 'coder', action: 'test' }] });
+  const testing = [{ role: 'coder', action: 'test' }];
+  f.emit({ sequence: 4, rows: testing, commentary: { purpose: 'intention', text: 'Testing discount validation' } });
   await line.filter({ hasText: /Testing discount validation/ }).waitFor();
   assert.equal(await panel.locator('details[open] li').count(), 1);
+  // Start the bounded request only after the browser has rendered the testing row.
+  f.emit({ sequence: 5, rows: testing });
+  const signal = await started.promise;
   await page.selectOption('#lang', 'vi');
-  await line.filter({ hasText: /giảm giá/ }).waitFor();
+  assert.equal(signal.aborted, false);
   pending.resolve(wording('Retesting discount validation'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(usage.statuses, ['observed', 'observed']);
+  const later = await page.waitForResponse(response => response.url().endsWith('/activity') && response.request().postDataJSON().activity === 'vi');
+  assert.doesNotMatch((await later.json()).result.text, /Retesting/);
+  await line.filter({ hasText: /giảm giá/ }).waitFor();
   assert.doesNotMatch(await line.innerText(), /Retesting/);
-  f.emit({ sequence: 5, rows: [{ role: 'merger', action: 'failed', evidence: 'conflict' }] });
+  f.emit({ sequence: 6, rows: [{ role: 'merger', action: 'failed', evidence: 'conflict' }] });
   await line.filter({ hasText: /thất bại/ }).waitFor();
   assert.equal(await panel.locator('details[open]').count(), 1);
   await line.press('Space');
   assert.equal(await panel.locator('details[open]').count(), 0);
   assert.equal(await panel.getByRole('alert').isVisible(), true);
-  f.emit({ sequence: 6, rows: [{ role: 'coder', action: 'repair' }] });
+  f.emit({ sequence: 7, rows: [{ role: 'coder', action: 'repair' }] });
   await line.filter({ hasText: /Đang sửa/ }).waitFor();
   assert.equal(await panel.getByRole('alert').count(), 0);
   f.emit({
-    sequence: 7,
+    sequence: 8,
     rows: [
       { role: 'standards', action: 'review' },
       { role: 'spec', action: 'review' },
