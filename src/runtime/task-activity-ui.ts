@@ -14,12 +14,17 @@ function compactActivity(status,post,signal) {
  problem.hidden=true;
  const stop=el('button',tr('Stop repair','Dừng sửa lỗi'));
  stop.type='button';
- stop.hidden=true;
- status.before(fold,problem,stop);
+ status.before(fold,problem);
+ let spent;
+ function removeStop(){
+  stop.disabled=true;
+  stop.onclick=null;
+  stop.remove();
+ }
  let selected, timer, running=false, version=0, previous;
  function reset(taskId){
   if(taskId!==selected){
-   stop.hidden=fold.hidden=true;
+   fold.hidden=true;
    problem.hidden=true;
    fold.open=false;
    previous=null;
@@ -28,6 +33,7 @@ function compactActivity(status,post,signal) {
  }
  function refresh(){
   clearTimeout(timer);
+  removeStop();
   const run=++version;
   const locale=lang.value;
   if(!selected||signal.aborted)return;
@@ -38,18 +44,26 @@ function compactActivity(status,post,signal) {
     const value=await post('activity',{taskId:selected,activity:locale});
     if(run!==version||signal.aborted||locale!==lang.value)return;
     follow=value.watch;
-    stop.textContent=tr('Stop repair','Dừng sửa lỗi');
-    stop.hidden=!running||!value.stop;
-    stop.onclick=async()=>{
-      if(run!==version||signal.aborted||!running||!value.stop)return;
-      stop.disabled=true;
+    const token=value.stop;
+    if(!running||value.failure||typeof token!=='string'||!token||token===spent){
+     removeStop();
+    }else{
+     stop.textContent=tr('Stop repair','Dừng sửa lỗi');
+     stop.disabled=false;
+     if(!stop.isConnected)status.before(stop);
+     stop.onclick=async()=>{
+      if(run!==version||signal.aborted||!running||stop.disabled||token===spent)return;
+      spent=token;
+      removeStop();
       try{
-       const result=await post('progress',{taskId:selected,stop:value.stop});
-       if(run===version&&result.status==='stopped')stop.hidden=true;
+       const result=await post('progress',{taskId:selected,stop:token});
+       if(result.status==='stopped')return;
       }catch{
-       if(run===version)status.textContent=tr('Stop unconfirmed. Reopen to check saved work.','Chưa xác nhận dừng. Mở lại để kiểm tra.');
-      }finally{stop.disabled=false;}
-    };
+       // A lost response cannot safely re-enable the same stop request.
+      }
+      if(run===version&&!signal.aborted)status.textContent=tr('Stop unconfirmed. Reopen to check saved work.','Chưa xác nhận dừng. Mở lại để kiểm tra.');
+     };
+    }
     const key=JSON.stringify(value);
     if(previous===key)return;
     previous=key;
@@ -67,18 +81,18 @@ function compactActivity(status,post,signal) {
     }));
     fold.hidden=false;
    }catch{
-    if(run===version){fold.hidden=problem.hidden=true;previous=null;}
+    if(run===version){removeStop();fold.hidden=problem.hidden=true;previous=null;}
    }finally{
     if(run===version&&!signal.aborted&&(running||follow))timer=setTimeout(read,900);
    }
   }
   void read();
  }
- signal.addEventListener('abort',()=>clearTimeout(timer),{once:true});
+ signal.addEventListener('abort',()=>{clearTimeout(timer);removeStop()},{once:true});
  lang.addEventListener('change',()=>{fold.hidden=problem.hidden=true;previous=null;refresh()},{signal});
  return {
   watch(id){reset(id);running=true;refresh()},
-  finish(){running=false;stop.hidden=true;refresh()},
+  finish(){running=false;refresh()},
   restore(id){reset(id);running=false;refresh()}
  };
 }
