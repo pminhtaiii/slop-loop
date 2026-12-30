@@ -181,6 +181,7 @@ export async function assess(ctx: TaskContext, history: History, details: Checks
     const reviewer = createRuntimeReviewer({ model: session.model, resolveRepoDigest: () => revision, resolveReviewContext: () => prepared });
     await current();
     ensure(session.current());
+    ctx.activity?.reviewing(role);
     const result = await reviewer.review(task, diff, prepared.evidence, req, admission);
     const usage = validateProviderUsage(reviewer.lastObservedUsage);
     if (usage.ok) await progress.charge(usage.value);

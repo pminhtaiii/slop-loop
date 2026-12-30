@@ -73,6 +73,7 @@ export interface ActivityOptions {
 }
 export interface PlanActivity {
   update(event: ActivityEvent): void;
+  reviewing(role: 'standards' | 'spec'): void;
   begin(instruction: string): void;
   finish(binding: string | undefined): void;
   approved(instruction: string, binding: string): () => void;
@@ -151,6 +152,7 @@ export function planActivity(location: TaskLocation, capture: string, options: A
   }
   let topic: Subject;
   let update: (event: ActivityEvent) => void = () => undefined;
+  let reviewing: PlanActivity['reviewing'] = () => undefined;
   function emit(plan: string, event: ActivityEvent) {
     if (!Number.isSafeInteger(event.sequence) || event.sequence < 1 || !validRows(event.rows)) return;
     const rows = event.rows.map(({ role, action, reason, evidence }) => ({ role, action, ...(reason ? { reason } : {}), ...(evidence ? { evidence } : {}) }));
@@ -162,6 +164,9 @@ export function planActivity(location: TaskLocation, capture: string, options: A
   return {
     update(event) {
       update(event);
+    },
+    reviewing(role) {
+      reviewing(role);
     },
     begin(goal) {
       topic = describe(goal);
@@ -184,6 +189,9 @@ export function planActivity(location: TaskLocation, capture: string, options: A
         };
       }
       update = producer();
+      reviewing = role => {
+        if (active) emit(binding, { sequence: ++cursor, rows: [{ role, action: 'review' }] });
+      };
       emit(binding, { sequence: 3, rows: [{ role: 'coder', action: 'edit' }] });
       try {
         options?.onPlan?.(producer(), { taskId: location.taskId, run: stream.run, binding });
