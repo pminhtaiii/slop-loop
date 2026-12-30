@@ -171,3 +171,15 @@ Changes already present in the task's starting state that are absent from the in
 ## Publication candidate
 
 The exact revision Studio proposes to send to a particular remote branch, including the changes and commit history that would be shared.
+
+## Pull request monitoring
+
+Following a published pull request to report the progress of checks and surface review feedback. Monitoring alone gives Studio no permission to change code.
+
+## Pull request repair proposal
+
+A set of corrections Studio asks the developer to approve together for a specific pull request revision. It brings together related check failures and review feedback. Approval applies only to that revision.
+
+## Ready for developer review
+
+The handoff point when the current revision has passed local verification, internal review and all applicable CI checks, and actionable feedback has been settled. Studio stops monitoring once the pull request is ready for review. Developers take over further review and decide whether to merge.
