@@ -9,7 +9,34 @@ import type { WatchOptions, OwnerPolicy } from '../../../src/runtime/task-pr-pol
 import { token } from './project-library.fixture.ts';
 import { automaticFixture } from './task-automatic.fixture.ts';
 
-export async function watchFixture() {
+interface WatchState {
+  reads: string[];
+  writes: number;
+  pulls: number;
+  head: string;
+  sha: string;
+  lose: boolean;
+  login: string;
+  required: string[];
+  workflows: number[];
+  checks: unknown[];
+  statuses: unknown[];
+  incomplete: boolean;
+  denied: boolean;
+  policy: OwnerPolicy | undefined;
+  barrier: (() => Promise<void>) | undefined;
+}
+
+type WatchFixture = Omit<Awaited<ReturnType<typeof automaticFixture>>, 'state'> & {
+  readonly state: WatchState;
+  readonly url: string;
+  readonly baseTip: string;
+  bare(...args: string[]): string;
+  advance(ms?: number): Promise<void>;
+  publish(): Promise<() => Promise<Record<string, unknown>>>;
+};
+
+export async function watchFixture(): Promise<WatchFixture> {
   const f = await automaticFixture();
   const remote = join(f.base, 'origin.git');
   f.git('push', '-q', remote, 'HEAD:refs/heads/main');
@@ -18,22 +45,22 @@ export async function watchFixture() {
   const baseTip = bare('rev-parse', 'refs/heads/main');
   let clock = 100;
   let tick: (() => Promise<void>) | undefined;
-  const state = {
-    reads: [] as string[],
+  const state: WatchState = {
+    reads: [],
     writes: 0,
     pulls: 0,
     head: '',
     sha: '',
     lose: false,
     login: 'ada',
-    required: [] as string[],
-    workflows: [] as number[],
-    checks: [] as unknown[],
-    statuses: [] as unknown[],
+    required: [],
+    workflows: [],
+    checks: [],
+    statuses: [],
     incomplete: false,
     denied: false,
-    policy: undefined as OwnerPolicy | undefined,
-    barrier: undefined as (() => Promise<void>) | undefined,
+    policy: undefined,
+    barrier: undefined,
   };
   const prefix = 'repos/team/demo';
   const repo = { full_name: 'team/demo', id: 42, visibility: 'private', permissions: { push: true }, default_branch: 'main' };

@@ -35,7 +35,16 @@ function latest(input: Inventory): Map<string, Row> {
   return jobs;
 }
 
-export function assess(input: Inventory, policy?: OwnerPolicy) {
+interface Assessment {
+  readonly head: string;
+  readonly baseTip: string;
+  readonly source?: string;
+  readonly version?: number;
+  readonly status: 'local-only' | 'human' | 'blocked' | 'pending' | 'unknown-ci' | 'checks-passed';
+  readonly checks: readonly { name: string; state: string; required: boolean; outcome: string; producer?: string; id?: number }[];
+}
+
+export function assess(input: Inventory, policy?: OwnerPolicy): Assessment {
   const jobs = latest(input);
   const expected = new Map(policy?.checks?.map(check => [check.name, check]));
   const required = new Set(input.required.map(job => job.name));

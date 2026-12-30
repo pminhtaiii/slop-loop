@@ -81,10 +81,10 @@ test('a complete empty inventory needs an authenticated declaration for this bas
   assert.equal((await read()).status, 'held');
   f.state.checks.pop();
   const old = f.state.sha;
-  const started = Promise.withResolvers<void>(),
-    release = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<undefined>(),
+    release = Promise.withResolvers<undefined>();
   f.state.barrier = async () => {
-    started.resolve();
+    started.resolve(undefined);
     await release.promise;
   };
   const polls = f.state.pulls;
@@ -92,7 +92,7 @@ test('a complete empty inventory needs an authenticated declaration for this bas
   await started.promise;
   const second = f.advance();
   f.state.sha = 'c'.repeat(40);
-  release.resolve();
+  release.resolve(undefined);
   await Promise.all([first, second]);
   assert.equal(f.state.pulls, polls + 2);
   assert.equal((await read()).status, 'superseded');

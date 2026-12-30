@@ -117,7 +117,17 @@ async function requirements(host: PublicationHost, target: GitHubTarget, baseTip
   return required;
 }
 
-export async function inventory(host: PublicationHost, identity: PullIdentity) {
+export interface Inventory {
+  readonly status: 'complete';
+  readonly head: string;
+  readonly baseTip: string;
+  readonly required: readonly Required[];
+  readonly workflows: readonly number[];
+  readonly runs: readonly Record<string, unknown>[];
+  readonly statuses: readonly Record<string, unknown>[];
+}
+
+export async function inventory(host: PublicationHost, identity: PullIdentity): Promise<Inventory | { readonly status: 'ended' | 'superseded' }> {
   const first = await inspect(host, identity);
   if (first.ended) return { status: 'ended' } as const;
   const { head, baseTip } = first;
@@ -137,4 +147,3 @@ export async function inventory(host: PublicationHost, identity: PullIdentity) {
   if (head !== last.head || baseTip !== last.baseTip) return { status: 'superseded' } as const;
   return { status: 'complete', head, baseTip, required, workflows, runs, statuses } as const;
 }
-export type Inventory = Extract<Awaited<ReturnType<typeof inventory>>, { status: 'complete' }>;
