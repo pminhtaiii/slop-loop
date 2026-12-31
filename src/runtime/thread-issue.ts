@@ -191,7 +191,7 @@ async function issueAction(t, action, reopened, actionFeedback) {
       card.append(previous);
     }
     if (!result.actionOnly) issue.plan = { action: result.action, details: result.details };
-  } else card.append(el('strong', tr('Assistant', 'Trợ lý')));
+  }
   if (!result.scope) card.append(el('p', result.message));
   if (plan && result.scope) {
     const { targets, checks, consequences } = result.scope;

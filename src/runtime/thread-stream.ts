@@ -79,8 +79,9 @@ async function questionActivity(t, id, status) {
             }
             const observed = ['started', 'progress'].includes(ev.kind)
               && ev.stage !== 'specialist_interrupted' && ev.details?.outcome !== 'failure';
-            setWorking(t, observed && !settled);
-            activity.event(ev);
+            const working = observed && !settled;
+            setWorking(t, working);
+            activity.event(ev, working);
             recovery.remove();
             cursor = ev.sequence;
             retries = 0;

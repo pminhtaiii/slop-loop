@@ -3,15 +3,24 @@ export const threadHistory = String.raw`
 let threads = [],
   current = null;
 const small = matchMedia('(max-width:720px)');
+let drawerLayout = small.matches;
 function sidebar(open) {
+  drawerLayout = small.matches;
   $('sidebar').hidden = !open;
   $('menu').setAttribute('aria-expanded', String(open));
   $('sidebar').inert = !open;
   document.querySelector('main').inert = open && small.matches;
   if (open && small.matches) $('close').focus();
 }
-small.onchange = () => sidebar(!small.matches);
-$('menu').onclick = () => sidebar($('sidebar').hidden);
+// A press can reach the new viewport before its media query event.
+function syncLayout() {
+  if (drawerLayout !== small.matches) sidebar(!small.matches);
+}
+small.onchange = syncLayout;
+$('menu').onclick = () => {
+  syncLayout();
+  sidebar($('sidebar').hidden);
+};
 function dismiss() {
   sidebar(false);
   $('menu').focus();

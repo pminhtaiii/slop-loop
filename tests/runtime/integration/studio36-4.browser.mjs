@@ -188,6 +188,10 @@ try {
     tool(1, 'run-check', 'end', 27);
     tool(1, 'run-check', 'end', 44);
     emit('verification_1_fail', 'Confirmed by the repair host.', { outcome: 'failure' });
+    const warning = 'Kiểm tra xác minh 1 · fail';
+    await thread.getByText(warning, { exact: true }).filter({ visible: true }).first().waitFor();
+    assert.equal(await thread.getByText(warning, { exact: true }).filter({ visible: true }).count(), 1);
+    assert.equal(await thread.evaluate(node => node.getAnimations({ subtree: true }).length), 0);
     emit('failed', 'Không hoàn tất.', {}, 'failed');
     await see('Không hoàn tất.');
     const text = await thread.innerText();
@@ -228,6 +232,24 @@ try {
     await page.reload();
     assert.doesNotMatch(await page.locator('body').innerText(), /Before the switch|action completed/);
     console.log('PASS cursor, switch, duplicate, gap, partial history, reload and no repeated mutation');
+  });
+  await journey('en-US', 1280, async ({ page, thread, fixture, tool, emit, see }) => {
+    tool(1, 'read-file', 'start', 2);
+    await see('Reading file…');
+    await page.getByRole('button', { name: 'Stop repair' }).click();
+    await thread.getByText(/Waiting for confirmation/).waitFor();
+    fixture.confirmation.resolve('completed');
+    await thread.getByText(/Work completed before the stop/).waitFor();
+    assert.ok(await thread.getByText('Reading file…').isHidden());
+    tool(1, 'read-file', 'end', 22);
+    emit('verification_1_fail', 'Check finished.', { outcome: 'failure' });
+    await thread.getByText('Verification check 1 · fail', { exact: true }).filter({ visible: true }).first().waitFor();
+    assert.match(await thread.innerText(), /1 action completed/);
+    await thread.getByText('1 action completed', { exact: true }).press('Enter');
+    assert.match(await thread.innerText(), /Reading file.*20 ms/);
+    assert.doesNotMatch(await thread.innerText(), /Unresolved/);
+    assert.deepEqual(fixture.stopped, ['task1']);
+    console.log('PASS confirmed completion stops motion while a late matched result still counts');
   });
 } finally {
   await browser.close();

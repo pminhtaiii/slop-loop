@@ -1,16 +1,22 @@
 import { toolLabels } from './repair-tools.ts';
 
+const vietnameseToolLabels: Record<keyof typeof toolLabels, string> = {
+  'read-file': 'Đang đọc tệp',
+  'list-dir': 'Đang liệt kê thư mục',
+  'search-code': 'Đang tìm mã',
+  'run-command': 'Đang chạy lệnh',
+  'run-check': 'Đang kiểm tra',
+  'inspect-diff': 'Đang xem thay đổi',
+  'apply-patch': 'Đang áp dụng bản vá',
+};
+
 // A call belongs to the message interval where it settles. A new interval must
 // not lose a still-running start, even when another call already finished.
 export const threadTimeline = String.raw`
 function toolTimeline(t, live) {
   const operations = ${JSON.stringify(toolLabels)};
   const calls = new Map();
-  const vietnamese = {
-    'read-file': 'Đang đọc tệp', 'list-dir': 'Đang liệt kê thư mục', 'search-code': 'Đang tìm mã',
-    'run-command': 'Đang chạy lệnh', 'run-check': 'Đang kiểm tra', 'inspect-diff': 'Đang xem thay đổi',
-    'apply-patch': 'Đang áp dụng bản vá',
-  };
+  const vietnamese = ${JSON.stringify(vietnameseToolLabels)};
   let group, experiment, partial = false;
   function gap() {
     if (partial) return;

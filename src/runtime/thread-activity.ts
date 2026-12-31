@@ -8,7 +8,7 @@ function observeThread(t, id, status) {
   const started = performance.now();
   const live = el('span', '', 'live');
   const timeline = toolTimeline(t, live);
-  let assignments, settled = false;
+  let assignments;
   const update = () => timeline.update(status.textContent, Math.floor((performance.now() - started) / 1000));
   const clock = setInterval(update, 1000);
   status.hidden = true;
@@ -39,7 +39,7 @@ function observeThread(t, id, status) {
         const outcome = result?.activityId === id ? result.outcome : null;
         if (outcome === 'stopped' || outcome === 'completed') {
           t.reader?.finish(id);
-          settle();
+          stopMotion();
         }
         stop.textContent =
           outcome === 'stopped'
@@ -52,10 +52,8 @@ function observeThread(t, id, status) {
     }
     append(t, stop);
   }
-  function settle() {
-    settled = true;
+  function stopMotion() {
     live.remove();
-    timeline.unresolved();
     clearInterval(clock);
   }
   return {
@@ -69,7 +67,7 @@ function observeThread(t, id, status) {
       if (live.parentNode) timeline.show();
     },
     gap: timeline.gap,
-    event(ev) {
+    event(ev, working) {
       try {
         const d = ev.details || {};
         if (!stopping) draft.observe(ev, d);
@@ -128,14 +126,15 @@ function observeThread(t, id, status) {
         }
       } finally {
         update();
-        if (['completed', 'failed', 'waiting'].includes(ev.kind)) settle();
-        else if (ev.stage === 'specialist_interrupted') live.remove();
-        else if (!settled) timeline.show();
+        if (working) timeline.show();
+        else live.remove();
       }
     },
     close() {
       t.elapsed = (t.elapsed || 0) + performance.now() - started;
-      settle();
+      stopMotion();
+      // A stop receipt can precede the final tool results on the event stream.
+      timeline.unresolved();
       status.hidden = false;
       delete t.stop;
       if (t === current) render();
