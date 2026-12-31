@@ -46,7 +46,7 @@ try {
         document.documentElement.scrollWidth <= innerWidth,
         document.querySelector('#compose').getBoundingClientRect().bottom <= innerHeight,
       ]);
-      assert.deepEqual(layout, ['rgb(32, 32, 32)', true, true]);
+      assert.deepEqual(layout, ['rgb(27, 28, 30)', true, true]);
       await page.getByText('calculator.py:3–4').press('Enter');
       await page.getByText('Revision 17dfa92').first().waitFor();
       await page.getByText('return a + b').waitFor();
