@@ -1,3 +1,5 @@
+import type { PullIdentity } from './task-pr-github.ts';
+import type { WatchRecord } from './task-pr-store.ts';
 import type { GitHubTarget } from './task-publication-destination.ts';
 import { containsCredential } from './project-source.ts';
 import { ensure } from './task-state.ts';
@@ -25,6 +27,8 @@ export interface WatchOptions {
   readonly monitorOnly?: boolean;
   /** Resolve previously verified, read-only code and requirements evidence locally. No provider or action authority. */
   readonly diagnose?: Diagnosis;
+  readonly taskHold?: (taskId: string) => 'approval' | 'rejected' | undefined;
+  readonly reconcile?: (identity: PullIdentity, operation: Readonly<NonNullable<WatchRecord['operation']>>) => Promise<'confirmed' | 'ambiguous'>;
   readonly intervalMs?: number;
   readonly windowMs?: number;
   readonly now?: () => number;

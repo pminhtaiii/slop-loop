@@ -19,6 +19,98 @@ function publicationQuestion(panel,taskId,instruction,post,current){
     node.onclick=()=>{if(!busy&&node.isConnected&&current())fn();};
     return node;
   }
+  function monitor(line){
+        const watch=el('section');
+        watch.setAttribute('aria-live','polite');
+        line.after(watch);
+        watch.textContent=tr('Watching draft checks…','Đang theo dõi kiểm tra PR…');
+        let timer;
+        async function refresh(intent='watch',binding){
+          clearTimeout(timer);
+          if(!watch.isConnected||!current())return;
+          const state=await post('publication',{intent,taskId,binding}).catch(()=>({status:'unavailable'}));
+          if(!watch.isConnected||!current())return;
+          if(state.status==='stale')return refresh();
+          const labels={
+            'stopped':tr('Monitoring stopped.','Đã dừng theo dõi.'),
+            'approval':tr('Monitoring paused for approval.','Đã tạm dừng để phê duyệt.'),
+            'rejected':tr('Monitoring paused after rejection.','Tạm dừng sau khi bị từ chối.'),
+            'ambiguous':tr('Operation uncertain. Check GitHub before continuing.','Chưa rõ kết quả. Kiểm tra GitHub trước khi tiếp tục.'),
+            'handoff':tr('PR is ready. Monitoring ended.','PR đã sẵn sàng. Đã dừng theo dõi.'),
+            'checks-passed':tr('Checks passed. Feedback still needs review.','Kiểm tra đạt. Cần xem phản hồi.'),
+            'local-only':tr('Local verification only. No CI configured.','Chỉ kiểm tra cục bộ. Không có CI.'),
+            'unknown-ci':tr('CI configuration is unconfirmed.','Chưa xác nhận cấu hình CI.'),
+            'pending':tr('Checks running','Đang kiểm tra'),
+            'blocked':tr('Checks need attention','Cần xem kết quả kiểm tra'),
+            'human':tr('Developer action required','Cần nhà phát triển xử lý'),
+            'ended':tr('Draft monitoring ended','Đã dừng theo dõi PR nháp'),
+            'expired':tr('Monitoring window expired. Readiness unconfirmed.','Hết thời gian theo dõi. Chưa xác nhận sẵn sàng.'),
+            'superseded':tr('Revision changed. Waiting for current checks.','Phiên bản đã thay đổi. Đang chờ kiểm tra mới.')
+          };
+          watch.replaceChildren(el('p',labels[state.status]||tr('Check evidence unavailable.','Chưa có kết quả kiểm tra.')));
+          if(state.head)watch.append(el('code',state.head));
+          if(state.source)watch.append(el('p',tr('Owner policy · ','Chính sách chủ dự án · ')+state.source+' v'+state.version));
+          for(const check of state.checks||[])watch.append(el('p',check.name+' · '+check.state+' · '+check.outcome+(check.required?tr(' · required',' · bắt buộc'):tr(' · optional',' · tùy chọn'))));
+          function source(row,text){
+            const link=el('a',text);
+            link.href=row.url;
+            link.target='_blank';
+            link.rel='noopener noreferrer';
+            watch.append(link);
+          }
+          if(state.investigation==='unavailable'||state.investigation==='uncertain')watch.append(el('p',tr('Investigation incomplete. Manual review required.','Cần xem xét thủ công.')));
+          for(const finding of state.findings||[]){
+            source(finding,finding.author+' · '+finding.category);
+            watch.append(el('p',finding.summary));
+            if(finding.reason)watch.append(el('p',finding.reason));
+            if(finding.disposition)watch.append(el('p',finding.author+' · '+finding.disposition));
+            else if(!state.readOnly&&finding.binding&&state.status!=='expired'){
+              for(const resolution of ['accept','decline']){
+                const action=resolution==='accept'?tr('Accept ','Chấp nhận '):tr('Decline ','Từ chối ');
+                const label=action+finding.author+tr(' request',' yêu cầu');
+                watch.append(button(label,label,async()=>{
+                  busy=true;
+                  const result=await post('publication',{taskId,intent:'disposition',binding:finding.binding,resolution}).catch(()=>null);
+                  busy=false;
+                  if(!watch.isConnected||!current())return;
+                  const confirmed=result?.findings?.some(row=>row.binding===finding.binding&&row.disposition===resolution);
+                  watch.append(el('p',confirmed?finding.author+' · '+resolution:tr('Decision unconfirmed. Review current feedback.','Chưa xác nhận quyết định.')));
+                }));
+              }
+            }
+          }
+          for(const row of state.diagnosis||[]){
+            source(row,row.name+' · '+row.category);
+            watch.append(el('p',row.reason||tr('Cause unconfirmed','Chưa rõ nguyên nhân')));
+            if(row.rerun)watch.append(el('p',tr('One manual rerun at most for attempt ','Tối đa một lần chạy lại thủ công cho lượt ')+row.attempt));
+          }
+          if(state.proposal){
+            watch.append(el('strong',tr('Proposed correction','Đề xuất sửa')));
+            for(const group of state.proposal.groups)watch.append(el('p',group.file+' · '+group.reason+' · '+group.sources.length));
+            if(state.proposal.reportOnly)watch.append(el('p',tr('Report only','Chỉ báo cáo')));
+          }
+          if(state.operation==='confirmed')watch.append(el('p',tr('Operation confirmed.','Đã xác nhận thao tác.')));
+          if(state.rounds)watch.append(el('p',tr('Repair rounds used · ','Số lượt sửa đã dùng · ')+state.rounds));
+          if(!state.binding||['ended','ambiguous'].includes(state.status))return;
+          function control(en,vi,intent){
+            watch.append(button(en,vi,()=>{
+              watch.replaceChildren(el('p',tr('Updating monitoring…','Đang cập nhật theo dõi…')));
+              void refresh(intent,state.binding);
+            }));
+          }
+          if(state.status==='handoff')control('Follow up on PR','Theo dõi lại PR','watch-follow-up');
+          else if(['stopped','expired','approval','rejected'].includes(state.status))control('Resume monitoring','Tiếp tục theo dõi','watch-resume');
+          else {
+            if(state.readOnly){
+              watch.append(el('p',tr('Monitoring is read-only after restart.','Chỉ theo dõi sau khi khởi động lại.')));
+              control('Resume supervised follow-up','Tiếp tục theo dõi có giám sát','watch-resume');
+            }
+            control('Stop monitoring','Dừng theo dõi','watch-stop');
+            timer=setTimeout(refresh,state.intervalMs);
+          }
+        }
+        void refresh();
+  }
   function ask(){
     question.replaceChildren();
     if(intent===null)question.append(el('p',tr('Would you like to prepare a draft PR for this repair?','Bạn có muốn chuẩn bị PR nháp cho bản sửa này?')));
@@ -103,70 +195,7 @@ function publicationQuestion(panel,taskId,instruction,post,current){
         line.append(link);
         if(summary){question.remove();summary.append(line);}
         else question.replaceChildren(line);
-        const watch=el('section');
-        watch.setAttribute('aria-live','polite');
-        line.after(watch);
-        watch.textContent=tr('Watching draft checks…','Đang theo dõi kiểm tra PR…');
-        async function refresh(){
-          if(!watch.isConnected||!current())return;
-          const state=await post('publication',{intent:'watch',taskId}).catch(()=>({status:'unavailable'}));
-          if(!watch.isConnected||!current())return;
-          const labels={
-            'checks-passed':tr('Checks passed. Feedback still needs review.','Kiểm tra đạt. Cần xem phản hồi.'),
-            'local-only':tr('Local verification only. No CI configured.','Chỉ kiểm tra cục bộ. Không có CI.'),
-            'unknown-ci':tr('CI configuration is unconfirmed.','Chưa xác nhận cấu hình CI.'),
-            'pending':tr('Checks running','Đang kiểm tra'),
-            'blocked':tr('Checks need attention','Cần xem kết quả kiểm tra'),
-            'human':tr('Developer action required','Cần nhà phát triển xử lý'),
-            'ended':tr('Draft monitoring ended','Đã dừng theo dõi PR nháp'),
-            'expired':tr('Monitoring window expired. Readiness unconfirmed.','Hết thời gian theo dõi. Chưa xác nhận sẵn sàng.'),
-            'superseded':tr('Revision changed. Waiting for current checks.','Phiên bản đã thay đổi. Đang chờ kiểm tra mới.')
-          };
-          watch.replaceChildren(el('p',labels[state.status]||tr('Check evidence unavailable.','Chưa có kết quả kiểm tra.')));
-          if(state.head)watch.append(el('code',state.head));
-          if(state.source)watch.append(el('p',tr('Owner policy · ','Chính sách chủ dự án · ')+state.source+' v'+state.version));
-          for(const check of state.checks||[])watch.append(el('p',check.name+' · '+check.state+' · '+check.outcome+(check.required?tr(' · required',' · bắt buộc'):tr(' · optional',' · tùy chọn'))));
-          function source(row,text){
-            const link=el('a',text);
-            link.href=row.url;
-            link.target='_blank';
-            link.rel='noopener noreferrer';
-            watch.append(link);
-          }
-          if(state.investigation==='unavailable'||state.investigation==='uncertain')watch.append(el('p',tr('Investigation incomplete. Manual review required.','Cần xem xét thủ công.')));
-          for(const finding of state.findings||[]){
-            source(finding,finding.author+' · '+finding.category);
-            watch.append(el('p',finding.summary));
-            if(finding.reason)watch.append(el('p',finding.reason));
-            if(finding.disposition)watch.append(el('p',finding.author+' · '+finding.disposition));
-            else if(finding.binding&&state.status!=='expired'){
-              for(const resolution of ['accept','decline']){
-                const action=resolution==='accept'?tr('Accept ','Chấp nhận '):tr('Decline ','Từ chối ');
-                const label=action+finding.author+tr(' request',' yêu cầu');
-                watch.append(button(label,label,async()=>{
-                  busy=true;
-                  const result=await post('publication',{taskId,intent:'disposition',binding:finding.binding,resolution}).catch(()=>null);
-                  busy=false;
-                  if(!watch.isConnected||!current())return;
-                  const confirmed=result?.findings?.some(row=>row.binding===finding.binding&&row.disposition===resolution);
-                  watch.append(el('p',confirmed?finding.author+' · '+resolution:tr('Decision unconfirmed. Review current feedback.','Chưa xác nhận quyết định.')));
-                }));
-              }
-            }
-          }
-          for(const row of state.diagnosis||[]){
-            source(row,row.name+' · '+row.category);
-            watch.append(el('p',row.reason||tr('Cause unconfirmed','Chưa rõ nguyên nhân')));
-            if(row.rerun)watch.append(el('p',tr('One manual rerun at most for attempt ','Tối đa một lần chạy lại thủ công cho lượt ')+row.attempt));
-          }
-          if(state.proposal){
-            watch.append(el('strong',tr('Proposed correction','Đề xuất sửa')));
-            for(const group of state.proposal.groups)watch.append(el('p',group.file+' · '+group.reason+' · '+group.sources.length));
-            if(state.proposal.reportOnly)watch.append(el('p',tr('Report only','Chỉ báo cáo')));
-          }
-          if(state.intervalMs&&!['ended','expired'].includes(state.status))setTimeout(refresh,state.intervalMs);
-        }
-        void refresh();
+        monitor(line);
         return;
       }
     }
@@ -181,6 +210,18 @@ function publicationQuestion(panel,taskId,instruction,post,current){
   }
   if(needsBase)details({status:'destination'},{});
   else if(intent)void preview(intent);
+  else if(!instruction){
+    void post('publication',{intent:'watch',taskId}).catch(()=>({})).then(state=>{
+      if(!question.isConnected||!current())return;
+      if(!state.url||!state.binding)return ask();
+      const link=el('a','PR #'+state.url.split('/').at(-1));
+      link.href=state.url;
+      link.target='_blank';
+      link.rel='noopener noreferrer';
+      question.append(link);
+      monitor(link);
+    });
+  }
   else ask();
 }
 `;

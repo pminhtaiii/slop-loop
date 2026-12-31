@@ -66,6 +66,10 @@ export async function publication({
     );
     return watchStatus(library, location, { binding, resolution });
   }
+  if (intent === 'watch-stop' || intent === 'watch-resume' || intent === 'watch-follow-up') {
+    ensure(only(body, ['selection', 'taskId', 'intent', 'binding']) && typeof binding === 'string');
+    return watchStatus(library, location, { intent, binding });
+  }
   if (intent === 'watch') {
     ensure(only(body, ['selection', 'taskId', 'intent']));
     return watchStatus(library, location);
