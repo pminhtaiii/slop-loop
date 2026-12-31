@@ -20,6 +20,7 @@ export interface WatchRecord {
   started: number;
   windowMs: number;
   observation: Record<string, unknown>;
+  declines?: string[];
   binding: string;
   owner: string;
   phase: 'active' | 'stopped' | 'expired' | 'ended' | 'handoff' | 'approval' | 'rejected' | 'ambiguous';
@@ -97,6 +98,7 @@ async function read(root: string, name: string): Promise<WatchRecord | undefined
   const { checksum, ...record } = value;
   ensure(
     checksum === digest(record) &&
+      (record.declines === undefined || (Array.isArray(record.declines) && record.declines.every(key => typeof key === 'string' && /^[a-f0-9]{64}$/u.test(key)))) &&
       (record.supervisedTip === undefined || (typeof record.supervisedTip === 'string' && /^[a-f0-9]{64}$/u.test(record.supervisedTip))) &&
       typeof record.windowMs === 'number' &&
       typeof record.owner === 'string' &&
@@ -209,7 +211,7 @@ export async function restore(directory: string, accept: (identity: PullIdentity
   for (const file of await readdir(root)) {
     if (!/^pr-[a-f0-9]{64}\.json$/u.test(file)) continue;
     const previous = await read(root, file).catch(() => undefined);
-    if (previous && (await accept(previous.identity))) attach(previous.identity);
+    if (previous && (await accept(previous.identity).catch(() => false))) attach(previous.identity);
   }
 }
 export async function transition(

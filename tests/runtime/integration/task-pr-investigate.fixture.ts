@@ -11,6 +11,7 @@ import { automaticFixture } from './task-automatic.fixture.ts';
 
 interface WatchState {
   reads: string[];
+  branchRules?: (path: string) => unknown;
   pending: boolean;
   comments: string[];
   pages: string[];
@@ -134,7 +135,7 @@ export async function investigationFixture(monitorOnly = false): Promise<WatchFi
             return { ref, object: { type: 'commit', sha } };
           });
       }
-      if (path.startsWith(prefix + '/rules/branches/')) return [];
+      if (path.startsWith(prefix + '/rules/branches/')) return state.branchRules ? state.branchRules(path) : [];
       if (path === prefix + '/pulls/17') {
         state.pulls++;
         return pull();

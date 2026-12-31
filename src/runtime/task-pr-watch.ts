@@ -9,7 +9,7 @@ import { inventory, type PullIdentity } from './task-pr-github.ts';
 import { assess } from './task-pr-checks.ts';
 import { githubHost } from './task-publication-cli.ts';
 import { fresh, restore, transition, watchName, type WatchRecord } from './task-pr-store.ts';
-import { investigate, expired, type Decision } from './task-pr-investigate.ts';
+import { investigate, expired, declinedRequests, type Decision } from './task-pr-investigate.ts';
 import { repair, type RepairCommand, type RepairSession } from './task-pr-repair.ts';
 
 interface Command {
@@ -53,7 +53,10 @@ export function startWatch(library: ProjectLibrary, options: ProjectOptions, ide
   const host = options.publication ?? githubHost;
   const summary = { intervalMs, windowMs, url: identity.url };
   let closed = false;
-  let unavailable = false;
+  let failures = 0;
+  let initialized = false;
+  let needsJournal = !restarting;
+  const retryLimit = 3;
   const prepared: RepairSession = {};
   let cancel: (() => void) | undefined;
   let pending: Promise<void> | undefined;
@@ -99,6 +102,7 @@ export function startWatch(library: ProjectLibrary, options: ProjectOptions, ide
   async function observe(record: WatchRecord, decision?: Decision, includeReady = false) {
     const at = now();
     const previous = record.observation;
+    record.declines ??= declinedRequests(previous);
     const note = (event: string) => record.history.push({ event, at, ...(typeof previous.head === 'string' ? { head: previous.head } : {}) });
     const hold = settings?.taskHold?.(identity.taskId);
     if (hold) {
@@ -115,7 +119,10 @@ export function startWatch(library: ProjectLibrary, options: ProjectOptions, ide
     try {
       if (options.taskSetup !== false && options.localDelivery?.permitted()) {
         const data = await inventory(host, identity, record.followUp || includeReady);
-        if (data.status === 'superseded') delete record.supervisedTip;
+        if (data.status === 'superseded') {
+          delete record.supervisedTip;
+          record.declines = [];
+        }
         if (data.status === 'complete') {
           const tip = digest([data.head, data.baseTip]);
           const push = record.operation;
@@ -136,7 +143,9 @@ export function startWatch(library: ProjectLibrary, options: ProjectOptions, ide
             monitoring(record) ? { ...settings, monitorOnly: true } : settings,
             previous,
             record.supervisedTip && now() < record.started + record.windowMs ? decision : undefined,
+            record.declines,
           );
+          if (data.findings) record.declines = declinedRequests(next);
           next.draft = data.draft;
           next.mergeable = data.mergeable;
         } else next = { status: data.status };
@@ -198,7 +207,7 @@ export function startWatch(library: ProjectLibrary, options: ProjectOptions, ide
       record.phase === 'ambiguous' ||
       (intent === 'watch-stop' && record.phase !== 'active') ||
       (intent === 'watch-follow-up' && record.phase !== 'handoff') ||
-      (intent === 'watch-resume' && !(record.phase === 'active' && held(record)) && !['stopped', 'expired', 'approval', 'rejected'].includes(record.phase))
+      (intent === 'watch-resume' && !(record.phase === 'active' && (held(record) || failures > 0)) && !['stopped', 'expired', 'approval', 'rejected'].includes(record.phase))
     ) {
       return 'stale';
     }
@@ -232,7 +241,7 @@ export function startWatch(library: ProjectLibrary, options: ProjectOptions, ide
         if (!record) return;
         if (action === 'poll' && (record.owner !== owner || record.phase !== 'active')) return;
         if (action === 'initial' && record.phase !== 'active') return;
-        if (action === 'initial' && restarting) record.readOnly = true;
+        if ((action === 'initial' && restarting) || failures > 0) record.readOnly = true;
 
         if (typeof action !== 'string') {
           const verdict = await executeCommand(record, action, checkpoint);
@@ -278,15 +287,22 @@ export function startWatch(library: ProjectLibrary, options: ProjectOptions, ide
       if (stale) return { status: 'stale' };
       cancel?.();
       if (!closed && saved.owner === owner && saved.phase === 'active') cancel = (settings?.schedule ?? schedule)(poll, Math.max(1, Math.min(intervalMs, saved.started + saved.windowMs - now())));
-      unavailable = false;
+      failures = 0;
+      initialized = true;
       return present(saved);
     } catch {
-      unavailable = true;
+      retry();
       return { ...summary, status: 'held' };
     }
   }
+  // Only retry observation. A failed command may already have checkpointed an effect.
+  function retry() {
+    cancel?.();
+    if (!closed && ++failures <= retryLimit) cancel = (settings?.schedule ?? schedule)(poll, intervalMs);
+  }
   function poll() {
-    pending ??= update('poll')
+    pending ??= (initialized ? update('poll') : initialize())
+      .catch(retry)
       .then(() => undefined)
       .finally(() => {
         pending = undefined;
@@ -302,31 +318,24 @@ export function startWatch(library: ProjectLibrary, options: ProjectOptions, ide
     },
     async read(command) {
       await pending;
-      if (unavailable) return { ...summary, status: 'held' };
       if (command) return update(command);
+      // An explicit read can recover a blocked first checkpoint after scheduled retries end.
+      if (!closed && !initialized && failures > retryLimit) await poll();
       const record = await transition(options.directory, identity, async () => undefined).catch(() => undefined);
+      if (failures && record?.phase === 'active') return { ...summary, status: 'held', readOnly: true, binding: binding(record) };
       return record ? present(record) : { ...summary, status: 'held' };
     },
   });
   async function initialize() {
     // Publish the durable identity before any remote observation can be interrupted.
-    if (!restarting) {
+    if (needsJournal) {
       const saved = await transition(options.directory, identity, async existing => (existing ? undefined : fresh(identity, now(), windowMs, mode)));
-      if (!saved) {
-        unavailable = true;
-        return;
-      }
+      if (!saved) return;
+      needsJournal = false;
     }
     await update('initial');
   }
-  pending = initialize()
-    .catch(() => {
-      unavailable = true;
-    })
-    .then(() => undefined)
-    .finally(() => {
-      pending = undefined;
-    });
+  void poll();
 }
 
 export async function closeWatches(library: ProjectLibrary): Promise<void> {
