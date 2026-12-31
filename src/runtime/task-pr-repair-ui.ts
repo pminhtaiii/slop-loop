@@ -2,7 +2,7 @@
 export const CORRECTION_UI = String.raw`
 if(state.rounds>=3) {
  watch.append(el('strong',tr('Repair budget exhausted','Đã hết lượt sửa')));
- for(const row of state.history || []) watch.append(el('p',row.event+' · '+(row.head||'')));
+ for(const row of state.history || []) watch.append(el('p',row.event));
 }
 if(state.canRepair&&state.proposal&&!state.proposal.reportOnly)control('Review correction','Xem đề xuất sửa','repair-preview');
 const repair=state.repair;

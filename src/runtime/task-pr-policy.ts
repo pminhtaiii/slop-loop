@@ -43,6 +43,7 @@ export interface WatchOptions {
 }
 
 export function timing(options?: WatchOptions): { intervalMs: number; windowMs: number } {
+  ensure(options?.monitorOnly === undefined || typeof options.monitorOnly === 'boolean');
   const intervalMs = options?.intervalMs ?? 15000;
   const windowMs = options?.windowMs ?? 600000;
   for (const ms of [intervalMs, windowMs]) ensure(Number.isSafeInteger(ms) && ms > 0 && ms <= 2147483647);

@@ -48,7 +48,7 @@ function eligible(record: WatchRecord, host: HandoffHost, settings: WatchOptions
   if (!isObj(proof) || proof.unblocked !== true || proof.head !== head || proof.baseTip !== baseTip || proof.verification !== head || proof.spec !== head || proof.standards !== head) return;
   if (o.status === 'local-only') {
     const target = { ...identity.target, baseTip };
-    const policy = currentPolicy(settings.ownerPolicy?.(identity.projectId, target), target);
+    const policy = currentPolicy(settings.ownerPolicy?.(identity.projectId, structuredClone(target)), target);
     if (!policy?.noCI || policy.owner !== o.source || policy.version !== o.version || policy.workflows?.length || policy.checks?.length) return;
   }
   return { identity, head, baseTip, id: digest([identity, head, baseTip, o.evidence, findings, o.source, o.version]) };
@@ -80,7 +80,7 @@ export async function handoff(
   if (!journal) {
     const intent = eligible(record, host, settings);
     if (!intent) return;
-    if (settings.monitorOnly || record.readOnly) {
+    if (record.mode !== 'automatic' || settings.monitorOnly || !record.supervisedTip || record.readOnly) {
       record.observation.eligible = true;
       return;
     }

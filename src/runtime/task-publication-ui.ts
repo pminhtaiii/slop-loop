@@ -66,8 +66,9 @@ function publicationQuestion(panel,taskId,instruction,post,current){
             source(finding,finding.author+' · '+finding.category);
             watch.append(el('p',finding.summary));
             if(finding.reason)watch.append(el('p',finding.reason));
+            if(finding.scopeRequired)watch.append(el('p',tr('Correction needs a file. Clarify the request on GitHub.','Cần xác định tệp cần sửa. Hãy làm rõ yêu cầu trên GitHub.')));
             if(finding.disposition)watch.append(el('p',finding.author+' · '+finding.disposition));
-            else if(!state.readOnly&&finding.binding&&!['expired','ambiguous','handoff'].includes(state.status)){
+            else if(!state.readOnly&&!state.tipChanged&&finding.binding&&!['expired','ambiguous','handoff'].includes(state.status)){
               for(const resolution of ['accept','decline']){
                 const action=resolution==='accept'?tr('Accept ','Chấp nhận '):tr('Decline ','Từ chối ');
                 const label=action+finding.author+tr(' request',' yêu cầu');
@@ -112,8 +113,8 @@ function publicationQuestion(panel,taskId,instruction,post,current){
  if(state.status==='handoff')control('Follow up on PR','Theo dõi lại PR','watch-follow-up');
           else if(['stopped','expired','approval','rejected'].includes(state.status))control('Resume monitoring','Tiếp tục theo dõi','watch-resume');
           else {
-            if(state.readOnly){
-              watch.append(el('p',tr('Monitoring is read-only after restart.','Chỉ theo dõi sau khi khởi động lại.')));
+            if(state.readOnly||state.tipChanged){
+              watch.append(el('p',state.tipChanged?tr('The revision changed. Monitoring is read-only.','Phiên bản đã thay đổi. Chỉ theo dõi.'):tr('Monitoring is read-only after restart.','Chỉ theo dõi sau khi khởi động lại.')));
               control('Resume supervised follow-up','Tiếp tục theo dõi có giám sát','watch-resume');
             }
             control('Stop monitoring','Dừng theo dõi','watch-stop');

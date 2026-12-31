@@ -32,7 +32,9 @@ async function describe(record: WatchRecord, command: RepairCommand, options: Pr
   const { identity, observation } = record;
   const { head, baseTip, proposal } = observation;
   const host = options.watch?.repair;
-  ensure(host && !record.readOnly && !options.watch?.monitorOnly && isObj(proposal) && proposal.reportOnly === false && Array.isArray(proposal.groups) && typeof head === 'string');
+  ensure(
+    host && record.supervisedTip && !record.readOnly && !options.watch?.monitorOnly && isObj(proposal) && proposal.reportOnly === false && Array.isArray(proposal.groups) && typeof head === 'string',
+  );
   const files = [
     ...new Set(
       proposal.groups.map((group: unknown) => {

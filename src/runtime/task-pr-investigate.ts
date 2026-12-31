@@ -75,7 +75,14 @@ export function investigate(
     const saved = binding && old.find(r => r.binding === binding)?.disposition;
     const disposition = saved === 'accept' || saved === 'decline' ? saved : binding && unchanged && decision?.binding === binding ? decision.resolution : undefined;
     if (item && (category === 'correction' || disposition === 'accept')) group(item, row.url);
-    return { ...row, category, reason: item?.reason, ...(binding ? { binding } : {}), ...(disposition ? { disposition } : {}) };
+    return {
+      ...row,
+      category,
+      reason: item?.reason,
+      ...(disposition === 'accept' && !item?.file ? { scopeRequired: true } : {}),
+      ...(binding ? { binding } : {}),
+      ...(disposition ? { disposition } : {}),
+    };
   });
   const diagnosis = checks
     .filter(c => ['blocked', 'human', 'missing'].includes(c.outcome))
@@ -88,7 +95,7 @@ export function investigate(
       return { name: c.name, category, url, reason: category === 'policy' ? 'Developer action required' : item?.reason, rerun: category === 'infrastructure' || category === 'flaky', attempt: c.id };
     });
   const uncertain =
-    findings.some(r => r.category === 'unknown' || (r.category === 'disputed' && !r.disposition)) ||
+    findings.some(r => r.scopeRequired || r.category === 'unknown' || (r.category === 'disputed' && !r.disposition)) ||
     diagnosis.some(r => r.category !== 'regression' && r.category !== 'baseline') ||
     assessment.status === 'unknown-ci';
   const pending = checks.some(c => c.outcome === 'running' || c.outcome === 'missing');

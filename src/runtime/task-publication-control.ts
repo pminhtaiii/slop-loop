@@ -19,7 +19,7 @@ interface Pending {
   token: string;
   overlap?: string;
   approval?: Approval;
-  automaticHandoff?: boolean;
+  watchMode?: 'monitor' | 'supervised' | 'automatic';
   assertApplicable?: () => Promise<void>;
 }
 const previews = new WeakMap<ProjectLibrary, Map<string, Pending>>();
@@ -101,9 +101,10 @@ export async function publication({
       ensure(options.taskSetup !== false && options.localDelivery?.permitted());
       const offer = await readLocalDelivery(location, project);
       ensure(offer);
-      const automaticHandoff = !!options.watch?.handoff && !options.watch.monitorOnly;
+      const watchMode = options.watch?.monitorOnly ? 'monitor' : options.watch?.handoff ? 'automatic' : 'supervised';
+      const automaticHandoff = watchMode === 'automatic';
       if (intent === 'approve') {
-        if (!pending?.approval || pending.automaticHandoff !== automaticHandoff || binding !== pending.token || include) return { status: 'stale' };
+        if (!pending?.approval || pending.watchMode !== watchMode || binding !== pending.token || include) return { status: 'stale' };
         ensure(only(body, ['selection', 'taskId', 'intent', 'binding']));
         const approval = pending.approval;
         ensure(approval.selection === selection && approval.identity === project.identity && approval.receipt === digest(offer));
@@ -114,15 +115,20 @@ export async function publication({
           await pending.assertApplicable?.();
         });
         if (result.status === 'published')
-          startWatch(library, options, {
-            projectId: project.id,
-            identity: project.identity,
-            owner: location.owner,
-            taskId,
-            url: result.url,
-            target: approval.destination,
-            commit: approval.commit,
-          });
+          startWatch(
+            library,
+            options,
+            {
+              projectId: project.id,
+              identity: project.identity,
+              owner: location.owner,
+              taskId,
+              url: result.url,
+              target: approval.destination,
+              commit: approval.commit,
+            },
+            watchMode,
+          );
         return result;
       }
       if (intent !== 'draft') return { status: intent === 'local' || intent === 'takeover' ? intent : 'clarify' };
@@ -200,7 +206,7 @@ export async function publication({
       remember({
         token,
         ...(proof ? { assertApplicable: proof.assertApplicable } : {}),
-        automaticHandoff,
+        watchMode,
         approval: {
           selection,
           identity: project.identity,

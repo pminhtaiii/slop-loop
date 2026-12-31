@@ -25,6 +25,8 @@ export interface WatchRecord {
   phase: 'active' | 'stopped' | 'expired' | 'ended' | 'handoff' | 'approval' | 'rejected' | 'ambiguous';
   followUp: boolean;
   readOnly: boolean;
+  mode: 'monitor' | 'supervised' | 'automatic';
+  supervisedTip?: string;
   repair?: Record<string, unknown>;
   successor?: {
     commit: string;
@@ -64,11 +66,26 @@ function validIdentity(value: unknown): value is PullIdentity {
     typeof t.remote === 'string' &&
     [t.accountId, t.repositoryId].every(n => typeof n === 'number' && Number.isSafeInteger(n) && n > 0) &&
     [value.commit, t.baseTip].every(s => typeof s === 'string' && /^[a-f0-9]{40}$/u.test(s)) &&
-    ['private', 'public', 'internal'].includes(String(t.visibility))
+    typeof t.visibility === 'string' &&
+    ['private', 'public', 'internal'].includes(t.visibility)
   );
 }
-export function fresh(identity: PullIdentity, started: number, windowMs: number): WatchRecord {
-  return { identity, started, windowMs, phase: 'active', binding: randomUUID(), owner: '', observation: { status: 'watching' }, followUp: false, readOnly: false, history: [], rounds: 0 };
+export function fresh(identity: PullIdentity, started: number, windowMs: number, mode: WatchRecord['mode'] = 'monitor'): WatchRecord {
+  return {
+    supervisedTip: digest([identity.commit, identity.target.baseTip]),
+    mode,
+    identity,
+    started,
+    windowMs,
+    phase: 'active',
+    binding: randomUUID(),
+    owner: '',
+    observation: { status: 'watching' },
+    followUp: false,
+    readOnly: false,
+    history: [],
+    rounds: 0,
+  };
 }
 async function read(root: string, name: string): Promise<WatchRecord | undefined> {
   const bytes = await readRegular(root, name, limit);
@@ -80,10 +97,12 @@ async function read(root: string, name: string): Promise<WatchRecord | undefined
   const { checksum, ...record } = value;
   ensure(
     checksum === digest(record) &&
+      (record.supervisedTip === undefined || (typeof record.supervisedTip === 'string' && /^[a-f0-9]{64}$/u.test(record.supervisedTip))) &&
       typeof record.windowMs === 'number' &&
       typeof record.owner === 'string' &&
       typeof record.binding === 'string' &&
       typeof record.followUp === 'boolean' &&
+      (record.mode === undefined || record.mode === 'monitor' || record.mode === 'supervised' || record.mode === 'automatic') &&
       typeof record.readOnly === 'boolean' &&
       Array.isArray(record.history) &&
       record.history.every((item: unknown) => isObj(item) && typeof item.event === 'string' && Number.isSafeInteger(item.at) && (item.head === undefined || typeof item.head === 'string')) &&
@@ -91,7 +110,8 @@ async function read(root: string, name: string): Promise<WatchRecord | undefined
       typeof record.rounds === 'number' &&
       Number.isSafeInteger(record.rounds) &&
       record.rounds >= 0 &&
-      ['active', 'stopped', 'expired', 'ended', 'handoff', 'approval', 'rejected', 'ambiguous'].includes(String(record.phase)),
+      typeof record.phase === 'string' &&
+      ['active', 'stopped', 'expired', 'ended', 'handoff', 'approval', 'rejected', 'ambiguous'].includes(record.phase),
   );
   timing({ windowMs: record.windowMs });
   if (record.repair !== undefined) {
@@ -99,7 +119,8 @@ async function read(root: string, name: string): Promise<WatchRecord | undefined
     ensure(
       record.phase === 'approval' &&
         isObj(approval) &&
-        ['repair', 'commit', 'push'].includes(String(approval.stage)) &&
+        typeof approval.stage === 'string' &&
+        ['repair', 'commit', 'push'].includes(approval.stage) &&
         typeof approval.token === 'string' &&
         Array.isArray(approval.files) &&
         Array.isArray(approval.groups) &&
@@ -147,7 +168,8 @@ async function read(root: string, name: string): Promise<WatchRecord | undefined
             typeof r.finding === 'string' &&
             typeof r.version === 'string' &&
             (r.thread === undefined || typeof r.thread === 'string') &&
-            ['pending', 'confirmed', 'ambiguous'].includes(String(r.status)) &&
+            typeof r.status === 'string' &&
+            ['pending', 'confirmed', 'ambiguous'].includes(r.status) &&
             (r.kind === 'reply' ? typeof r.body === 'string' : r.kind === 'resolve' && typeof r.thread === 'string'),
         ),
     );
@@ -160,7 +182,8 @@ async function read(root: string, name: string): Promise<WatchRecord | undefined
         /^[0-9a-f]{64}$/u.test(r.id) &&
         [r.head, r.baseTip].every(s => typeof s === 'string' && /^[0-9a-f]{40}$/u.test(s)) &&
         typeof r.localOnly === 'boolean' &&
-        ['pending', 'confirmed', 'ambiguous'].includes(String(r.status)),
+        typeof r.status === 'string' &&
+        ['pending', 'confirmed', 'ambiguous'].includes(r.status),
     );
   }
   if (record.operation !== undefined) {
@@ -170,10 +193,13 @@ async function read(root: string, name: string): Promise<WatchRecord | undefined
         typeof op.id === 'string' &&
         typeof op.head === 'string' &&
         /^[a-f0-9]{40}$/u.test(op.head) &&
-        ['push', 'reply', 'resolve', 'ready'].includes(String(op.kind)) &&
-        ['pending', 'confirmed', 'ambiguous'].includes(String(op.status)),
+        typeof op.kind === 'string' &&
+        ['push', 'reply', 'resolve', 'ready'].includes(op.kind) &&
+        typeof op.status === 'string' &&
+        ['pending', 'confirmed', 'ambiguous'].includes(op.status),
     );
   }
+  record.mode ??= 'monitor';
   // The versioned host record and its content digest have been validated above.
   return record as unknown as WatchRecord;
 }

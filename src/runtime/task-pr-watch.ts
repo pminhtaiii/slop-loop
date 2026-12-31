@@ -3,7 +3,7 @@ import { settle, report, withdraw } from './task-pr-feedback.ts';
 /** Trusted host owns the polling window. The browser supplies only a command and a version. */
 import { randomUUID } from 'node:crypto';
 import type { ProjectLibrary, ProjectOptions } from './project-library.ts';
-import type { TaskLocation } from './task-state.ts';
+import { digest, type TaskLocation } from './task-state.ts';
 import { timing, currentPolicy } from './task-pr-policy.ts';
 import { inventory, type PullIdentity } from './task-pr-github.ts';
 import { assess } from './task-pr-checks.ts';
@@ -35,12 +35,13 @@ export function recoverWatches(library: ProjectLibrary, options: ProjectOptions,
   restoring.set(
     library,
     restore(options.directory, accept, identity => {
-      if (watches.get(library) === active) startWatch(library, options, identity, true);
+      if (watches.get(library) === active) startWatch(library, options, identity);
     }).catch(() => undefined),
   );
 }
 
-export function startWatch(library: ProjectLibrary, options: ProjectOptions, identity: PullIdentity, restarting = false): void {
+export function startWatch(library: ProjectLibrary, options: ProjectOptions, identity: PullIdentity, mode?: WatchRecord['mode']): void {
+  const restarting = mode === undefined;
   const active = watches.get(library) ?? new Map<string, Watch>();
   watches.set(library, active);
   const key = watchName(identity);
@@ -59,6 +60,12 @@ export function startWatch(library: ProjectLibrary, options: ProjectOptions, ide
   function binding(record: WatchRecord) {
     return library.taskReceipt(key, identity.taskId, record.binding);
   }
+  function monitoring(record: WatchRecord) {
+    return record.mode === 'monitor' || !!settings?.monitorOnly;
+  }
+  function held(record: WatchRecord) {
+    return record.readOnly || !record.supervisedTip;
+  }
   function present(record: WatchRecord) {
     const phase = record.phase;
     const feedback = report(record);
@@ -75,13 +82,14 @@ export function startWatch(library: ProjectLibrary, options: ProjectOptions, ide
       ...observation,
       ...feedback,
       promotion: record.followUp ? undefined : (record.ready?.status ?? (phase === 'handoff' ? 'external' : undefined)),
-      automaticHandoff: !!settings?.handoff && !settings.monitorOnly && !record.followUp && !record.readOnly && phase === 'active',
+      automaticHandoff: record.mode === 'automatic' && !!settings?.handoff && !monitoring(record) && !record.followUp && !held(record) && phase === 'active',
       localOnly: terminal && !record.followUp && record.ready?.localOnly === true,
       repair: record.owner === owner ? record.repair : undefined,
       history: record.history.map(({ event, at }) => ({ event, at })),
-      canRepair: !!settings?.repair && !!settings.reconcile && record.owner === owner && !record.readOnly && record.rounds < 3 && phase === 'active',
+      canRepair: !monitoring(record) && !!settings?.repair && !!settings.reconcile && record.owner === owner && !held(record) && record.rounds < 3 && phase === 'active',
       windowMs: record.windowMs,
       readOnly: record.readOnly,
+      tipChanged: !record.supervisedTip,
       binding: binding(record),
       rounds: record.rounds,
       followUp: record.followUp,
@@ -107,17 +115,36 @@ export function startWatch(library: ProjectLibrary, options: ProjectOptions, ide
     try {
       if (options.taskSetup !== false && options.localDelivery?.permitted()) {
         const data = await inventory(host, identity, record.followUp || includeReady);
+        if (data.status === 'superseded') delete record.supervisedTip;
         if (data.status === 'complete') {
+          const tip = digest([data.head, data.baseTip]);
+          const push = record.operation;
+          // Only a pending Studio push may advance the approved head without an explicit resume.
+          const successor =
+            push?.kind === 'push' &&
+            push.status === 'pending' &&
+            push.head === data.head &&
+            record.successor?.commit === data.head &&
+            record.supervisedTip === digest([record.successor.parent, data.baseTip]);
+          if (tip !== record.supervisedTip && !successor) delete record.supervisedTip;
           const target = { ...identity.target, baseTip: data.baseTip };
-          const policy = currentPolicy(settings?.ownerPolicy?.(identity.projectId, target), target);
-          next = investigate(data, assess(data, policy), identity, settings, previous, now() < record.started + record.windowMs ? decision : undefined);
+          const policy = currentPolicy(settings?.ownerPolicy?.(identity.projectId, structuredClone(target)), target);
+          next = investigate(
+            data,
+            assess(data, policy),
+            identity,
+            monitoring(record) ? { ...settings, monitorOnly: true } : settings,
+            previous,
+            record.supervisedTip && now() < record.started + record.windowMs ? decision : undefined,
+          );
           next.draft = data.draft;
           next.mergeable = data.mergeable;
         } else next = { status: data.status };
         const operation = record.operation;
         if (operation?.status === 'pending' && data.status !== 'superseded') {
-          const outcome = await settings?.reconcile?.(identity, operation);
+          const outcome = await settings?.reconcile?.(structuredClone(identity), structuredClone(operation));
           operation.status = outcome === 'confirmed' && (operation.kind !== 'push' || (data.status === 'complete' && data.head === operation.head)) ? 'confirmed' : 'ambiguous';
+          if (operation.kind === 'push' && operation.status === 'confirmed' && record.supervisedTip && data.status === 'complete') record.supervisedTip = digest([data.head, data.baseTip]);
           note(operation.status);
         }
       }
@@ -130,7 +157,8 @@ export function startWatch(library: ProjectLibrary, options: ProjectOptions, ide
       return;
     }
     if (now() >= record.started + record.windowMs) {
-      if (next.head) record.observation = next;
+      record.observation = next;
+      withdraw(record, true);
       record.phase = 'expired';
       note('expired');
       return;
@@ -138,8 +166,63 @@ export function startWatch(library: ProjectLibrary, options: ProjectOptions, ide
     if (next.status === 'ended' || next.status === 'handoff') record.phase = next.status;
     if (previous.head !== next.head || previous.baseTip !== next.baseTip || previous.status !== next.status) note(String(next.status));
     record.observation = next;
-    withdraw(record, settings?.monitorOnly === true);
+    withdraw(record, !record.supervisedTip || monitoring(record));
     report(record);
+  }
+  async function executeCommand(record: WatchRecord, action: Command | Decision | RepairCommand, checkpoint: (record: WatchRecord) => Promise<void>): Promise<'stale' | 'handled' | 'refresh'> {
+    if (monitoring(record) && ('repair' in action || 'resolution' in action)) {
+      return 'stale';
+    }
+    if ('repair' in action) {
+      if (
+        binding(record) !== action.binding ||
+        record.owner !== owner ||
+        held(record) ||
+        (action.repair === 'repair-preview' ? record.phase !== 'active' : record.phase !== 'approval' || !record.repair)
+      ) {
+        return 'stale';
+      }
+      await repair(record, action, options, observe, checkpoint, prepared, () => !closed);
+      return 'handled';
+    }
+    if ('resolution' in action) {
+      if (record.phase !== 'active' || held(record) || record.owner !== owner) {
+        return 'stale';
+      }
+      await observe(record, action);
+      return 'handled';
+    }
+    const { intent } = action;
+    if (
+      binding(record) !== action.binding ||
+      record.phase === 'ended' ||
+      record.phase === 'ambiguous' ||
+      (intent === 'watch-stop' && record.phase !== 'active') ||
+      (intent === 'watch-follow-up' && record.phase !== 'handoff') ||
+      (intent === 'watch-resume' && !(record.phase === 'active' && held(record)) && !['stopped', 'expired', 'approval', 'rejected'].includes(record.phase))
+    ) {
+      return 'stale';
+    }
+    if (intent !== 'watch-stop' && settings?.taskHold?.(identity.taskId)) {
+      return 'stale';
+    }
+    delete prepared.candidate;
+    delete record.repair;
+    record.history.push({ event: intent, at: now() });
+    record.readOnly = true;
+    if (intent === 'watch-stop') {
+      withdraw(record, true);
+      record.phase = 'stopped';
+      return 'handled';
+    }
+    if (intent === 'watch-follow-up') {
+      withdraw(record, true);
+      record.followUp = true;
+    }
+    record.started = now();
+    record.windowMs = windowMs;
+    record.phase = 'active';
+    return 'refresh';
   }
   async function update(action: 'initial' | 'poll' | Command | Decision | RepairCommand): Promise<Record<string, unknown>> {
     let stale = false;
@@ -151,68 +234,23 @@ export function startWatch(library: ProjectLibrary, options: ProjectOptions, ide
         if (action === 'poll' && (record.owner !== owner || record.phase !== 'active')) return;
         if (action === 'initial' && record.phase !== 'active') return;
         if (action === 'initial' && restarting) record.readOnly = true;
+
         if (typeof action !== 'string') {
-          if ('repair' in action) {
-            if (
-              binding(record) !== action.binding ||
-              record.owner !== owner ||
-              record.readOnly ||
-              (action.repair === 'repair-preview' ? record.phase !== 'active' : record.phase !== 'approval' || !record.repair)
-            ) {
-              stale = true;
-              return;
-            }
-            await repair(record, action, options, observe, checkpoint, prepared, () => !closed);
-            return record;
-          }
-          if ('resolution' in action) {
-            if (record.phase !== 'active' || record.readOnly || record.owner !== owner) {
-              stale = true;
-              return;
-            }
-            await observe(record, action);
-            return closed ? undefined : record;
-          }
-          const { intent } = action;
-          if (
-            binding(record) !== action.binding ||
-            record.phase === 'ended' ||
-            record.phase === 'ambiguous' ||
-            (intent === 'watch-stop' && record.phase !== 'active') ||
-            (intent === 'watch-follow-up' && record.phase !== 'handoff') ||
-            (intent === 'watch-resume' && !(record.phase === 'active' && record.readOnly) && !['stopped', 'expired', 'approval', 'rejected'].includes(record.phase))
-          ) {
+          const verdict = await executeCommand(record, action, checkpoint);
+          if (verdict === 'stale') {
             stale = true;
             return;
           }
-          if (intent !== 'watch-stop' && settings?.taskHold?.(identity.taskId)) {
-            stale = true;
-            return;
-          }
-          delete prepared.candidate;
-          delete record.repair;
-          record.history.push({ event: intent, at: now() });
-          record.readOnly = true;
-          if (intent === 'watch-stop') {
-            withdraw(record, true);
-            record.phase = 'stopped';
-            return record;
-          }
-          if (intent === 'watch-follow-up') {
-            withdraw(record, true);
-            record.followUp = true;
-          }
-          record.started = now();
-          record.windowMs = windowMs;
-          record.phase = 'active';
+          if (verdict === 'handled') return closed ? undefined : record;
         }
+        const prior = record.observation;
         record.owner = owner;
         await observe(record, undefined, record.ready?.status === 'pending');
         const permitted = () =>
           !closed &&
           record.phase === 'active' &&
-          !record.readOnly &&
-          !settings?.monitorOnly &&
+          !held(record) &&
+          !monitoring(record) &&
           !settings?.taskHold?.(identity.taskId) &&
           options.taskSetup !== false &&
           !!options.localDelivery?.permitted() &&
@@ -221,14 +259,20 @@ export function startWatch(library: ProjectLibrary, options: ProjectOptions, ide
           await settle(
             record,
             settings?.conversations,
-            () => action === 'poll' && !record.followUp && permitted(),
+            () => action === 'poll' && permitted(),
             checkpoint,
             () => observe(record),
           );
         if ((settings?.handoff || record.ready?.status === 'pending') && (typeof action === 'string' || record.followUp))
           await handoff(record, settings ?? {}, permitted, checkpoint, ready => observe(record, undefined, ready));
         // Only fresh, complete evidence on explicit resume releases the restart hold.
-        if (typeof action !== 'string' && record.phase === 'active' && typeof record.observation.head === 'string') record.readOnly = false;
+        if (typeof action !== 'string' && record.phase === 'active') {
+          const { head, baseTip } = record.observation;
+          if (typeof head === 'string' && typeof baseTip === 'string' && (record.supervisedTip || (prior.head === head && prior.baseTip === baseTip))) {
+            record.supervisedTip = digest([head, baseTip]);
+            record.readOnly = false;
+          }
+        }
         return closed ? undefined : record;
       });
       if (!saved) return { ...summary, status: 'held' };
@@ -268,7 +312,7 @@ export function startWatch(library: ProjectLibrary, options: ProjectOptions, ide
   async function initialize() {
     // Publish the durable identity before any remote observation can be interrupted.
     if (!restarting) {
-      const saved = await transition(options.directory, identity, async existing => (existing ? undefined : fresh(identity, now(), windowMs)));
+      const saved = await transition(options.directory, identity, async existing => (existing ? undefined : fresh(identity, now(), windowMs, mode)));
       if (!saved) {
         unavailable = true;
         return;
