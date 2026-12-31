@@ -35,10 +35,15 @@ try {
         continue;
       }
       if (mode === 'live') {
+        const assignments = feed.getByText('Assignments', { exact: true });
+        await assignments.waitFor();
+        assert.doesNotMatch(await feed.innerText(), /System|Investigator/i);
+        await assignments.press('Enter');
         await feed
           .getByText(/Investigator/i)
           .first()
           .waitFor();
+        await assignments.press('Enter');
         f.release.resolve();
         await feed.locator('[data-preview]').waitFor();
         f.finish.resolve();

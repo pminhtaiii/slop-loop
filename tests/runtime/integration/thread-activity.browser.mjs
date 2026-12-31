@@ -23,10 +23,14 @@ async function journey(options, check) {
     await p.press('#prompt', 'Enter');
     const response = await events;
     assert.equal(response.status(), 200);
-    await see(/Assigned to Investigator/);
-    assert.match(await thread.innerText(), /System[\s\S]*Investigator.*Investigate the reported bug/);
-    assert.doesNotMatch(await thread.innerText(), /Coder|Reviewer/);
     await see('Reading file…');
+    assert.doesNotMatch(await thread.innerText(), /System|Investigator|Assigned to/);
+    const assignments = thread.getByText('Assignments', { exact: true });
+    await assignments.press('Enter');
+    await see(/Assigned to Investigator/);
+    assert.match(await thread.innerText(), /Investigator.*Investigate the reported bug/);
+    assert.doesNotMatch(await thread.innerText(), /Coder|Reviewer/);
+    await assignments.press('Enter');
     await check({ f, p, thread, see, cursors, response });
     assert.deepEqual(f.effects, ['/api/experiments']);
   } catch (error) {
@@ -45,6 +49,7 @@ try {
     const replay = p.waitForRequest(r => r.url() === response.url());
     await p.locator('#history button').first().click();
     await replay;
+    await thread.getByText('Assignments', { exact: true }).press('Enter');
     await see(/Address the review findings/);
     assert.ok(Number(cursors.at(-1)) > 0);
     const text = await thread.innerText();
@@ -72,7 +77,9 @@ try {
     await see(/Tool failed: Running check/);
     await see(/Ended without completion/);
     assert.doesNotMatch(await thread.innerText(), /Reviewer|Coder/);
-    assert.equal(await thread.locator('details').getAttribute('open'), null);
+    assert.equal(await thread.locator('details[open]').count(), 0);
+    await thread.getByText('Assignments', { exact: true }).press('Enter');
+    assert.doesNotMatch(await thread.innerText(), /Reviewer|Coder/);
     console.log('PASS Chrome mobile: unsupported stop, visible failure, no speculative Reviewer.');
   });
   for (const outcome of ['completed', 'unknown']) {
