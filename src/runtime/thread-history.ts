@@ -20,12 +20,28 @@ $('close').onclick = dismiss;
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && small.matches) dismiss();
 });
+function showWork(t) {
+  if (t.working) {
+    t.icon.setAttribute('role', 'img');
+    t.icon.setAttribute('aria-label', tr('Working', 'Đang xử lý'));
+  } else {
+    t.icon.removeAttribute('role');
+    t.icon.removeAttribute('aria-label');
+  }
+}
+function setWorking(t, active) {
+  if (!t || t.controller.signal.aborted || t.working === active) return;
+  t.working = active;
+  showWork(t);
+}
 function recent() {
   const term = $('find').value.trim().toLocaleLowerCase();
   $('history').replaceChildren();
   for (const t of threads) {
     if (!t.title.toLocaleLowerCase().includes(term)&&!t.issueTitle?.toLocaleLowerCase().includes(term)) continue;
-    const b = el('button', t.title);
+    const b = el('button');
+    b.append(t.icon, el('span', t.title, 'thread-title'));
+    showWork(t);
     b.title = t.title;
     if (t === current) b.setAttribute('aria-current', 'page');
     b.onclick = () => openThread(t);
@@ -65,7 +81,7 @@ function createThread(title) {
     victim.controller.abort();
     threads.splice(threads.indexOf(victim), 1);
   }
-  const t = { title, project, view: el('article'), controller: new AbortController() };
+  const t = { title, project, view: el('article'), icon: el('span', null, 'thread-icon'), controller: new AbortController() };
   threads.unshift(t);
   openThread(t);
   return t;

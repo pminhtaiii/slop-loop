@@ -19,7 +19,14 @@ svg{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:1.7;stroke
 label,footer,.actions,small,summary,header button,header select,a{font-size:13px;color:var(--dim)}
 label{margin:22px 9px 6px}
 nav{flex:1;margin:10px 0 22px}
-nav button{width:100%;text-align:left;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+nav button{width:100%;text-align:left}
+.thread-title{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.thread-icon{flex:none;width:16px;height:16px;display:grid;place-items:center;color:var(--dim)}
+.thread-icon::before{content:"";width:12px;height:9px;border:1.4px solid currentColor;border-radius:4px 4px 4px 1px}
+.thread-icon[role=img]{width:13px;height:13px;margin:0 1.5px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;color:var(--ink);animation:thread-spin 1s linear infinite}
+.thread-icon[role=img]::before{content:none}
+@keyframes thread-spin{to{transform:rotate(1turn)}}
+@media(prefers-reduced-motion:reduce){.thread-icon[role=img]{animation:none}}
 a{padding:8px}
 main{flex:1}
 header{padding:10px 14px}

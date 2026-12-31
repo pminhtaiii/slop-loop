@@ -101,6 +101,16 @@ export const threadClient = String.raw`
     $('token').focus();
   };
   async function request(path, body, signal) {
+    // A status read may follow a terminal event. It never means work has resumed.
+    const owner = body && body.action !== 'status' && threads.find(t => t.controller.signal === signal);
+    setWorking(owner, true);
+    try {
+      return await sendRequest(path, body, signal);
+    } finally {
+      setWorking(owner, false);
+    }
+  }
+  async function sendRequest(path, body, signal) {
     const response = await fetch('/api/' + path, {
       headers: { 'x-operator-token': token, 'x-studio-thread': '1', 'content-type': 'application/json' },
       ...(body ? { method: 'POST', body: JSON.stringify(body) } : {}),
