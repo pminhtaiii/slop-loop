@@ -38,6 +38,7 @@ export interface WatchRecord {
     findings: { withdrawn?: boolean; id: string; version: string; thread?: string; file: string; reason: string }[];
   };
   conversations?: ConversationReceipt[];
+  ready?: { id: string; head: string; baseTip: string; status: 'pending' | 'confirmed' | 'ambiguous'; localOnly: boolean };
   rounds: number;
   history: { event: string; at: number; head?: string }[];
   operation?: { kind: 'push' | 'reply' | 'resolve' | 'ready'; id: string; head: string; status: 'pending' | 'confirmed' | 'ambiguous' };
@@ -149,6 +150,17 @@ async function read(root: string, name: string): Promise<WatchRecord | undefined
             ['pending', 'confirmed', 'ambiguous'].includes(String(r.status)) &&
             (r.kind === 'reply' ? typeof r.body === 'string' : r.kind === 'resolve' && typeof r.thread === 'string'),
         ),
+    );
+  }
+  if (record.ready !== undefined) {
+    const r = record.ready;
+    ensure(
+      isObj(r) &&
+        typeof r.id === 'string' &&
+        /^[0-9a-f]{64}$/u.test(r.id) &&
+        [r.head, r.baseTip].every(s => typeof s === 'string' && /^[0-9a-f]{40}$/u.test(s)) &&
+        typeof r.localOnly === 'boolean' &&
+        ['pending', 'confirmed', 'ambiguous'].includes(String(r.status)),
     );
   }
   if (record.operation !== undefined) {

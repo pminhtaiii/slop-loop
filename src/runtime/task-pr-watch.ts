@@ -1,3 +1,4 @@
+import { handoff } from './task-pr-handoff.ts';
 import { settle, report, withdraw } from './task-pr-feedback.ts';
 /** Trusted host owns the polling window. The browser supplies only a command and a version. */
 import { randomUUID } from 'node:crypto';
@@ -61,11 +62,21 @@ export function startWatch(library: ProjectLibrary, options: ProjectOptions, ide
   function present(record: WatchRecord) {
     const phase = record.phase;
     const feedback = report(record);
-    const observation = phase === 'active' ? record.observation : phase === 'expired' ? expired(record.observation) : { status: phase };
+    const terminal = phase === 'handoff' || (phase === 'ambiguous' && record.ready?.status === 'ambiguous');
+    const observation = terminal
+      ? { ...record.observation, status: phase, checkStatus: record.observation.status }
+      : phase === 'active'
+        ? record.observation
+        : phase === 'expired'
+          ? expired(record.observation)
+          : { status: phase };
     return {
       ...summary,
       ...observation,
       ...feedback,
+      promotion: record.followUp ? undefined : (record.ready?.status ?? (phase === 'handoff' ? 'external' : undefined)),
+      automaticHandoff: !!settings?.handoff && !settings.monitorOnly && !record.followUp && !record.readOnly && phase === 'active',
+      localOnly: terminal && !record.followUp && record.ready?.localOnly === true,
       repair: record.owner === owner ? record.repair : undefined,
       history: record.history.map(({ event, at }) => ({ event, at })),
       canRepair: !!settings?.repair && !!settings.reconcile && record.owner === owner && !record.readOnly && record.rounds < 3 && phase === 'active',
@@ -77,7 +88,7 @@ export function startWatch(library: ProjectLibrary, options: ProjectOptions, ide
       operation: record.operation?.status,
     };
   }
-  async function observe(record: WatchRecord, decision?: Decision) {
+  async function observe(record: WatchRecord, decision?: Decision, includeReady = false) {
     const at = now();
     const previous = record.observation;
     const note = (event: string) => record.history.push({ event, at, ...(typeof previous.head === 'string' ? { head: previous.head } : {}) });
@@ -95,11 +106,13 @@ export function startWatch(library: ProjectLibrary, options: ProjectOptions, ide
     let next: Record<string, unknown> = { status: 'held' };
     try {
       if (options.taskSetup !== false && options.localDelivery?.permitted()) {
-        const data = await inventory(host, identity, record.followUp);
+        const data = await inventory(host, identity, record.followUp || includeReady);
         if (data.status === 'complete') {
           const target = { ...identity.target, baseTip: data.baseTip };
           const policy = currentPolicy(settings?.ownerPolicy?.(identity.projectId, target), target);
           next = investigate(data, assess(data, policy), identity, settings, previous, now() < record.started + record.windowMs ? decision : undefined);
+          next.draft = data.draft;
+          next.mergeable = data.mergeable;
         } else next = { status: data.status };
         const operation = record.operation;
         if (operation?.status === 'pending' && data.status !== 'superseded') {
@@ -185,31 +198,35 @@ export function startWatch(library: ProjectLibrary, options: ProjectOptions, ide
             record.phase = 'stopped';
             return record;
           }
-          if (intent === 'watch-follow-up') record.followUp = true;
+          if (intent === 'watch-follow-up') {
+            withdraw(record, true);
+            record.followUp = true;
+          }
           record.started = now();
           record.windowMs = windowMs;
           record.phase = 'active';
         }
         record.owner = owner;
-        await observe(record);
-        if (action === 'poll' || action === 'initial')
+        await observe(record, undefined, record.ready?.status === 'pending');
+        const permitted = () =>
+          !closed &&
+          record.phase === 'active' &&
+          !record.readOnly &&
+          !settings?.monitorOnly &&
+          !settings?.taskHold?.(identity.taskId) &&
+          options.taskSetup !== false &&
+          !!options.localDelivery?.permitted() &&
+          now() < record.started + record.windowMs;
+        if (typeof action === 'string' && record.ready?.status !== 'pending')
           await settle(
             record,
             settings?.conversations,
-            () =>
-              action === 'poll' &&
-              !closed &&
-              !record.readOnly &&
-              record.phase === 'active' &&
-              !record.followUp &&
-              !settings?.monitorOnly &&
-              !settings?.taskHold?.(identity.taskId) &&
-              options.taskSetup !== false &&
-              !!options.localDelivery?.permitted() &&
-              now() < record.started + record.windowMs,
+            () => action === 'poll' && !record.followUp && permitted(),
             checkpoint,
             () => observe(record),
           );
+        if ((settings?.handoff || record.ready?.status === 'pending') && (typeof action === 'string' || record.followUp))
+          await handoff(record, settings ?? {}, permitted, checkpoint, ready => observe(record, undefined, ready));
         // Only fresh, complete evidence on explicit resume releases the restart hold.
         if (typeof action !== 'string' && record.phase === 'active' && typeof record.observation.head === 'string') record.readOnly = false;
         return closed ? undefined : record;

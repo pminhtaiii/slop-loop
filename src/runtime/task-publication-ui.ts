@@ -1,3 +1,4 @@
+import { HANDOFF_UI } from './task-pr-handoff-ui.ts';
 /** Unified Chat offers one combined push and draft decision. Never infer publication approval from prose. */
 import { CORRECTION_UI } from './task-pr-repair-ui.ts';
 export const PUBLICATION_UI = String.raw`
@@ -49,6 +50,7 @@ function publicationQuestion(panel,taskId,instruction,post,current){
             'superseded':tr('Revision changed. Waiting for current checks.','Phiên bản đã thay đổi. Đang chờ kiểm tra mới.')
           };
           watch.replaceChildren(el('p',labels[state.status]||tr('Check evidence unavailable.','Chưa có kết quả kiểm tra.')));
+          ${HANDOFF_UI}
           if(state.head)watch.append(el('code',state.head));
           if(state.source)watch.append(el('p',tr('Owner policy · ','Chính sách chủ dự án · ')+state.source+' v'+state.version));
           for(const check of state.checks||[])watch.append(el('p',check.name+' · '+check.state+' · '+check.outcome+(check.required?tr(' · required',' · bắt buộc'):tr(' · optional',' · tùy chọn'))));
@@ -65,7 +67,7 @@ function publicationQuestion(panel,taskId,instruction,post,current){
             watch.append(el('p',finding.summary));
             if(finding.reason)watch.append(el('p',finding.reason));
             if(finding.disposition)watch.append(el('p',finding.author+' · '+finding.disposition));
-            else if(!state.readOnly&&finding.binding&&state.status!=='expired'){
+            else if(!state.readOnly&&finding.binding&&!['expired','ambiguous','handoff'].includes(state.status)){
               for(const resolution of ['accept','decline']){
                 const action=resolution==='accept'?tr('Accept ','Chấp nhận '):tr('Decline ','Từ chối ');
                 const label=action+finding.author+tr(' request',' yêu cầu');
@@ -171,6 +173,7 @@ function publicationQuestion(panel,taskId,instruction,post,current){
     }));
     question.append(review);
     if(ready){
+      if(value.automaticHandoff)question.append(el('p',tr('Studio will mark the draft ready once verification, checks and review pass.','Studio sẽ chuyển PR nháp sang trạng thái sẵn sàng sau khi xác minh, kiểm tra và đánh giá đạt yêu cầu.')));
       const approve=button('Push and open draft PR','Đẩy nhánh và mở PR nháp',()=>publish(value));
       review.oninput=()=>{approve.disabled=true;};
       question.append(approve,button('Keep local','Giữ ở máy',()=>preview({intent:'local',binding:value.binding})));

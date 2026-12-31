@@ -1,3 +1,4 @@
+import type { HandoffHost } from './task-pr-handoff.ts';
 import type { ConversationHost } from './task-pr-feedback.ts';
 import type { PullIdentity } from './task-pr-github.ts';
 import type { WatchRecord } from './task-pr-store.ts';
@@ -26,6 +27,7 @@ export interface OwnerPolicy {
 }
 
 export interface WatchOptions {
+  readonly handoff?: HandoffHost;
   readonly conversations?: ConversationHost;
   readonly repair?: RepairHost;
   readonly monitorOnly?: boolean;

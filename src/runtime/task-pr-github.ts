@@ -46,7 +46,7 @@ async function inspect(host: PublicationHost, identity: PullIdentity) {
   const head = sha(pull.head.sha),
     baseTip = sha(pull.base.sha);
   ensure(confirmedLink({ ...pull, state: 'open', draft: true }, { ...target, baseTip }, head) === url);
-  return { head, baseTip, closed: pull.state === 'closed', draft: pull.draft };
+  return { head, baseTip, closed: pull.state === 'closed', draft: pull.draft, mergeable: pull.mergeable };
 }
 
 async function pages(host: PublicationHost, path: string, field?: string): Promise<Record<string, unknown>[]> {
@@ -119,6 +119,8 @@ async function requirements(host: PublicationHost, target: GitHubTarget, baseTip
 }
 
 export interface Inventory {
+  readonly draft: boolean;
+  readonly mergeable: boolean;
   readonly findings: Feedback[] | undefined;
   readonly status: 'complete';
   readonly head: string;
@@ -150,5 +152,5 @@ export async function inventory(host: PublicationHost, identity: PullIdentity, f
   if (last.closed) return { status: 'ended' } as const;
   if (!last.draft && !followUp) return { status: 'handoff' };
   if (first.draft !== last.draft || head !== last.head || baseTip !== last.baseTip) return { status: 'superseded' } as const;
-  return { status: 'complete', head, baseTip, required, workflows, runs, statuses, findings } as const;
+  return { status: 'complete', head, baseTip, required, workflows, runs, statuses, findings, draft: last.draft, mergeable: first.mergeable === true && last.mergeable === true } as const;
 }

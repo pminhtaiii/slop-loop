@@ -19,6 +19,7 @@ interface Pending {
   token: string;
   overlap?: string;
   approval?: Approval;
+  automaticHandoff?: boolean;
   assertApplicable?: () => Promise<void>;
 }
 const previews = new WeakMap<ProjectLibrary, Map<string, Pending>>();
@@ -100,8 +101,9 @@ export async function publication({
       ensure(options.taskSetup !== false && options.localDelivery?.permitted());
       const offer = await readLocalDelivery(location, project);
       ensure(offer);
+      const automaticHandoff = !!options.watch?.handoff && !options.watch.monitorOnly;
       if (intent === 'approve') {
-        if (!pending?.approval || binding !== pending.token || include) return { status: 'stale' };
+        if (!pending?.approval || pending.automaticHandoff !== automaticHandoff || binding !== pending.token || include) return { status: 'stale' };
         ensure(only(body, ['selection', 'taskId', 'intent', 'binding']));
         const approval = pending.approval;
         ensure(approval.selection === selection && approval.identity === project.identity && approval.receipt === digest(offer));
@@ -185,6 +187,7 @@ export async function publication({
           description ?? 'Verified repair. ' + (verification ?? offer).passed + ' checks passed, ' + (verification ?? offer).failed + ' unrelated failures. Standards and Spec reviews passed.',
         taskId,
         draft: true,
+        automaticHandoff,
         checks: offer.checks,
         passed: offer.passed,
         failed: offer.failed,
@@ -197,6 +200,7 @@ export async function publication({
       remember({
         token,
         ...(proof ? { assertApplicable: proof.assertApplicable } : {}),
+        automaticHandoff,
         approval: {
           selection,
           identity: project.identity,
