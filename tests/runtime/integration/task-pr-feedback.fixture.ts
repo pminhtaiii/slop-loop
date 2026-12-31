@@ -78,6 +78,8 @@ export async function feedbackFixture(): Promise<FeedbackFixture> {
     html_url: 'https://github.com/team/demo/pull/17',
     user,
     head: { ref: state.head, sha: state.sha, repo },
+    base: { ref: 'main', sha: baseTip, repo },
+    draft: true,
     state: 'open',
     mergeable: true,
   });
