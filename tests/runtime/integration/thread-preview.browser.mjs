@@ -30,7 +30,14 @@ try {
       f.release.resolve();
       if (mode === 'live') {
         await see('I will inspect');
-        assert.match(await thread.innerText(), /Investigator · Draft · I will inspect/);
+        const draft = await thread.innerText();
+        assert.match(draft, /Draft · I will inspect/);
+        assert.equal(draft.match(/Draft/g)?.length, 1);
+        assert.doesNotMatch(draft, /Investigator|System/);
+        const assignments = thread.getByText('Assignments', { exact: true });
+        await assignments.press('Enter');
+        await see(/Assigned to Investigator/);
+        await assignments.press('Enter');
         assert.equal(f.metrics.settles, 0);
 
         if (scenario === 'reconnect') {
@@ -56,7 +63,7 @@ try {
       else assert.match(text, /Specialist turn interrupted/);
       assert.deepEqual(f.effects, ['/api/experiments']);
       assert.deepEqual(f.stopped, scenario === 'cancel' ? ['task1'] : []);
-      assert.doesNotMatch(text, /Draft|private-|controlled-test-key/);
+      assert.doesNotMatch(text, /Draft|private-|controlled-test-key|Investigator|System/);
       assert.deepEqual(f.metrics, { calls: 1, settles: 1 });
       console.log('PASS Chrome specialist turn', scenario);
     } catch (e) {

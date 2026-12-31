@@ -10,7 +10,7 @@ function observeThread(t, id, status) {
   const started = performance.now();
   const live = append(t, el('div', '', 'live'));
   const operation = el('span'), elapsed = el('span');
-  let working = '', investigation;
+  let working = '', assignments;
   live.append(operation, elapsed);
   const update = () => {
     operation.textContent = working || status.textContent || tr('Working…', 'Đang xử lý…');
@@ -107,23 +107,21 @@ function observeThread(t, id, status) {
           status.textContent = tr('Retrieving repository evidence…', 'Đang tìm bằng chứng trong kho mã…');
         if ((ev.stage === 'experiment_started' || ev.stage === 'resumed') && !stop.parentNode) control();
         if (ev.stage === 'tool') record(d);
-        if (ev.stage === 'confirmed_transition' && d.experimentId && d.role === 'runtime') {
-          if (['Investigation finished; recorded baseline evidence.', 'A fix plan was proposed.'].includes(ev.summary)) {
-            if (!investigation) {
-              investigation = append(t, el('details', '', 'trace'));
-              investigation.append(el('summary', tr('Investigation', 'Điều tra')));
+        if (ev.stage === 'confirmed_transition' && d.experimentId && d.role === 'runtime' && d.confirmedOutcome === true) {
+          if (['assignment_start', 'handoff', 'tool_phase'].includes(d.transition)) {
+            if (!assignments) {
+              assignments = append(t, el('details', '', 'trace'));
+              assignments.append(el('summary', tr('Assignments', 'Phân công')));
             }
-            investigation.append(el('p', ev.summary));
+            assignments.append(el('p', ev.summary));
             return;
           }
-          fold = null;
-          const line = append(t, el('p', '', 'subtle'));
-          line.append(el('strong', tr('System', 'Hệ thống')), ' · ' + ev.summary);
+          // Keep failures, revisions and decisions visible alongside the conversation.
+          append(t, el('p', ev.summary, 'subtle'));
         }
         if (ev.stage === 'commentary' && d.experimentId) {
           fold = null;
-          const line = append(t, el('p', '', 'talk'));
-          line.append(el('strong', d.speaker), ' · ' + ev.summary);
+          append(t, el('p', ev.summary, 'talk'));
         }
         const check = /^(baseline|verification)_(\d+)_(preparing|validating|pass|fail|error|timeout|not-run)$/.exec(
           ev.stage,
