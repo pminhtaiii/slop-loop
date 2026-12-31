@@ -10,6 +10,7 @@ import type { Push, PushOutcome } from './task-publication-push.ts';
 import { admitRepository } from './task-admission.ts';
 import { githubHost } from './task-publication-cli.ts';
 import { githubTarget, localTarget } from './task-publication-destination.ts';
+import { confirmedLink } from './task-publication-confirm.ts';
 export interface RepairCommand {
   repair: 'repair-preview' | 'repair-approve' | 'repair-decline' | 'repair-commit' | 'repair-push';
   binding: string;
@@ -70,6 +71,7 @@ export async function repair(
     record.history.push({ at: now(), event: 'declined' });
     return;
   }
+  let unsentPush = false;
   try {
     const { identity } = record;
     const { project, location } = command;
@@ -107,9 +109,8 @@ export async function repair(
           branch.commit.sha === original.head &&
           isObj(pull) &&
           pull.mergeable === true &&
-          pull.state === 'open' &&
-          isObj(pull.head) &&
-          pull.head.sha === original.head,
+          pull.draft === !record.followUp &&
+          confirmedLink({ ...pull, draft: true }, destination, original.head) === identity.url,
       );
     }
     await observe(record);
@@ -190,10 +191,12 @@ export async function repair(
     delete session.candidate;
     record.phase = 'active';
     record.operation = { kind: 'push', id: digest([record.identity, candidate.commit, record.rounds]), head: candidate.commit, status: 'pending' };
+    unsentPush = true;
     note('push approved');
     await checkpoint(record);
     await target();
     await permitted();
+    unsentPush = false;
     const outcome = await host.push({ common, commit: candidate.commit, repository: fresh.repository, head: fresh.branch, expected: fresh.head }).catch(() => 'unknown');
     if (outcome === 'rejected') {
       delete record.operation;
@@ -212,6 +215,11 @@ export async function repair(
     note(record.operation.status);
   } catch {
     delete session.candidate;
+    // A preflight refusal after the checkpoint is known not to have reached the remote.
+    if (unsentPush) {
+      delete record.operation;
+      delete record.successor;
+    }
     record.phase = record.operation?.status === 'pending' ? 'ambiguous' : 'stopped';
     record.history.push({ event: 'correction held', at: now() });
   }

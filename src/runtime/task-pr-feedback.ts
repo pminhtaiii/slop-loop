@@ -57,6 +57,13 @@ export function withdraw(record: WatchRecord, all = false): void {
       source.withdrawn = true;
   }
 }
+/** Resolution changes the thread flag, but must leave every comment intact. */
+function resolutionId(record: WatchRecord, thread: string, head: string, finding: string, version: string) {
+  const comments = findings(record)
+    .filter(row => row.thread === thread)
+    .map(row => [row.id, row.openVersion]);
+  return digest([record.identity, head, 'resolve', finding, version, comments]);
+}
 function next(record: WatchRecord): ConversationAction | undefined {
   const { successor, operation, observation, identity } = record;
   if (
@@ -86,7 +93,7 @@ function next(record: WatchRecord): ConversationAction | undefined {
     const kind = reply ? 'resolve' : 'reply';
     if (reply && (!visible(record, reply) || !thread || !successor.resolutions || receipts.some(r => r.head === head && r.thread === thread && r.kind === 'resolve' && r.status === 'confirmed')))
       continue;
-    const id = digest([identity, head, kind, source.id, source.version]);
+    const id = reply && thread ? resolutionId(record, thread, head, source.id, source.version) : digest([identity, head, kind, source.id, source.version]);
     const file = source.file.replaceAll('\x60', '%60');
     const body =
       'Addressed ' +
@@ -110,7 +117,8 @@ function visible(record: WatchRecord, action: ConversationAction) {
   const rows = findings(record);
   const target = rows.find(row => row.id === action.finding && row.thread === action.thread);
   if (record.observation.head !== action.head || record.observation.baseTip !== record.identity.target.baseTip || !target || target.outdated) return false;
-  if (action.kind === 'resolve') return target.resolved === true && target.openVersion === action.version;
+  if (action.kind === 'resolve')
+    return !!action.thread && target.resolved === true && target.openVersion === action.version && action.id === resolutionId(record, action.thread, action.head, action.finding, action.version);
   return target.version === action.version && rows.filter(row => row.thread === action.thread && row.author === record.identity.target.account && row.bodyDigest === digest(action.body)).length === 1;
 }
 
@@ -160,13 +168,18 @@ export function report(record: WatchRecord): { conversationStatus: string; conve
     for (const source of successor.findings) {
       const current = rows.find(row => row.id === source.id && row.thread === source.thread);
       if (!current || current.openVersion !== source.version || current.outdated) continue;
-      const confirmed = receipts.filter(r => r.finding === source.id && r.status === 'confirmed');
-      const replied = confirmed.some(r => r.kind === 'reply' && rows.some(row => row.author === record.identity.target.account && row.thread === source.thread && row.bodyDigest === digest(r.body)));
-      if (
-        (!source.thread && current.disposition === 'decline') ||
-        (replied && (source.thread ? current.resolved && confirmed.some(r => r.kind === 'resolve') : current.category === 'correction' || current.category === 'information'))
-      )
-        settled.add(source.id);
+      const actions = receipts.filter(r => r.finding === source.id);
+      if (actions.some(r => r.status !== 'confirmed')) continue;
+      const reply = actions.find(r => r.kind === 'reply');
+      const others = rows.filter(row => row.thread === source.thread && row.id !== source.id);
+      const replied = reply && others.some(row => row.author === record.identity.target.account && row.bodyDigest === digest(reply.body));
+      if (!source.thread) {
+        if (current.disposition === 'decline' || (replied && (current.category === 'correction' || current.category === 'information'))) settled.add(source.id);
+        continue;
+      }
+      // A person can resolve an unchanged thread even when Studio had no permission to write.
+      const resolution = actions.find(r => r.kind === 'resolve');
+      if (current.resolved === true && (reply ? replied && others.length === 1 : !others.length) && (!resolution || visible(record, resolution))) settled.add(source.id);
     }
   }
   for (const row of rows) if (settled.has(String(row.id))) row.settled = true;

@@ -11,6 +11,7 @@ import { token } from './project-library.fixture.ts';
 import { automaticFixture } from './task-automatic.fixture.ts';
 
 interface WatchState {
+  onPull?: () => void;
   monitor: boolean;
   comment: string;
   fail: boolean;
@@ -146,6 +147,7 @@ export async function repairFixture(): Promise<RepairFixture> {
       if (path === prefix + '/branches/' + encodeURIComponent(state.head)) return { protected: state.protected, commit: { sha: state.sha } };
       if (path === prefix + '/pulls/17') {
         state.pulls++;
+        state.onPull?.();
         return pull();
       }
       if (path === prefix + '/branches/main')
@@ -171,7 +173,7 @@ export async function repairFixture(): Promise<RepairFixture> {
         ...owner.verification,
         async check(input) {
           if (!state.attempts) return owner.verification.check(input);
-          const passed = input.phase === 'candidate' && input.files['main.py'] === 'corrected\n' && !state.fail;
+          const passed = input.files['main.py'] === 'fixed\n' || (input.files['main.py'] === 'corrected\n' && !state.fail);
           return { identity: input.identity, recipe: input.recipe, passed: passed ? ['line'] : [], failed: passed ? [] : [{ test: 'line', cause: 'wrong' }], stable: true };
         },
       },

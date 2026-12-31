@@ -11,6 +11,7 @@ import { token } from './project-library.fixture.ts';
 import { automaticFixture } from './task-automatic.fixture.ts';
 
 interface WatchState {
+  onResolve?: () => void;
   actions: { kind: string; id: string; finding: string; body?: string; thread?: string; head: string }[];
   resolved: boolean;
   replies: unknown[];
@@ -162,7 +163,7 @@ export async function feedbackFixture(): Promise<FeedbackFixture> {
         ...owner.verification,
         async check(input) {
           if (!state.attempts) return owner.verification.check(input);
-          const passed = input.phase === 'candidate' && input.files['main.py'] === 'corrected\n';
+          const passed = input.files['main.py'] === 'fixed\n' || input.files['main.py'] === 'corrected\n';
           return { identity: input.identity, recipe: input.recipe, passed: passed ? ['line'] : [], failed: passed ? [] : [{ test: 'line', cause: 'wrong' }], stable: true };
         },
       },
@@ -186,7 +187,10 @@ export async function feedbackFixture(): Promise<FeedbackFixture> {
             updatedAt: '2026-12-01T12:00:00Z',
             url: pull().html_url + (state.general ? '#issuecomment-2' : '#discussion_r2'),
           });
-        } else state.resolved = true;
+        } else {
+          state.onResolve?.();
+          state.resolved = true;
+        }
         if (state.mode === 'lost') throw Error('acknowledgement lost');
       },
       async confirm(request) {

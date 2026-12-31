@@ -101,26 +101,22 @@ for (const mode of ['failed-resolution', 'denied', 'drift', 'ambiguous'] as cons
     );
   });
 }
-test('new thread activity, permission changes and edits cannot spend the old approval', async t => {
-  const f = await feedbackFixture();
-  t.after(f.close);
-  const act = await correct(f);
-  f.state.joined = true;
-  await f.advance();
-  assert.match(JSON.stringify((await act('watch')).findings), /New request/);
-  f.state.joined = false;
-  f.state.outdated = true;
-  await f.advance();
-  f.state.outdated = false;
-  f.state.comment = 'Edited';
-  await f.advance();
-  f.state.comment = 'Correct fallback';
-  f.state.monitor = true;
-  await f.advance();
-  f.state.monitor = false;
-  await f.advance();
-  assert.deepEqual(f.state.actions, []);
-});
+for (const change of ['joined', 'outdated', 'comment', 'monitor'] as const) {
+  test(change + ' withdraws the approval even after the original state returns', async t => {
+    const f = await feedbackFixture();
+    t.after(f.close);
+    const act = await correct(f);
+    if (change === 'comment') f.state.comment = 'Edited';
+    else f.state[change] = true;
+    await f.advance();
+    if (change === 'joined') assert.match(JSON.stringify((await act('watch')).findings), /New request/);
+    assert.deepEqual(f.state.actions, []);
+    if (change === 'comment') f.state.comment = 'Correct fallback';
+    else f.state[change] = false;
+    await f.advance();
+    assert.deepEqual(f.state.actions, []);
+  });
+}
 test('a correction without reply permission stays visible for manual follow-up', async t => {
   const f = await feedbackFixture();
   t.after(f.close);

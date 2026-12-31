@@ -90,7 +90,8 @@ export async function recheck(options: ProjectOptions, location: TaskLocation, o
   const first = policy.checks[0];
   ensure(first);
   const baseline = await run('reproduce', first);
-  ensure(baseline.failed.some(item => item.test === policy.target));
+  // A follow-up starts on the published repair, where the original target may already pass.
+  ensure(baseline.failed.some(item => item.test === policy.target) || (planned && baseline.passed.includes(policy.target)));
   const receipts: string[] = [];
   let passed = 0;
   for (const recipe of policy.checks) {
