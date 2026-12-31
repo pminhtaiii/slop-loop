@@ -36,7 +36,7 @@ interface WatchState {
   barrier: (() => Promise<void>) | undefined;
 }
 
-type WatchFixture = Omit<Awaited<ReturnType<typeof automaticFixture>>, 'state'> & {
+type WatchFixture = Omit<Awaited<ReturnType<typeof automaticFixture>>, 'state' | 'restart'> & {
   readonly state: WatchState;
   readonly url: string;
   readonly baseTip: string;
