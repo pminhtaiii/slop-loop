@@ -110,7 +110,8 @@ test('fresh correction permission on a ready PR delivers the newly approved repl
     f,
     {
       ownerPolicy: () => declaration(f.baseTip),
-      diagnose: ({ findings }) => findings.map(row => ({ id: row.id, category: row.author === 'ada' ? 'information' : 'correction', reason: row.summary, file: 'main.py' })),
+      diagnose: ({ findings }) =>
+        findings.map(row => ({ id: row.id, category: row.author === 'ada' ? 'information' : 'correction', reason: row.author === 'ada' ? 'Verification report' : row.summary, file: 'main.py' })),
       repair: {
         correction: () => digest(delta),
         async apply(scope) {
