@@ -4,9 +4,9 @@
 
 **Blocked by:** 02, 03
 
-**Status:** pending-dependencies
+**Status:** in-progress
 
-Part of #648 under #641. See specs/035-studio-pr-follow-up/spec.md stories 7–10 and contracts/decisions.md. Planning only until released. Add independent Unified Chat browser and authenticated Studio HTTP coverage using temporary Git repositories and controlled GitHub, provider and runner responses.
+Part of #648 under #641. See specs/035-studio-pr-follow-up/spec.md stories 7–10 and contracts/decisions.md. Controlled implementation authorized in contracts/decisions.md. Add independent Unified Chat browser and authenticated Studio HTTP coverage using temporary Git repositories and controlled GitHub, provider and runner responses.
 
 - [ ] Show scope, identity, evidence, allowed effects and separate conversation permissions. Declines, duplicate approvals, monitor-only, holds, scope changes and stale evidence produce no unauthorized effects.
 - [ ] Inspect bare remote, ancestry and checkout. Only the verified and twice-reviewed correction lands on the pinned existing branch. Reject changed tips, conflicts, protected targets, failed checks, workflow edits and unexplained deltas.
