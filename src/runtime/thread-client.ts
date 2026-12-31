@@ -214,7 +214,7 @@ export const threadClient = String.raw`
       t.busy = false;
       if (t === current) {
         render();
-        $('prompt').focus();
+        if (document.activeElement === document.body) $('prompt').focus({ preventScroll: true });
       }
     }
   };
