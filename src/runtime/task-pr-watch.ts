@@ -170,11 +170,10 @@ export function startWatch(library: ProjectLibrary, options: ProjectOptions, ide
     report(record);
   }
   async function executeCommand(record: WatchRecord, action: Command | Decision | RepairCommand, checkpoint: (record: WatchRecord) => Promise<void>): Promise<'stale' | 'handled' | 'refresh'> {
-    if (monitoring(record) && ('repair' in action || 'resolution' in action)) {
-      return 'stale';
-    }
     if ('repair' in action) {
+      // A later host restriction must reach repair's guard to retire any pending approval.
       if (
+        record.mode === 'monitor' ||
         binding(record) !== action.binding ||
         record.owner !== owner ||
         held(record) ||
@@ -186,7 +185,7 @@ export function startWatch(library: ProjectLibrary, options: ProjectOptions, ide
       return 'handled';
     }
     if ('resolution' in action) {
-      if (record.phase !== 'active' || held(record) || record.owner !== owner) {
+      if (monitoring(record) || record.phase !== 'active' || held(record) || record.owner !== owner) {
         return 'stale';
       }
       await observe(record, action);
