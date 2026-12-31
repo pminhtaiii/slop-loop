@@ -50,11 +50,11 @@ async function authority(location: TaskLocation, offer: Offer) {
   return { identity, state, scope, sequence };
 }
 
-interface Rechecked {
+export interface Rechecked {
   readonly summary: { passed: number; failed: 0; unrelated: string[]; reviews: { role: string; status: string }[]; evidence: string };
   assertApplicable(): Promise<void>;
 }
-export async function recheck(options: ProjectOptions, location: TaskLocation, offer: Offer, change: Scope, current: () => Promise<void>, root: string): Promise<Rechecked> {
+export async function recheck(options: ProjectOptions, location: TaskLocation, offer: Offer, change: Scope, current: () => Promise<void>, root: string, planned = false): Promise<Rechecked> {
   const saved = await authority(location, offer);
   const { identity, state, scope, sequence } = saved;
   const owner = options.taskPipeline?.restore?.(identity) ?? (options.taskPipeline ? undefined : options.taskHost);
@@ -86,10 +86,12 @@ export async function recheck(options: ProjectOptions, location: TaskLocation, o
     grants.push({ phase, id });
     return validateEvidence(raw, phase, id);
   };
+  if (planned) ensure(host.assess(structuredClone(inputs)) === 'ordinary' && host.permitted(structuredClone(inputs), 'commit', commit));
   const first = policy.checks[0];
   ensure(first);
   const baseline = await run('reproduce', first);
-  ensure(baseline.failed.some(item => item.test === policy.target));
+  // A follow-up starts on the published repair, where the original target may already pass.
+  ensure(baseline.failed.some(item => item.test === policy.target) || (planned && baseline.passed.includes(policy.target)));
   const receipts: string[] = [];
   let passed = 0;
   for (const recipe of policy.checks) {
@@ -111,7 +113,7 @@ export async function recheck(options: ProjectOptions, location: TaskLocation, o
     baseline: digest(baseline),
     modeChanges: change.modeChanges,
   };
-  const { reports, policyDigest } = await reviewOutgoing(root, change.baseTree, candidate, review, change.input.base, permitted);
+  const { reports, policyDigest } = await reviewOutgoing(root, change.baseTree, candidate, review, change.input.base, permitted, planned ? treeId : undefined);
   // A paid review is never repeated just to check its continuing applicability.
   async function assertApplicable() {
     ensure(digest(await authority(location, offer)) === digest(saved));
@@ -119,6 +121,7 @@ export async function recheck(options: ProjectOptions, location: TaskLocation, o
     const checks = restored?.verification;
     const reviewer = restored?.review;
     ensure(restored?.released && checks?.released && reviewer && digest(checkedPolicy(checks)) === digest(policy));
+    if (planned) ensure(checks.assess(structuredClone(inputs)) === 'ordinary' && checks.permitted(structuredClone(inputs), 'commit', commit));
     for (const { phase, id } of grants) ensure(checks.permitted(structuredClone(inputs), phase, id));
     const reviewPolicy = reviewer.policy(structuredClone(candidate));
     ensure(reviewPolicy && digest(reviewPolicy) === policyDigest && reviewer.permitted(structuredClone(candidate), structuredClone(reviewPolicy)));

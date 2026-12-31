@@ -1,0 +1,51 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { chromium } from 'playwright';
+import { token } from './project-library.fixture.ts';
+import { handoffFixture } from './task-pr-handoff.fixture.ts';
+
+test('Unified Chat discloses supervised readiness and reports newly triggered checks once', async t => {
+  const f = await handoffFixture();
+  t.after(f.close);
+  const browser = await chromium.launch({ channel: 'chrome' });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ locale: 'en-US' });
+  page.setDefaultTimeout(240000);
+  const button = name => page.getByRole('button', { name, exact: true });
+  await page.goto(f.url + '/conversation/thread');
+  await page.fill('#token', token);
+  await page.press('#token', 'Enter');
+  const selected = page.waitForResponse(response => response.url().endsWith('/conversations/projects') && response.request().method() === 'POST');
+  await button('Add local project').click();
+  assert.ok((await selected).ok());
+  // Loading a new thread replaces the composer with the thread draft.
+  await button('Start isolated repair').waitFor();
+  await page.fill('#prompt', 'Repair captured line');
+  const prepared = page.waitForResponse(response => response.url().endsWith('/projects/task') && response.request().postDataJSON().policy);
+  await button('Start isolated repair').click();
+  assert.equal((await (await prepared).json()).result?.status, 'isolated');
+  await button('Run admitted repair').click();
+  await button('Preview draft PR').click();
+  await button('Push and open draft PR').waitFor();
+  assert.equal(await page.getByText('Studio will mark the draft ready once verification, checks and review pass.', { exact: true }).count(), 1);
+  await button('Push and open draft PR').click();
+  const panel = page.locator('#local-project');
+  const link = panel.getByRole('link', { name: 'Draft PR #17' });
+  await panel.getByText('Automatic handoff after verification and review.', { exact: true }).waitFor();
+  const before = f.charged();
+  const run = { name: 'build', id: 1, app: { id: 2 }, head_sha: f.state.sha, status: 'completed', conclusion: 'success' };
+  f.state.checks = [run];
+  f.state.onReady = () => {
+    f.state.checks = [run, { ...run, id: 2, name: 'post-ready', status: 'queued', conclusion: null }];
+  };
+  await f.advance();
+  await panel.getByText('Studio marked this PR ready. Monitoring ended.', { exact: true }).waitFor();
+  await panel.getByText(/post-ready · queued · running/).waitFor();
+  await panel.getByText('New evidence needs attention. Check GitHub.', { exact: true }).waitFor();
+  await button('Follow up on PR').waitFor();
+  assert.equal(f.state.ready, 1);
+  assert.equal(f.scheduled(), false);
+  assert.equal(f.charged(), before);
+  assert.equal(f.state.writes, 2);
+  assert.equal(await link.getAttribute('href'), 'https://github.com/team/demo/pull/17');
+});

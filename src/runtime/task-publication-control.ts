@@ -1,4 +1,5 @@
 import { submit, type Approval } from './task-publication-submit.ts';
+import { startWatch, watchStatus } from './task-pr-watch.ts';
 import { isolate, materialize } from './task-publication-scope.ts';
 import { recheck } from './task-publication-checks.ts';
 import { randomUUID } from 'node:crypto';
@@ -18,6 +19,7 @@ interface Pending {
   token: string;
   overlap?: string;
   approval?: Approval;
+  watchMode?: 'monitor' | 'supervised' | 'automatic';
   assertApplicable?: () => Promise<void>;
 }
 const previews = new WeakMap<ProjectLibrary, Map<string, Pending>>();
@@ -58,6 +60,29 @@ export async function publication({
 }): Promise<Record<string, unknown>> {
   const { intent, binding } = body;
   const location = await taskLocation(options.directory, project, caller, { taskId });
+  if (intent === 'repair-preview' || intent === 'repair-approve' || intent === 'repair-commit' || intent === 'repair-push' || intent === 'repair-decline') {
+    ensure(
+      only(body, intent === 'repair-approve' ? ['selection', 'taskId', 'intent', 'binding', 'replies', 'resolutions'] : ['selection', 'taskId', 'intent', 'binding']) &&
+        typeof binding === 'string' &&
+        [body.replies, body.resolutions].every(v => v === undefined || typeof v === 'boolean'),
+    );
+    return watchStatus(library, location, { repair: intent, binding, current, project, location, replies: body.replies === true, resolutions: body.resolutions === true });
+  }
+  if (intent === 'disposition') {
+    const { resolution } = body;
+    ensure(
+      only(body, ['selection', 'taskId', 'intent', 'binding', 'resolution']) && typeof binding === 'string' && /^[a-f0-9]{64}$/u.test(binding) && (resolution === 'accept' || resolution === 'decline'),
+    );
+    return watchStatus(library, location, { binding, resolution });
+  }
+  if (intent === 'watch-stop' || intent === 'watch-resume' || intent === 'watch-follow-up') {
+    ensure(only(body, ['selection', 'taskId', 'intent', 'binding']) && typeof binding === 'string');
+    return watchStatus(library, location, { intent, binding });
+  }
+  if (intent === 'watch') {
+    ensure(only(body, ['selection', 'taskId', 'intent']));
+    return watchStatus(library, location);
+  }
   return withTaskLock(
     location.folder,
     async () => {
@@ -76,17 +101,35 @@ export async function publication({
       ensure(options.taskSetup !== false && options.localDelivery?.permitted());
       const offer = await readLocalDelivery(location, project);
       ensure(offer);
+      const watchMode = options.watch?.monitorOnly ? 'monitor' : options.watch?.handoff ? 'automatic' : 'supervised';
+      const automaticHandoff = watchMode === 'automatic';
       if (intent === 'approve') {
-        if (!pending?.approval || binding !== pending.token || include) return { status: 'stale' };
+        if (!pending?.approval || pending.watchMode !== watchMode || binding !== pending.token || include) return { status: 'stale' };
         ensure(only(body, ['selection', 'taskId', 'intent', 'binding']));
         const approval = pending.approval;
         ensure(approval.selection === selection && approval.identity === project.identity && approval.receipt === digest(offer));
-        return submit(options.publication ?? githubHost, project, offer, approval, async () => {
+        const result = await submit(options.publication ?? githubHost, project, offer, approval, async () => {
           ensure(options.taskSetup !== false && options.localDelivery?.permitted() && (await current())?.identity === project.identity);
           const receipt = await readLocalDelivery(location, project);
           ensure(receipt && digest(receipt) === approval.receipt);
           await pending.assertApplicable?.();
         });
+        if (result.status === 'published')
+          startWatch(
+            library,
+            options,
+            {
+              projectId: project.id,
+              identity: project.identity,
+              owner: location.owner,
+              taskId,
+              url: result.url,
+              target: approval.destination,
+              commit: approval.commit,
+            },
+            watchMode,
+          );
+        return result;
       }
       if (intent !== 'draft') return { status: intent === 'local' || intent === 'takeover' ? intent : 'clarify' };
       const reports = offer.assessment?.reports;
@@ -150,6 +193,7 @@ export async function publication({
           description ?? 'Verified repair. ' + (verification ?? offer).passed + ' checks passed, ' + (verification ?? offer).failed + ' unrelated failures. Standards and Spec reviews passed.',
         taskId,
         draft: true,
+        automaticHandoff,
         checks: offer.checks,
         passed: offer.passed,
         failed: offer.failed,
@@ -162,6 +206,7 @@ export async function publication({
       remember({
         token,
         ...(proof ? { assertApplicable: proof.assertApplicable } : {}),
+        watchMode,
         approval: {
           selection,
           identity: project.identity,

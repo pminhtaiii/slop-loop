@@ -16,6 +16,7 @@ export async function reviewOutgoing(
   host: TaskReviewHost,
   files: TaskFiles,
   current: () => Promise<void>,
+  plannedTree?: string,
 ): Promise<{ reports: RoleReport[]; policyDigest: string }> {
   const policy = structuredClone(host.policy(structuredClone(candidate)));
   ensure(policy);
@@ -28,7 +29,8 @@ export async function reviewOutgoing(
       task.requiredChecks.length === candidate.receipts.length,
   );
   ensure(validateReviewProfile(profile).ok && Number.isSafeInteger(readMs) && readMs > 0 && readMs <= 60000);
-  const raw = await patch(root, base, candidate.revision, true);
+  ensure(!plannedTree || plannedTree === candidate.checkedTree);
+  const raw = await patch(root, base, plannedTree ?? candidate.revision, true);
   // UC-06 admits textual changes only. Bind executable-bit changes separately in review/history.json.
   const modes: string[] = [];
   const diff = raw.replace(/^diff --git a\/(\S+) b\/\1\nold mode (100(?:644|755))\nnew mode (100(?:644|755))\n/gmu, (header: string, path: string, from: string, to: string, offset: number) => {
