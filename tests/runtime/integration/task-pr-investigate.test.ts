@@ -68,6 +68,7 @@ test('monitor-only expiry retains one report and superseded evidence cannot disp
   const f = await investigationFixture(true);
   t.after(f.close);
   const read = await f.publish();
+  assert.equal((await read()).status, 'pending');
   const before = f.charged();
   const head = f.state.sha;
   f.state.barrier = async () => {
