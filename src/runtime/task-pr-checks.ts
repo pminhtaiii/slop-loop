@@ -35,7 +35,7 @@ function latest(input: Inventory): Map<string, Row> {
   return jobs;
 }
 
-interface Assessment extends Record<string, unknown> {
+export interface Assessment extends Record<string, unknown> {
   readonly head: string;
   readonly baseTip: string;
   readonly source?: string;

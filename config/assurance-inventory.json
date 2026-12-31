@@ -81,6 +81,7 @@
   { "path": "tests/runtime/integration/task-isolation.browser.mjs", "job": "additional", "ids": ["task-isolation"] },
   { "path": "tests/runtime/integration/task-publication.browser.mjs", "job": "additional", "ids": ["task-publication"] },
   { "path": "tests/runtime/integration/task-pr-watch.browser.mjs", "job": "additional", "ids": ["task-pr-watch"] },
+  { "path": "tests/runtime/integration/task-pr-investigate.browser.mjs", "job": "additional", "ids": ["task-pr-investigate"] },
   { "path": "tests/runtime/integration/task-delivery-summary.browser.mjs", "job": "additional", "ids": ["task-delivery-summary"] },
   { "path": "tests/runtime/integration/task-continue.browser.mjs", "job": "additional", "ids": ["task-continue"] },
   { "path": "tests/runtime/integration/task-delivery-guards.browser.mjs", "job": "additional", "ids": ["task-delivery-guards"] },

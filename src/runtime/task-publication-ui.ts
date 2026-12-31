@@ -126,6 +126,44 @@ function publicationQuestion(panel,taskId,instruction,post,current){
           if(state.head)watch.append(el('code',state.head));
           if(state.source)watch.append(el('p',tr('Owner policy · ','Chính sách chủ dự án · ')+state.source+' v'+state.version));
           for(const check of state.checks||[])watch.append(el('p',check.name+' · '+check.state+' · '+check.outcome+(check.required?tr(' · required',' · bắt buộc'):tr(' · optional',' · tùy chọn'))));
+          function source(row,text){
+            const link=el('a',text);
+            link.href=row.url;
+            link.target='_blank';
+            link.rel='noopener noreferrer';
+            watch.append(link);
+          }
+          if(state.investigation==='unavailable'||state.investigation==='uncertain')watch.append(el('p',tr('Investigation incomplete. Manual review required.','Cần xem xét thủ công.')));
+          for(const finding of state.findings||[]){
+            source(finding,finding.author+' · '+finding.category);
+            watch.append(el('p',finding.summary));
+            if(finding.reason)watch.append(el('p',finding.reason));
+            if(finding.disposition)watch.append(el('p',finding.author+' · '+finding.disposition));
+            else if(finding.binding&&state.status!=='expired'){
+              for(const resolution of ['accept','decline']){
+                const action=resolution==='accept'?tr('Accept ','Chấp nhận '):tr('Decline ','Từ chối ');
+                const label=action+finding.author+tr(' request',' yêu cầu');
+                watch.append(button(label,label,async()=>{
+                  busy=true;
+                  const result=await post('publication',{taskId,intent:'disposition',binding:finding.binding,resolution}).catch(()=>null);
+                  busy=false;
+                  if(!watch.isConnected||!current())return;
+                  const confirmed=result?.findings?.some(row=>row.binding===finding.binding&&row.disposition===resolution);
+                  watch.append(el('p',confirmed?finding.author+' · '+resolution:tr('Decision unconfirmed. Review current feedback.','Chưa xác nhận quyết định.')));
+                }));
+              }
+            }
+          }
+          for(const row of state.diagnosis||[]){
+            source(row,row.name+' · '+row.category);
+            watch.append(el('p',row.reason||tr('Cause unconfirmed','Chưa rõ nguyên nhân')));
+            if(row.rerun)watch.append(el('p',tr('One manual rerun at most for attempt ','Tối đa một lần chạy lại thủ công cho lượt ')+row.attempt));
+          }
+          if(state.proposal){
+            watch.append(el('strong',tr('Proposed correction','Đề xuất sửa')));
+            for(const group of state.proposal.groups)watch.append(el('p',group.file+' · '+group.reason+' · '+group.sources.length));
+            if(state.proposal.reportOnly)watch.append(el('p',tr('Report only','Chỉ báo cáo')));
+          }
           if(state.intervalMs&&!['ended','expired'].includes(state.status))setTimeout(refresh,state.intervalMs);
         }
         void refresh();

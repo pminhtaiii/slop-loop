@@ -5,6 +5,7 @@ import type { PublicationHost } from './task-publication-cli.ts';
 import type { GitHubTarget } from './task-publication-destination.ts';
 import { confirmedLink } from './task-publication-confirm.ts';
 import { label } from './task-pr-policy.ts';
+import { feedback, type Feedback } from './task-pr-reviews.ts';
 
 export interface PullIdentity {
   readonly projectId: string;
@@ -118,6 +119,7 @@ async function requirements(host: PublicationHost, target: GitHubTarget, baseTip
 }
 
 export interface Inventory {
+  readonly findings: Feedback[] | undefined;
   readonly status: 'complete';
   readonly head: string;
   readonly baseTip: string;
@@ -142,8 +144,9 @@ export async function inventory(host: PublicationHost, identity: PullIdentity): 
     .map(row => positiveId(row.id));
   const runs = await pages(host, commit + '/check-runs?filter=latest', 'check_runs');
   const statuses = await pages(host, commit + '/statuses');
+  const findings = await feedback(host, identity, head, baseTip);
   const last = await inspect(host, identity);
   if (last.ended) return { status: 'ended' } as const;
   if (head !== last.head || baseTip !== last.baseTip) return { status: 'superseded' } as const;
-  return { status: 'complete', head, baseTip, required, workflows, runs, statuses } as const;
+  return { status: 'complete', head, baseTip, required, workflows, runs, statuses, findings } as const;
 }

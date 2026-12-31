@@ -59,6 +59,13 @@ export async function publication({
 }): Promise<Record<string, unknown>> {
   const { intent, binding } = body;
   const location = await taskLocation(options.directory, project, caller, { taskId });
+  if (intent === 'disposition') {
+    const { resolution } = body;
+    ensure(
+      only(body, ['selection', 'taskId', 'intent', 'binding', 'resolution']) && typeof binding === 'string' && /^[a-f0-9]{64}$/u.test(binding) && (resolution === 'accept' || resolution === 'decline'),
+    );
+    return watchStatus(library, location, { binding, resolution });
+  }
   if (intent === 'watch') {
     ensure(only(body, ['selection', 'taskId', 'intent']));
     return watchStatus(library, location);
