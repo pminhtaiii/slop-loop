@@ -18,7 +18,7 @@ function dismiss() {
 }
 $('close').onclick = dismiss;
 document.addEventListener('keydown', e => {
-  if (e.key === 'Escape' && small.matches) dismiss();
+  if (e.key === 'Escape' && small.matches && !$('sidebar').hidden && !$('recovery').open) dismiss();
 });
 function showWork(t) {
   if (t.working) {
