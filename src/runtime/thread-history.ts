@@ -18,14 +18,15 @@ function dismiss() {
 }
 $('close').onclick = dismiss;
 document.addEventListener('keydown', e => {
-  if (e.key === 'Escape' && small.matches) dismiss();
+  if (e.key === 'Escape' && small.matches && !$('sidebar').hidden && !$('recovery').open) dismiss();
 });
 function recent() {
   const term = $('find').value.trim().toLocaleLowerCase();
   $('history').replaceChildren();
   for (const t of threads) {
     if (!t.title.toLocaleLowerCase().includes(term)&&!t.issueTitle?.toLocaleLowerCase().includes(term)) continue;
-    const b = el('button', t.title);
+    const b = el('button');
+    b.append(el('span', null, 'thread-icon'), el('span', t.title, 'thread-title'));
     b.title = t.title;
     if (t === current) b.setAttribute('aria-current', 'page');
     b.onclick = () => openThread(t);
