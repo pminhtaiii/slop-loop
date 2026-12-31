@@ -73,7 +73,10 @@ async function questionActivity(t, id, status) {
             const ev = JSON.parse(data.slice(5));
             if (ev.activityId !== id || !Number.isSafeInteger(ev.sequence)) throw Error();
             if (ev.sequence <= cursor) continue;
-            if (ev.sequence !== cursor + 1) throw Error();
+            if (ev.sequence !== cursor + 1) {
+              activity.gap();
+              throw Error();
+            }
             const observed = ['started', 'progress'].includes(ev.kind)
               && ev.stage !== 'specialist_interrupted' && ev.details?.outcome !== 'failure';
             setWorking(t, observed && !settled);
@@ -97,6 +100,7 @@ async function questionActivity(t, id, status) {
       await new Promise((resolve) => setTimeout(resolve, 300 * retries));
     }
     if (!signal.aborted) {
+      activity.gap();
       recovery.textContent = tr(
         'Partial history. The activity is no longer available.',
         'Lịch sử chưa đầy đủ. Không còn dữ liệu hoạt động.',

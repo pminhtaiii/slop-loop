@@ -1,21 +1,15 @@
 import { threadPreview } from './thread-preview.ts';
-import { toolLabels } from './repair-tools.ts';
+import { threadTimeline } from './thread-timeline.ts';
 export const threadActivity = String.raw`
 ${threadPreview}
+${threadTimeline}
 function observeThread(t, id, status) {
   const draft = specialistDraft(t, id);
-  const operations = ${JSON.stringify(toolLabels)};
-  const calls = new Map();
-  let fold, summary, list;
   const started = performance.now();
-  const live = append(t, el('div', '', 'live'));
-  const operation = el('span'), elapsed = el('span');
-  let working = '', assignments;
-  live.append(operation, elapsed);
-  const update = () => {
-    operation.textContent = working || status.textContent || tr('Working…', 'Đang xử lý…');
-    elapsed.textContent = ' · ' + Math.floor((performance.now() - started) / 1000) + 's';
-  };
+  const live = el('span', '', 'live');
+  const timeline = toolTimeline(t, live);
+  let assignments, settled = false;
+  const update = () => timeline.update(status.textContent, Math.floor((performance.now() - started) / 1000));
   const clock = setInterval(update, 1000);
   status.hidden = true;
   const stop = el('p');
@@ -43,7 +37,10 @@ function observeThread(t, id, status) {
           signal,
         ).catch(() => null);
         const outcome = result?.activityId === id ? result.outcome : null;
-        if (outcome === 'stopped' || outcome === 'completed') t.reader?.finish(id);
+        if (outcome === 'stopped' || outcome === 'completed') {
+          t.reader?.finish(id);
+          settle();
+        }
         stop.textContent =
           outcome === 'stopped'
             ? tr('Host confirmed stop. Earlier changes may remain.', 'Đã dừng. Thay đổi trước đó có thể vẫn còn.')
@@ -55,37 +52,23 @@ function observeThread(t, id, status) {
     }
     append(t, stop);
   }
-  function record(d) {
-    if (!Object.hasOwn(operations, d.operation)) return;
-    const label = operations[d.operation];
-    if (d.phase === 'start') {
-      if (!fold) {
-        fold = append(t, el('details', '', 'trace'));
-        summary = el('summary');
-        list = el('ol');
-        fold.append(summary, list);
-      }
-      const row = el('li', label + ' · ' + new Date(d.at).toLocaleTimeString());
-      calls.set(d.invocation, { row, label, at: d.at, active: true });
-      list.append(row);
-      summary.textContent =
-        list.childElementCount === 1 ? label : list.childElementCount + tr(' actions · ', ' thao tác · ') + label;
-    } else {
-      const call = calls.get(d.invocation);
-      if (call && call.label === label) {
-        call.active = false;
-        if (d.at >= call.at) call.row.append(' · ' + (d.at - call.at) + ' ms');
-        if (d.phase === 'error') call.row.append(tr(' · Failed', ' · Thất bại'));
-      }
-      if (d.phase === 'error') append(t, el('p', tr('Tool failed: ', 'Công cụ thất bại: ') + label));
-    }
-    working = Array.from(calls.values())
-      .filter((c) => c.active)
-      .map((c) => c.label + '…')
-      .join(' · ');
+  function settle() {
+    settled = true;
+    live.remove();
+    timeline.unresolved();
+    clearInterval(clock);
   }
   return {
     ...draft,
+    disconnect() {
+      draft.disconnect();
+      live.remove();
+    },
+    frame(frame, cursor) {
+      draft.frame(frame, cursor);
+      if (live.parentNode) timeline.show();
+    },
+    gap: timeline.gap,
     event(ev) {
       try {
         const d = ev.details || {};
@@ -107,7 +90,7 @@ function observeThread(t, id, status) {
         if (ev.stage === 'retrieval-started')
           status.textContent = tr('Retrieving repository evidence…', 'Đang tìm bằng chứng trong kho mã…');
         if ((ev.stage === 'experiment_started' || ev.stage === 'resumed') && !stop.parentNode) control();
-        if (ev.stage === 'tool') record(d);
+        timeline.observe(ev, d);
         if (ev.stage === 'confirmed_transition' && d.experimentId && d.role === 'runtime' && d.confirmedOutcome === true) {
           if (['assignment_start', 'handoff', 'tool_phase'].includes(d.transition)) {
             if (!assignments) {
@@ -121,8 +104,8 @@ function observeThread(t, id, status) {
           append(t, el('p', ev.summary, 'subtle'));
         }
         if (ev.stage === 'commentary' && d.experimentId) {
-          fold = null;
           append(t, el('p', ev.summary, 'talk'));
+          timeline.boundary();
         }
         const check = /^(baseline|verification)_(\d+)_(preparing|validating|pass|fail|error|timeout|not-run)$/.exec(
           ev.stage,
@@ -145,13 +128,14 @@ function observeThread(t, id, status) {
         }
       } finally {
         update();
-        t.view.append(live);
+        if (['completed', 'failed', 'waiting'].includes(ev.kind)) settle();
+        else if (ev.stage === 'specialist_interrupted') live.remove();
+        else if (!settled) timeline.show();
       }
     },
     close() {
       t.elapsed = (t.elapsed || 0) + performance.now() - started;
-      clearInterval(clock);
-      live.remove();
+      settle();
       status.hidden = false;
       delete t.stop;
       if (t === current) render();

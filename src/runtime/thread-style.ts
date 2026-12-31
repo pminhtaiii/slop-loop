@@ -49,9 +49,16 @@ pre{overflow:auto}
 #thread .trace{background:none;margin:9px 0;padding:0}
 .trace summary,.trace ol,.trace p{font-size:13px;line-height:1.8;color:var(--dim)}
 .trace ol{padding:5px 14px;border-left:1px solid var(--line);margin-left:5px;list-style:none}
-.live{margin:12px 0;display:flex;align-items:center;gap:8px;font-size:13px;color:var(--dim)}
-.live:before{content:'';width:8px;height:8px;background:var(--ink);border-radius:50%;animation:pulse 1.4s infinite}
-@keyframes pulse{50%{opacity:.25}}@media(prefers-reduced-motion:reduce){.live:before{animation:none}}
+.live{display:block;margin:12px 0;width:fit-content;max-width:100%;font-size:14px;color:var(--dim)}
+.trace summary{list-style:none}
+.trace summary::-webkit-details-marker{display:none}
+@media (prefers-reduced-motion:no-preference) and (forced-colors:none){
+  .live{
+    background:linear-gradient(90deg,var(--dim) 35%,var(--ink) 50%,var(--dim) 65%) 100% 50%/300% 100%;
+    background-clip:text;color:transparent;animation:thread-sweep 2.1s linear infinite
+  }
+}
+@keyframes thread-sweep{from{background-position:100% 50%}to{background-position:0% 50%}}
 .line,.choices{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .line .subtle{margin-left:auto}.choices{margin-top:14px}.choices button{font-size:13px;padding:5px 10px}
 .review{background:var(--bg);border:1px solid var(--line);border-radius:14px;margin:16px 0;padding:14px 16px;overflow-wrap:anywhere}
