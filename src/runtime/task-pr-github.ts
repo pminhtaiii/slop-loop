@@ -45,7 +45,7 @@ async function inspect(host: PublicationHost, identity: PullIdentity) {
   const head = sha(pull.head.sha),
     baseTip = sha(pull.base.sha);
   ensure(confirmedLink({ ...pull, state: 'open', draft: true }, { ...target, baseTip }, head) === url);
-  return { head, baseTip, ended: pull.state === 'closed' || !pull.draft };
+  return { head, baseTip, closed: pull.state === 'closed', draft: pull.draft };
 }
 
 async function pages(host: PublicationHost, path: string, field?: string): Promise<Record<string, unknown>[]> {
@@ -127,9 +127,10 @@ export interface Inventory {
   readonly statuses: readonly Record<string, unknown>[];
 }
 
-export async function inventory(host: PublicationHost, identity: PullIdentity): Promise<Inventory | { readonly status: 'ended' | 'superseded' }> {
+export async function inventory(host: PublicationHost, identity: PullIdentity, followUp = false): Promise<Inventory | { readonly status: 'ended' | 'handoff' | 'superseded' }> {
   const first = await inspect(host, identity);
-  if (first.ended) return { status: 'ended' } as const;
+  if (first.closed) return { status: 'ended' } as const;
+  if (!first.draft && !followUp) return { status: 'handoff' };
   const { head, baseTip } = first;
   const path = 'repos/' + identity.target.repository;
   const commit = path + '/commits/' + head;
@@ -143,7 +144,8 @@ export async function inventory(host: PublicationHost, identity: PullIdentity): 
   const runs = await pages(host, commit + '/check-runs?filter=latest', 'check_runs');
   const statuses = await pages(host, commit + '/statuses');
   const last = await inspect(host, identity);
-  if (last.ended) return { status: 'ended' } as const;
-  if (head !== last.head || baseTip !== last.baseTip) return { status: 'superseded' } as const;
+  if (last.closed) return { status: 'ended' } as const;
+  if (!last.draft && !followUp) return { status: 'handoff' };
+  if (first.draft !== last.draft || head !== last.head || baseTip !== last.baseTip) return { status: 'superseded' } as const;
   return { status: 'complete', head, baseTip, required, workflows, runs, statuses } as const;
 }

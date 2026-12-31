@@ -17,7 +17,7 @@ import type { TaskPipeline } from './task-instruction.ts';
 import type { RepairOwners } from './task-pipeline.ts';
 import type { PublicationHost } from './task-publication-cli.ts';
 import { timing, type WatchOptions } from './task-pr-policy.ts';
-import { closeWatches } from './task-pr-watch.ts';
+import { closeWatches, recoverWatches } from './task-pr-watch.ts';
 import type { ActivityOptions } from './task-activity.ts';
 export interface ProjectOptions {
   readonly taskActivity?: ActivityOptions;
@@ -147,7 +147,7 @@ export function projectLibrary(options: ProjectOptions, operator: string, live?:
     };
   }
   let picking = false;
-  return {
+  const library: ProjectLibrary = {
     localDelivery: options.localDelivery,
     taskReceipt(selection, taskId, binding) {
       return createHmac('sha256', key)
@@ -157,7 +157,7 @@ export function projectLibrary(options: ProjectOptions, operator: string, live?:
     checks: options.checks ?? ['pytest'],
     questions: () => options.refresh ?? live?.session(),
     async close() {
-      closeWatches(this);
+      await closeWatches(this);
       await live?.close();
     },
     async pick(req: IncomingMessage) {
@@ -214,4 +214,11 @@ export function projectLibrary(options: ProjectOptions, operator: string, live?:
       return;
     },
   };
+  recoverWatches(library, options, async identity => {
+    const profile = (await profiles()).find(p => p.id === identity.projectId && p.identity === identity.identity);
+    if (!profile) return false;
+    const checkout = await inspectCheckout(profile.root).catch(() => undefined);
+    return !!checkout && separate(checkout.root, checkout.admin) && (await matchesCheckout(directory, profile, checkout));
+  });
+  return library;
 }

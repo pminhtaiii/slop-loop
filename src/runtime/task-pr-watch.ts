@@ -1,25 +1,42 @@
-/** Trusted host owns the watch. HTTP consumers can only inspect its last observation. */
+/** Trusted host owns the polling window. The browser supplies only a command and a version. */
+import { randomUUID } from 'node:crypto';
 import type { ProjectLibrary, ProjectOptions } from './project-library.ts';
 import type { TaskLocation } from './task-state.ts';
 import { timing, currentPolicy } from './task-pr-policy.ts';
 import { inventory, type PullIdentity } from './task-pr-github.ts';
 import { assess } from './task-pr-checks.ts';
 import { githubHost } from './task-publication-cli.ts';
-import { persist, watchName } from './task-pr-store.ts';
+import { fresh, restore, transition, watchName, type WatchRecord } from './task-pr-store.ts';
 
+interface Command {
+  intent: 'watch-stop' | 'watch-resume' | 'watch-follow-up';
+  binding: string;
+}
 interface Watch {
   readonly identity: PullIdentity;
-  read(): Promise<Record<string, unknown>>;
-  close(): void;
+  read(command?: Command): Promise<Record<string, unknown>>;
+  close(): Promise<void>;
 }
 const watches = new WeakMap<ProjectLibrary, Map<string, Watch>>();
+const restoring = new WeakMap<ProjectLibrary, Promise<void>>();
 function schedule(callback: () => Promise<void>, ms: number) {
   const timer = setTimeout(() => void callback(), ms);
   timer.unref();
   return () => clearTimeout(timer);
 }
 
-export function startWatch(library: ProjectLibrary, options: ProjectOptions, identity: PullIdentity): void {
+export function recoverWatches(library: ProjectLibrary, options: ProjectOptions, accept: (identity: PullIdentity) => Promise<boolean>): void {
+  const active = new Map<string, Watch>();
+  watches.set(library, active);
+  restoring.set(
+    library,
+    restore(options.directory, accept, identity => {
+      if (watches.get(library) === active) startWatch(library, options, identity, true);
+    }).catch(() => undefined),
+  );
+}
+
+export function startWatch(library: ProjectLibrary, options: ProjectOptions, identity: PullIdentity, restarting = false): void {
   const active = watches.get(library) ?? new Map<string, Watch>();
   watches.set(library, active);
   const key = watchName(identity);
@@ -27,64 +44,185 @@ export function startWatch(library: ProjectLibrary, options: ProjectOptions, ide
   const settings = options.watch;
   const { intervalMs, windowMs } = timing(settings);
   const now = settings?.now ?? Date.now;
-  const started = now(),
-    until = started + windowMs;
+  const owner = randomUUID();
   const host = options.publication ?? githubHost;
   const summary = { intervalMs, windowMs, url: identity.url };
-  let view: Record<string, unknown> = { ...summary, status: 'watching' };
   let closed = false;
+  let unavailable = false;
   let cancel: (() => void) | undefined;
   let pending: Promise<void> | undefined;
-  function close() {
-    closed = true;
-    cancel?.();
+  function binding(record: WatchRecord) {
+    return library.taskReceipt(key, identity.taskId, record.binding);
   }
-  async function observe() {
-    if (closed) return;
+  function present(record: WatchRecord) {
+    const phase = record.phase;
+    const observation = phase === 'active' ? record.observation : { status: phase };
+    return {
+      ...summary,
+      ...observation,
+      windowMs: record.windowMs,
+      readOnly: record.readOnly,
+      binding: binding(record),
+      rounds: record.rounds,
+      followUp: record.followUp,
+      operation: record.operation?.status,
+    };
+  }
+  async function observe(record: WatchRecord) {
+    const at = now();
+    const previous = record.observation;
+    const note = (event: string) => record.history.push({ event, at, ...(typeof previous.head === 'string' ? { head: previous.head } : {}) });
+    const hold = settings?.taskHold?.(identity.taskId);
+    if (hold) {
+      record.phase = hold;
+      note(hold);
+      return;
+    }
+    if (at >= record.started + record.windowMs) {
+      record.phase = 'expired';
+      note('expired');
+      return;
+    }
+    let next: Record<string, unknown> = { status: 'held' };
     try {
-      let next: Record<string, unknown> = { status: 'held' };
-      if (now() < until && options.taskSetup !== false && options.localDelivery?.permitted()) {
-        const data = await inventory(host, identity);
+      if (options.taskSetup !== false && options.localDelivery?.permitted()) {
+        const data = await inventory(host, identity, record.followUp);
         if (data.status === 'complete') {
           const target = { ...identity.target, baseTip: data.baseTip };
           const policy = currentPolicy(settings?.ownerPolicy?.(identity.projectId, target), target);
           next = assess(data, policy);
         } else next = { status: data.status };
+        const operation = record.operation;
+        if (operation?.status === 'pending' && data.status !== 'superseded') {
+          const outcome = await settings?.reconcile?.(identity, operation);
+          operation.status = outcome === 'confirmed' ? 'confirmed' : 'ambiguous';
+          note(operation.status);
+        }
       }
-      if (closed) return;
-      if (now() >= until) next = { status: 'expired' };
-      const updated = { ...summary, ...next };
-      await persist(options.directory, identity, started, updated);
-      view = updated;
-      if (next.status === 'expired' || next.status === 'ended') close();
     } catch {
-      view = { ...summary, status: now() >= until ? 'expired' : 'held' };
+      next = { status: 'held' };
     }
-    if (!closed && now() < until) cancel = (settings?.schedule ?? schedule)(poll, Math.min(intervalMs, until - now()));
+    if (record.operation && record.operation.status !== 'confirmed') {
+      record.phase = 'ambiguous';
+      note('ambiguous');
+      return;
+    }
+    if (now() >= record.started + record.windowMs) {
+      record.phase = 'expired';
+      note('expired');
+      return;
+    }
+    if (next.status === 'ended' || next.status === 'handoff') record.phase = next.status;
+    if (previous.head !== next.head || previous.baseTip !== next.baseTip || previous.status !== next.status) note(String(next.status));
+    record.observation = next;
+  }
+  async function update(action: 'initial' | 'poll' | Command): Promise<Record<string, unknown>> {
+    let stale = false;
+    try {
+      const saved = await transition(options.directory, identity, async previous => {
+        if (closed) return;
+        const record = previous;
+        if (!record) return;
+        if (action === 'poll' && (record.owner !== owner || record.phase !== 'active')) return;
+        if (action === 'initial' && record.phase !== 'active') return;
+        if (action === 'initial' && restarting) record.readOnly = true;
+        if (typeof action !== 'string') {
+          const { intent } = action;
+          if (
+            binding(record) !== action.binding ||
+            record.phase === 'ended' ||
+            record.phase === 'ambiguous' ||
+            (intent === 'watch-stop' && record.phase !== 'active') ||
+            (intent === 'watch-follow-up' && record.phase !== 'handoff') ||
+            (intent === 'watch-resume' && !(record.phase === 'active' && record.readOnly) && !['stopped', 'expired', 'approval', 'rejected'].includes(record.phase))
+          ) {
+            stale = true;
+            return;
+          }
+          if (intent !== 'watch-stop' && settings?.taskHold?.(identity.taskId)) {
+            stale = true;
+            return;
+          }
+          record.history.push({ event: intent, at: now() });
+          record.readOnly = true;
+          if (intent === 'watch-stop') {
+            record.phase = 'stopped';
+            return record;
+          }
+          if (intent === 'watch-follow-up') record.followUp = true;
+          record.started = now();
+          record.windowMs = windowMs;
+          record.phase = 'active';
+        }
+        record.owner = owner;
+        await observe(record);
+        // Only fresh, complete evidence on explicit resume releases the restart hold.
+        if (typeof action !== 'string' && record.phase === 'active' && typeof record.observation.head === 'string') record.readOnly = false;
+        return closed ? undefined : record;
+      });
+      if (!saved) return { ...summary, status: 'held' };
+      if (stale) return { status: 'stale' };
+      cancel?.();
+      if (!closed && saved.owner === owner && saved.phase === 'active') cancel = (settings?.schedule ?? schedule)(poll, Math.max(1, Math.min(intervalMs, saved.started + saved.windowMs - now())));
+      unavailable = false;
+      return present(saved);
+    } catch {
+      unavailable = true;
+      return { ...summary, status: 'held' };
+    }
   }
   function poll() {
-    pending ??= observe().finally(() => {
-      pending = undefined;
-    });
+    pending ??= update('poll')
+      .then(() => undefined)
+      .finally(() => {
+        pending = undefined;
+      });
     return pending;
   }
   active.set(key, {
     identity,
-    close,
-    async read() {
+    async close() {
+      closed = true;
+      cancel?.();
       await pending;
-      return view;
+    },
+    async read(command) {
+      await pending;
+      if (unavailable) return { ...summary, status: 'held' };
+      if (command) return update(command);
+      const record = await transition(options.directory, identity, async () => undefined).catch(() => undefined);
+      return record ? present(record) : { ...summary, status: 'held' };
     },
   });
-  void poll();
+  async function initialize() {
+    // Publish the durable identity before any remote observation can be interrupted.
+    if (!restarting) {
+      const saved = await transition(options.directory, identity, async existing => (existing ? undefined : fresh(identity, now(), windowMs)));
+      if (!saved) {
+        unavailable = true;
+        return;
+      }
+    }
+    await update('initial');
+  }
+  pending = initialize()
+    .catch(() => {
+      unavailable = true;
+    })
+    .then(() => undefined)
+    .finally(() => {
+      pending = undefined;
+    });
 }
 
-export function closeWatches(library: ProjectLibrary): void {
-  for (const watch of watches.get(library)?.values() ?? []) watch.close();
+export async function closeWatches(library: ProjectLibrary): Promise<void> {
+  const active = watches.get(library);
   watches.delete(library);
+  await Promise.all([...(active?.values() ?? [])].map(w => w.close()));
 }
 
-export async function watchStatus(library: ProjectLibrary, location: TaskLocation): Promise<Record<string, unknown>> {
+export async function watchStatus(library: ProjectLibrary, location: TaskLocation, command?: Command): Promise<Record<string, unknown>> {
+  await restoring.get(library);
   const matches = [...(watches.get(library)?.values() ?? [])].filter(({ identity }) => identity.owner === location.owner && identity.taskId === location.taskId);
-  return matches.at(-1)?.read() ?? { status: 'unavailable' };
+  return matches.at(-1)?.read(command) ?? { status: 'unavailable' };
 }
