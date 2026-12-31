@@ -220,10 +220,12 @@ try {
   console.log('PASS Vietnamese mobile, reduced motion and stale operator result');
   await journey(desktop, 'en', paused);
   console.log('PASS success, interruption, failure, idle draft and project reset');
-  await journey(desktop, 'en', held);
-  console.log('PASS simultaneous requests and timeout');
-  await journey(mobile, 'vi', held);
-  console.log('PASS mobile keyboard switch and concurrent requests');
+  for (const lang of ['en', 'vi']) {
+    for (const viewport of [desktop, mobile]) {
+      await journey(viewport, lang, held);
+      console.log('PASS localized working ring, keyboard switch and concurrent requests', lang, viewport.width);
+    }
+  }
   await journey(desktop, 'en', observed);
   console.log('PASS detached and reconfirmed active stream and requested versus confirmed stop');
 } finally {

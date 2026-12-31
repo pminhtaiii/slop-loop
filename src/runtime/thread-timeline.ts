@@ -73,6 +73,13 @@ function toolTimeline(t, live) {
       call.row.append(tr(' · Unresolved', ' · Chưa rõ kết quả'));
     }
   }
+  function moveGroupToEnd() {
+    // Preserve focus and expansion when carrying pending calls past a message.
+    if (group && group.fold.nextSibling) {
+      if (t.view.moveBefore) t.view.moveBefore(group.fold, null);
+      else t.view.append(group.fold);
+    }
+  }
   return {
     unresolved,
     gap,
@@ -98,11 +105,7 @@ function toolTimeline(t, live) {
       if (group) group.elapsed.textContent = tr('Elapsed', 'Đã qua') + ' · ' + seconds + 's';
     },
     show() {
-      // Avoid reparenting the focused disclosure or restarting a sweep on each event.
-      if (group && group.fold.nextSibling) {
-        if (t.view.moveBefore) t.view.moveBefore(group.fold, null);
-        else t.view.append(group.fold);
-      }
+      moveGroupToEnd();
       const before = group?.fold ?? null;
       if (!live.parentNode || live.nextSibling !== before) t.view.insertBefore(live, before);
       live.hidden = false;
@@ -110,7 +113,11 @@ function toolTimeline(t, live) {
     boundary() {
       if (!group) return;
       const pending = active();
-      if (pending.length && pending.length === group.list.childElementCount) return;
+      if (pending.length && pending.length === group.list.childElementCount) {
+        // A stop receipt hides live activity before the last result can arrive.
+        moveGroupToEnd();
+        return;
+      }
       for (const call of pending) call.row.remove();
       if (!group.list.childElementCount) group.fold.remove();
       group = null;

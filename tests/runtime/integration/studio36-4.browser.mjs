@@ -81,6 +81,13 @@ async function journey(locale, width, check) {
   }
 }
 
+async function bothWidths(locale, check) {
+  for (const width of [1280, 390]) {
+    await journey(locale, width, check);
+    console.log('PASS timeline', locale, width);
+  }
+}
+
 try {
   await journey('en-US', 1280, async ({ page, thread, say, tool, fixture, see, close, stream, emit }) => {
     for (let index = 0; index < 35; index++) say('Update ' + index);
@@ -133,7 +140,7 @@ try {
     await see('Activity');
     console.log('PASS stationary shimmer, fallback modes, manual scroll, Latest, disconnect and confirmed stop');
   });
-  await journey('en-US', 1280, async ({ page, thread, see, say, tool, emit, preview }) => {
+  await bothWidths('en-US', async ({ page, thread, see, say, tool, emit, preview }) => {
     say('Compare the inputs.');
     tool(1, 'read-file', 'start', 1);
     tool(2, 'search-code', 'start', 2);
@@ -156,9 +163,12 @@ try {
     tool(3, 'apply-patch', 'start', 18);
     await see('Applying patch…');
     assert.match(await thread.innerText(), /Compare the inputs\.[\s\S]*2 actions completed[\s\S]*The writer skips zero\.[\s\S]*Applying patch…/);
-    if (process.env.STUDIO_TIMELINE_SHOTS) await page.screenshot({ path: process.env.STUDIO_TIMELINE_SHOTS + '/desktop.png' });
+    if (process.env.STUDIO_TIMELINE_SHOTS && page.viewportSize().width === 1280) await page.screenshot({ path: process.env.STUDIO_TIMELINE_SHOTS + '/desktop.png' });
     const summary = thread.getByText('2 actions completed', { exact: true });
+    const marker = () => summary.evaluate(node => getComputedStyle(node).listStyleType);
+    assert.equal(await marker(), 'disclosure-closed');
     await summary.press('Enter');
+    assert.equal(await marker(), 'disclosure-open');
     assert.match(await thread.innerText(), /Reading file.*12 ms[\s\S]*Searching code.*7 ms/);
     tool(3, 'apply-patch', 'end', 48);
     emit('finished', 'Done', {}, 'completed');
@@ -167,7 +177,7 @@ try {
     assert.ok(await summary.evaluate(node => node.matches(':focus')));
     console.log('PASS completed groups between updates, parallel order, keyboard focus and settlement');
   });
-  await journey('vi-VN', 390, async ({ thread, see, say, tool, emit }) => {
+  await bothWidths('vi-VN', async ({ thread, see, say, tool, emit }) => {
     say('Bắt đầu.');
     say('Kiểm tra.');
     tool(1, 'read-file', 'start', 1);
@@ -198,10 +208,10 @@ try {
     assert.match(text, /Bắt đầu\.\s+.*Kiểm tra\.[\s\S]*1 thao tác đã hoàn tất[\s\S]*Còn một tệp\.[\s\S]*2 thao tác đã hoàn tất/);
     assert.match(text, /Công cụ thất bại:[\s\S]*Kiểm tra xác minh 1 · fail/);
     assert.doesNotMatch(text, /0 thao tác/);
-    if (process.env.STUDIO_TIMELINE_SHOTS) await thread.screenshot({ path: process.env.STUDIO_TIMELINE_SHOTS + '/mobile.png' });
+    if (process.env.STUDIO_TIMELINE_SHOTS && thread.page().viewportSize().width === 390) await thread.screenshot({ path: process.env.STUDIO_TIMELINE_SHOTS + '/mobile.png' });
     await thread.getByText('2 thao tác đã hoàn tất', { exact: true }).press('Space');
     assert.match(await thread.innerText(), /13 ms[\s\S]*8 ms · Thất bại[\s\S]*Chưa rõ kết quả[\s\S]*16 ms/);
-    console.log('PASS mobile Vietnamese crossing call, segment reset, unresolved work and failed verdict');
+    console.log('PASS Vietnamese crossing call, segment reset, unresolved work and failed verdict');
   });
   await journey('en-US', 1280, async ({ page, thread, see, emit, say, tool, cursors, stream }) => {
     say('Before the switch.');
@@ -233,7 +243,7 @@ try {
     assert.doesNotMatch(await page.locator('body').innerText(), /Before the switch|action completed/);
     console.log('PASS cursor, switch, duplicate, gap, partial history, reload and no repeated mutation');
   });
-  await journey('en-US', 1280, async ({ page, thread, fixture, tool, emit, see }) => {
+  await journey('en-US', 1280, async ({ page, thread, fixture, tool, emit, say, see }) => {
     tool(1, 'read-file', 'start', 2);
     await see('Reading file…');
     await page.getByRole('button', { name: 'Stop repair' }).click();
@@ -241,10 +251,15 @@ try {
     fixture.confirmation.resolve('completed');
     await thread.getByText(/Work completed before the stop/).waitFor();
     assert.ok(await thread.getByText('Reading file…').isHidden());
+    say('The file was inspected.');
+    await see('The file was inspected.');
+    assert.equal(await thread.evaluate(node => node.getAnimations({ subtree: true }).length), 0);
     tool(1, 'read-file', 'end', 22);
     emit('verification_1_fail', 'Check finished.', { outcome: 'failure' });
     await thread.getByText('Verification check 1 · fail', { exact: true }).filter({ visible: true }).first().waitFor();
     assert.match(await thread.innerText(), /1 action completed/);
+    assert.match(await thread.innerText(), /The file was inspected\.[\s\S]*1 action completed/);
+    assert.equal(await thread.evaluate(node => node.getAnimations({ subtree: true }).length), 0);
     await thread.getByText('1 action completed', { exact: true }).press('Enter');
     assert.match(await thread.innerText(), /Reading file.*20 ms/);
     assert.doesNotMatch(await thread.innerText(), /Unresolved/);

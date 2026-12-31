@@ -4,7 +4,7 @@
 
 [Recovery](../src/runtime/thread-recovery.ts) needs the same server, project and unchanged issue. Pause preauthorized assessment or admission. Retry reads only. Resume within deadlines and approvals after settlement.
 
-[Activity](../src/runtime/thread-stream.ts) replays authenticated SSE after contiguous events and marks gaps partial. Switching detaches observation. Rings mark working threads. Expand assignments and tools inline. Counts track completed calls between updates, even for failed checks. Latest resumes following. Stop needs host support. Admitted drafts never replay.
+[Activity](../src/runtime/thread-stream.ts) replays authenticated SSE after contiguous events and marks gaps partial. Switching detaches observation. Rings mark working threads. Expand marked summaries inline. Calls count where they finish, even after stop confirmation. Latest resumes following. Stop needs host support. Admitted drafts never replay.
 
 [Approve plan](../src/runtime/thread-approval.ts) confirms the decision before resume. Unknown receipts hold work. Actions and revised plans require separate decisions. Questions read local evidence only. Revisit or confirm a decline. Issue revisions require host support. [Review changes](../src/runtime/thread-outcome.ts) shows local evidence. Delivery requires passed checks and acceptance. Check the host before retrying unconfirmed work. Independent replay requires separate proof.
 

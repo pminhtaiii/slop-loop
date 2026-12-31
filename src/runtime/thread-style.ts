@@ -56,8 +56,6 @@ pre{overflow:auto;font:13px/1.75 Consolas,monospace}
 .trace summary,.trace ol,.trace p{font-size:14px;line-height:1.8;color:var(--dim)}
 .trace ol{padding:5px 14px;border-left:1px solid var(--line);margin-left:5px;list-style:none}
 .live{display:block;margin:12px 0;width:fit-content;max-width:100%;font-size:14px;color:var(--dim)}
-.trace summary{list-style:none}
-.trace summary::-webkit-details-marker{display:none}
 @media (prefers-reduced-motion:no-preference) and (forced-colors:none){
   .live{
     background:linear-gradient(90deg,var(--dim) 35%,var(--ink) 50%,var(--dim) 65%) 100% 50%/300% 100%;

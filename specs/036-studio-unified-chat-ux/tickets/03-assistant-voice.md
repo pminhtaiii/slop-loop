@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** done
+**Status:** in-progress
 
 See specs/036-studio-unified-chat-ux/spec.md stories 5–6, “Voice and evidence” and Testing Decisions. Implementation release under contracts/decisions.md. Add independent controlled Chrome coverage at /conversation/thread on the Studio host in English and Vietnamese at desktop and mobile widths. Preserve protected evidence.
 
