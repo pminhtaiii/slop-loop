@@ -90,7 +90,14 @@ function publicationQuestion(panel,taskId,instruction,post,current){
             for(const group of state.proposal.groups)watch.append(el('p',group.file+' · '+group.reason+' · '+group.sources.length));
             if(state.proposal.reportOnly)watch.append(el('p',tr('Report only','Chỉ báo cáo')));
           }
-          if(state.operation==='confirmed')watch.append(el('p',tr('Operation confirmed.','Đã xác nhận thao tác.')));
+          for(const item of state.conversations||[]){
+            const action=item.kind==='reply'?tr('Reply','Trả lời'):tr('Resolution','Đóng thảo luận');
+            const outcome=item.status==='confirmed'?tr(' confirmed for ',' đã xác nhận cho '):tr(' unconfirmed for ',' chưa xác nhận cho ');
+            watch.append(el('p',action+outcome+item.finding+'.'));
+          }
+          if(state.conversationStatus==='settled')watch.append(el('p',tr('Approved conversations settled.','Đã xử lý các thảo luận được cho phép.')));
+          if(state.conversationStatus==='held')watch.append(el('p',tr('Conversation requires manual review.','Cần xem xét thảo luận thủ công.')));
+          if(state.operation==='confirmed'&&state.conversationStatus!=='ambiguous')watch.append(el('p',tr('Operation confirmed.','Đã xác nhận thao tác.')));
           if(state.rounds)watch.append(el('p',tr('Repair rounds used · ','Số lượt sửa đã dùng · ')+state.rounds));
           if(!state.binding||['ended','ambiguous'].includes(state.status))return;
           function control(en,vi,intent){

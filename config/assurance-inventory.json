@@ -84,6 +84,7 @@
   { "path": "tests/runtime/integration/task-pr-investigate.browser.mjs", "job": "additional", "ids": ["task-pr-investigate"] },
   { "path": "tests/runtime/integration/task-pr-recover.browser.mjs", "job": "additional", "ids": ["task-pr-recover"] },
   { "path": "tests/runtime/integration/task-pr-repair.browser.mjs", "job": "additional", "ids": ["task-pr-repair"] },
+  { "path": "tests/runtime/integration/task-pr-feedback.browser.mjs", "job": "additional", "ids": ["task-pr-feedback"] },
   { "path": "tests/runtime/integration/task-delivery-summary.browser.mjs", "job": "additional", "ids": ["task-delivery-summary"] },
   { "path": "tests/runtime/integration/task-continue.browser.mjs", "job": "additional", "ids": ["task-continue"] },
   { "path": "tests/runtime/integration/task-delivery-guards.browser.mjs", "job": "additional", "ids": ["task-delivery-guards"] },

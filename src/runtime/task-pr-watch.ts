@@ -1,3 +1,4 @@
+import { settle, report, withdraw } from './task-pr-feedback.ts';
 /** Trusted host owns the polling window. The browser supplies only a command and a version. */
 import { randomUUID } from 'node:crypto';
 import type { ProjectLibrary, ProjectOptions } from './project-library.ts';
@@ -59,10 +60,12 @@ export function startWatch(library: ProjectLibrary, options: ProjectOptions, ide
   }
   function present(record: WatchRecord) {
     const phase = record.phase;
+    const feedback = report(record);
     const observation = phase === 'active' ? record.observation : phase === 'expired' ? expired(record.observation) : { status: phase };
     return {
       ...summary,
       ...observation,
+      ...feedback,
       repair: record.owner === owner ? record.repair : undefined,
       history: record.history.map(({ event, at }) => ({ event, at })),
       canRepair: !!settings?.repair && !!settings.reconcile && record.owner === owner && !record.readOnly && record.rounds < 3 && phase === 'active',
@@ -122,6 +125,8 @@ export function startWatch(library: ProjectLibrary, options: ProjectOptions, ide
     if (next.status === 'ended' || next.status === 'handoff') record.phase = next.status;
     if (previous.head !== next.head || previous.baseTip !== next.baseTip || previous.status !== next.status) note(String(next.status));
     record.observation = next;
+    withdraw(record, settings?.monitorOnly === true);
+    report(record);
   }
   async function update(action: 'initial' | 'poll' | Command | Decision | RepairCommand): Promise<Record<string, unknown>> {
     let stale = false;
@@ -176,6 +181,7 @@ export function startWatch(library: ProjectLibrary, options: ProjectOptions, ide
           record.history.push({ event: intent, at: now() });
           record.readOnly = true;
           if (intent === 'watch-stop') {
+            withdraw(record, true);
             record.phase = 'stopped';
             return record;
           }
@@ -186,6 +192,24 @@ export function startWatch(library: ProjectLibrary, options: ProjectOptions, ide
         }
         record.owner = owner;
         await observe(record);
+        if (action === 'poll' || action === 'initial')
+          await settle(
+            record,
+            settings?.conversations,
+            () =>
+              action === 'poll' &&
+              !closed &&
+              !record.readOnly &&
+              record.phase === 'active' &&
+              !record.followUp &&
+              !settings?.monitorOnly &&
+              !settings?.taskHold?.(identity.taskId) &&
+              options.taskSetup !== false &&
+              !!options.localDelivery?.permitted() &&
+              now() < record.started + record.windowMs,
+            checkpoint,
+            () => observe(record),
+          );
         // Only fresh, complete evidence on explicit resume releases the restart hold.
         if (typeof action !== 'string' && record.phase === 'active' && typeof record.observation.head === 'string') record.readOnly = false;
         return closed ? undefined : record;

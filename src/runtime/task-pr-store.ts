@@ -1,3 +1,4 @@
+import type { ConversationReceipt } from './task-pr-feedback.ts';
 /** One durable journal per project, repository and PR. All transitions use the same kernel lock. */
 import { randomUUID } from 'node:crypto';
 import { join, resolve } from 'node:path';
@@ -34,8 +35,9 @@ export interface WatchRecord {
     reviews: { role: string; status: string }[];
     replies: boolean;
     resolutions: boolean;
-    findings: { id: string; version: string; thread?: string; file: string; reason: string }[];
+    findings: { withdrawn?: boolean; id: string; version: string; thread?: string; file: string; reason: string }[];
   };
+  conversations?: ConversationReceipt[];
   rounds: number;
   history: { event: string; at: number; head?: string }[];
   operation?: { kind: 'push' | 'reply' | 'resolve' | 'ready'; id: string; head: string; status: 'pending' | 'confirmed' | 'ambiguous' };
@@ -128,7 +130,24 @@ async function read(root: string, name: string): Promise<WatchRecord | undefined
             typeof f.version === 'string' &&
             typeof f.file === 'string' &&
             typeof f.reason === 'string' &&
+            (f.withdrawn === undefined || typeof f.withdrawn === 'boolean') &&
             (f.thread === undefined || typeof f.thread === 'string'),
+        ),
+    );
+  }
+  if (record.conversations !== undefined) {
+    ensure(
+      Array.isArray(record.conversations) &&
+        record.conversations.every(
+          (r: unknown) =>
+            isObj(r) &&
+            typeof r.id === 'string' &&
+            typeof r.head === 'string' &&
+            typeof r.finding === 'string' &&
+            typeof r.version === 'string' &&
+            (r.thread === undefined || typeof r.thread === 'string') &&
+            ['pending', 'confirmed', 'ambiguous'].includes(String(r.status)) &&
+            (r.kind === 'reply' ? typeof r.body === 'string' : r.kind === 'resolve' && typeof r.thread === 'string'),
         ),
     );
   }

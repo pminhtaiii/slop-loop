@@ -9,6 +9,8 @@ import { label } from './task-pr-policy.ts';
 export interface Feedback {
   id: string;
   version: string;
+  openVersion: string;
+  bodyDigest: string;
   author: string;
   human: boolean;
   url: string;
@@ -75,7 +77,7 @@ export async function feedback(host: PublicationHost, identity: PullIdentity, he
     const item = { id, author: label(author.login), human: author.__typename !== 'Bot', url, kind, state, ...(thread ? { thread } : {}), resolved, outdated };
     const version = digest([item, updatedAt, body]);
     ensure(!items.has(id) || items.get(id)?.version === version);
-    items.set(id, { ...item, version, summary });
+    items.set(id, { ...item, version, summary, openVersion: digest([{ ...item, resolved: false }, updatedAt, body]), bodyDigest: digest(body) });
     ensure(items.size <= 400);
   }
   for (const kind of ['reviews', 'comments'] as const) for (const row of await rows(kind)) add(row, kind);

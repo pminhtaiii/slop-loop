@@ -1,3 +1,4 @@
+import type { ConversationHost } from './task-pr-feedback.ts';
 import type { PullIdentity } from './task-pr-github.ts';
 import type { WatchRecord } from './task-pr-store.ts';
 import type { GitHubTarget } from './task-publication-destination.ts';
@@ -25,6 +26,7 @@ export interface OwnerPolicy {
 }
 
 export interface WatchOptions {
+  readonly conversations?: ConversationHost;
   readonly repair?: RepairHost;
   readonly monitorOnly?: boolean;
   /** Resolve previously verified, read-only code and requirements evidence locally. No provider or action authority. */
