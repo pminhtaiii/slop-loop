@@ -9,7 +9,7 @@ import { inventory, type PullIdentity } from './task-pr-github.ts';
 import { assess } from './task-pr-checks.ts';
 import { githubHost } from './task-publication-cli.ts';
 import { fresh, restore, transition, watchName, type WatchRecord } from './task-pr-store.ts';
-import { investigate, expired, declinedRequests, type Decision } from './task-pr-investigate.ts';
+import { investigate, expired, decisionKeys, type Decision } from './task-pr-investigate.ts';
 import { repair, type RepairCommand, type RepairSession } from './task-pr-repair.ts';
 
 interface Command {
@@ -102,7 +102,11 @@ export function startWatch(library: ProjectLibrary, options: ProjectOptions, ide
   async function observe(record: WatchRecord, decision?: Decision, includeReady = false) {
     const at = now();
     const previous = record.observation;
-    record.declines ??= declinedRequests(previous);
+    if (!record.accepted || !record.declines) {
+      const prior = decisionKeys(previous);
+      record.declines ??= prior.declines;
+      record.accepted ??= prior.accepted;
+    }
     const note = (event: string) => record.history.push({ event, at, ...(typeof previous.head === 'string' ? { head: previous.head } : {}) });
     const hold = settings?.taskHold?.(identity.taskId);
     if (hold) {
@@ -122,6 +126,7 @@ export function startWatch(library: ProjectLibrary, options: ProjectOptions, ide
         if (data.status === 'superseded') {
           delete record.supervisedTip;
           record.declines = [];
+          record.accepted = [];
         }
         if (data.status === 'complete') {
           const tip = digest([data.head, data.baseTip]);
@@ -133,7 +138,10 @@ export function startWatch(library: ProjectLibrary, options: ProjectOptions, ide
             push.head === data.head &&
             record.successor?.commit === data.head &&
             record.supervisedTip === digest([record.successor.parent, data.baseTip]);
-          if (tip !== record.supervisedTip && !successor) delete record.supervisedTip;
+          if (tip !== record.supervisedTip) {
+            record.accepted = [];
+            if (!successor) delete record.supervisedTip;
+          }
           const target = { ...identity.target, baseTip: data.baseTip };
           const policy = currentPolicy(settings?.ownerPolicy?.(identity.projectId, structuredClone(target)), target);
           next = investigate(
@@ -143,9 +151,9 @@ export function startWatch(library: ProjectLibrary, options: ProjectOptions, ide
             monitoring(record) ? { ...settings, monitorOnly: true } : settings,
             previous,
             record.supervisedTip && now() < record.started + record.windowMs ? decision : undefined,
-            record.declines,
+            { declines: record.declines, accepted: record.accepted },
           );
-          if (data.findings) record.declines = declinedRequests(next);
+          if (data.findings) Object.assign(record, decisionKeys(next));
           next.draft = data.draft;
           next.mergeable = data.mergeable;
         } else next = { status: data.status };

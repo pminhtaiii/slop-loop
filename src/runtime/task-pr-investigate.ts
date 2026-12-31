@@ -42,12 +42,26 @@ function validated(items: readonly Conclusion[] | undefined, reviews: Set<string
   return result;
 }
 
+interface RequestRow {
+  id?: unknown;
+  version?: unknown;
+}
+
 /** A refusal survives a check rerun, but never a new revision or edited request. */
-export function declinedRequests(observation: Record<string, unknown>): string[] {
-  if (!Array.isArray(observation.findings)) return [];
+function declineKey(head: unknown, baseTip: unknown, rows: readonly RequestRow[]) {
+  const request = digest([head, baseTip, rows.map(row => [row.id, row.version])]);
+  return (row: RequestRow) => digest([request, row.id, row.version]);
+}
+
+/** Persist only dispute decisions. Accepted bindings already include the exact assessment and diagnosis. */
+export function decisionKeys(observation: Record<string, unknown>): { declines: string[]; accepted: string[] } {
+  if (!Array.isArray(observation.findings)) return { declines: [], accepted: [] };
   const rows = observation.findings.filter(isObj);
-  const request = digest([observation.head, observation.baseTip, rows.map(row => [row.id, row.version])]);
-  return rows.filter(row => row.disposition === 'decline').map(row => digest([request, row.id, row.version]));
+  const key = declineKey(observation.head, observation.baseTip, rows);
+  return {
+    declines: rows.filter(row => row.disposition === 'decline').map(key),
+    accepted: rows.flatMap(row => (row.disposition === 'accept' && typeof row.binding === 'string' ? [row.binding] : [])),
+  };
 }
 
 export function investigate(
@@ -57,16 +71,15 @@ export function investigate(
   settings: WatchOptions | undefined,
   previous: Record<string, unknown>,
   decision?: Decision,
-  declines = declinedRequests(previous),
+  decisions = decisionKeys(previous),
 ): Record<string, unknown> {
   if (!data.findings) return { ...assessment, investigation: 'unavailable' };
   const { checks, head, baseTip } = assessment;
   const failed = checks.flatMap(c => (c.outcome === 'blocked' && c.id !== undefined ? [{ id: 'check:' + c.producer + ':' + c.id, attempt: c.id, name: c.name }] : []));
   const context = { identity, head, baseTip, findings: data.findings, checks: failed };
-  const request = digest([head, baseTip, data.findings.map(row => [row.id, row.version])]);
+  const key = declineKey(head, baseTip, data.findings);
   const evidence = digest([context, assessment, settings?.monitorOnly === true]);
   const unchanged = previous.evidence === evidence;
-  const old = unchanged && Array.isArray(previous.findings) ? previous.findings.filter(isObj) : [];
   const prior = unchanged && Array.isArray(previous.conclusions) ? previous.conclusions : undefined;
   const conclusions = validated(prior ?? settings?.diagnose?.(structuredClone(context)), new Set(data.findings.map(r => r.id)), new Set(failed.map(c => c.id)));
   const groups = new Map<string, { file: string; reason: string; sources: { id: string; url: string }[] }>();
@@ -82,8 +95,8 @@ export function investigate(
     const item = conclusions.get(row.id);
     const category = row.resolved ? 'resolved' : (item?.category ?? 'unknown');
     const binding = category === 'disputed' && !settings?.monitorOnly ? digest([evidence, row.id, item]) : undefined;
-    const saved = binding && (declines.includes(digest([request, row.id, row.version])) ? 'decline' : old.find(r => r.binding === binding)?.disposition);
-    const disposition = saved === 'accept' || saved === 'decline' ? saved : binding && unchanged && decision?.binding === binding ? decision.resolution : undefined;
+    const saved = binding && (decisions.declines.includes(key(row)) ? 'decline' : decisions.accepted.includes(binding) ? 'accept' : undefined);
+    const disposition = saved ?? (binding && unchanged && decision?.binding === binding ? decision.resolution : undefined);
     if (item && (category === 'correction' || disposition === 'accept')) group(item, row.url);
     return {
       ...row,

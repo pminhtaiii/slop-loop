@@ -21,6 +21,7 @@ export interface WatchRecord {
   windowMs: number;
   observation: Record<string, unknown>;
   declines?: string[];
+  accepted?: string[];
   binding: string;
   owner: string;
   phase: 'active' | 'stopped' | 'expired' | 'ended' | 'handoff' | 'approval' | 'rejected' | 'ambiguous';
@@ -98,7 +99,7 @@ async function read(root: string, name: string): Promise<WatchRecord | undefined
   const { checksum, ...record } = value;
   ensure(
     checksum === digest(record) &&
-      (record.declines === undefined || (Array.isArray(record.declines) && record.declines.every(key => typeof key === 'string' && /^[a-f0-9]{64}$/u.test(key)))) &&
+      [record.declines, record.accepted].every(keys => keys === undefined || (Array.isArray(keys) && keys.every(key => typeof key === 'string' && /^[a-f0-9]{64}$/u.test(key)))) &&
       (record.supervisedTip === undefined || (typeof record.supervisedTip === 'string' && /^[a-f0-9]{64}$/u.test(record.supervisedTip))) &&
       typeof record.windowMs === 'number' &&
       typeof record.owner === 'string' &&
