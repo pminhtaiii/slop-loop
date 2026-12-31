@@ -102,7 +102,14 @@ function publicationQuestion(panel,taskId,instruction,post,current){
           if(state.conversationStatus==='held')watch.append(el('p',tr('Conversation requires manual review.','Cần xem xét thảo luận thủ công.')));
           if(state.operation==='confirmed'&&state.conversationStatus!=='ambiguous')watch.append(el('p',tr('Operation confirmed.','Đã xác nhận thao tác.')));
           if(state.rounds)watch.append(el('p',tr('Repair rounds used · ','Số lượt sửa đã dùng · ')+state.rounds));
-          if(!state.binding||['ended','ambiguous'].includes(state.status))return;
+          if(['ended','ambiguous'].includes(state.status))return;
+          if(!state.binding){
+            if(['held','unavailable'].includes(state.status))watch.append(button('Retry monitoring','Thử theo dõi lại',()=>{
+              watch.replaceChildren(el('p',tr('Watching draft checks…','Đang theo dõi kiểm tra PR…')));
+              void refresh();
+            }));
+            return;
+          }
           function control(en,vi,intent){
             watch.append(button(en,vi,()=>{
               watch.replaceChildren(el('p',tr('Updating monitoring…','Đang cập nhật theo dõi…')));
@@ -224,16 +231,23 @@ function publicationQuestion(panel,taskId,instruction,post,current){
   if(needsBase)details({status:'destination'},{});
   else if(intent)void preview(intent);
   else if(!instruction){
-    void post('publication',{intent:'watch',taskId}).catch(()=>({})).then(state=>{
+    async function loadWatch(){
+      question.replaceChildren();
+      const state=await post('publication',{intent:'watch',taskId}).catch(()=>undefined);
       if(!question.isConnected||!current())return;
-      if(!state.url||!state.binding)return ask();
+      if(!state){
+        question.append(button('Retry monitoring','Thử theo dõi lại',()=>void loadWatch()));
+        return;
+      }
+      if(!state.url||(!state.binding&&state.status!=='held'))return ask();
       const link=el('a','PR #'+state.url.split('/').at(-1));
       link.href=state.url;
       link.target='_blank';
       link.rel='noopener noreferrer';
       question.append(link);
       monitor(link);
-    });
+    }
+    void loadWatch();
   }
   else ask();
 }

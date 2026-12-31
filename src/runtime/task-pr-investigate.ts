@@ -42,6 +42,14 @@ function validated(items: readonly Conclusion[] | undefined, reviews: Set<string
   return result;
 }
 
+/** A refusal survives a check rerun, but never a new revision or edited request. */
+export function declinedRequests(observation: Record<string, unknown>): string[] {
+  if (!Array.isArray(observation.findings)) return [];
+  const rows = observation.findings.filter(isObj);
+  const request = digest([observation.head, observation.baseTip, rows.map(row => [row.id, row.version])]);
+  return rows.filter(row => row.disposition === 'decline').map(row => digest([request, row.id, row.version]));
+}
+
 export function investigate(
   data: Inventory,
   assessment: Assessment,
@@ -49,11 +57,13 @@ export function investigate(
   settings: WatchOptions | undefined,
   previous: Record<string, unknown>,
   decision?: Decision,
+  declines = declinedRequests(previous),
 ): Record<string, unknown> {
   if (!data.findings) return { ...assessment, investigation: 'unavailable' };
   const { checks, head, baseTip } = assessment;
   const failed = checks.flatMap(c => (c.outcome === 'blocked' && c.id !== undefined ? [{ id: 'check:' + c.producer + ':' + c.id, attempt: c.id, name: c.name }] : []));
   const context = { identity, head, baseTip, findings: data.findings, checks: failed };
+  const request = digest([head, baseTip, data.findings.map(row => [row.id, row.version])]);
   const evidence = digest([context, assessment, settings?.monitorOnly === true]);
   const unchanged = previous.evidence === evidence;
   const old = unchanged && Array.isArray(previous.findings) ? previous.findings.filter(isObj) : [];
@@ -72,7 +82,7 @@ export function investigate(
     const item = conclusions.get(row.id);
     const category = row.resolved ? 'resolved' : (item?.category ?? 'unknown');
     const binding = category === 'disputed' && !settings?.monitorOnly ? digest([evidence, row.id, item]) : undefined;
-    const saved = binding && old.find(r => r.binding === binding)?.disposition;
+    const saved = binding && (declines.includes(digest([request, row.id, row.version])) ? 'decline' : old.find(r => r.binding === binding)?.disposition);
     const disposition = saved === 'accept' || saved === 'decline' ? saved : binding && unchanged && decision?.binding === binding ? decision.resolution : undefined;
     if (item && (category === 'correction' || disposition === 'accept')) group(item, row.url);
     return {

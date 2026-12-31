@@ -49,25 +49,28 @@ async function inspect(host: PublicationHost, identity: PullIdentity) {
   return { head, baseTip, closed: pull.state === 'closed', draft: pull.draft, mergeable: pull.mergeable };
 }
 
-async function pages(host: PublicationHost, path: string, field?: string): Promise<Record<string, unknown>[]> {
+async function pages(host: PublicationHost, path: string, kind: 'workflows' | 'check_runs' | 'rules' | 'statuses'): Promise<Record<string, unknown>[]> {
   const result: Record<string, unknown>[] = [];
   const ids = new Set<number>();
   let total: number | undefined;
   for (let page = 1; page <= 10; page++) {
     const response = await host.github(path + (path.includes('?') ? '&' : '?') + 'per_page=100&page=' + page);
     let rows = response;
-    if (field) {
+    if (kind === 'workflows' || kind === 'check_runs') {
       ensure(isObj(response) && typeof response.total_count === 'number' && Number.isSafeInteger(response.total_count) && response.total_count >= 0);
       total ??= response.total_count;
       ensure(total === response.total_count);
-      rows = response[field];
+      rows = response[kind];
     }
     ensure(Array.isArray(rows) && rows.length <= 100);
     for (const row of rows as unknown[]) {
       ensure(isObj(row));
-      const id = positiveId(row.id);
-      ensure(!ids.has(id));
-      ids.add(id);
+      // Branch rules are typed entries without a unique row ID.
+      if (kind !== 'rules') {
+        const id = positiveId(row.id);
+        ensure(!ids.has(id));
+        ids.add(id);
+      }
       result.push(row);
     }
     if (rows.length < 100 || total === result.length) {
@@ -104,10 +107,9 @@ async function requirements(host: PublicationHost, target: GitHubTarget, baseTip
       }
     }
   }
-  const rules = await host.github(path + '/rules/branches/' + ref);
-  ensure(Array.isArray(rules) && rules.length < 100);
-  for (const rule of rules as unknown[]) {
-    ensure(isObj(rule) && typeof rule.type === 'string' && rule.type !== 'workflows');
+  const rules = await pages(host, path + '/rules/branches/' + ref, 'rules');
+  for (const rule of rules) {
+    ensure(typeof rule.type === 'string' && rule.type !== 'workflows');
     if (rule.type !== 'required_status_checks') continue;
     ensure(isObj(rule.parameters) && Array.isArray(rule.parameters.required_status_checks));
     for (const item of rule.parameters.required_status_checks as unknown[]) {
@@ -146,7 +148,7 @@ export async function inventory(host: PublicationHost, identity: PullIdentity, f
     })
     .map(row => positiveId(row.id));
   const runs = await pages(host, commit + '/check-runs?filter=latest', 'check_runs');
-  const statuses = await pages(host, commit + '/statuses');
+  const statuses = await pages(host, commit + '/statuses', 'statuses');
   const findings = await feedback(host, identity, head, baseTip);
   const last = await inspect(host, identity);
   if (last.closed) return { status: 'ended' } as const;
