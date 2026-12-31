@@ -64,7 +64,7 @@ export function startWatch(library: ProjectLibrary, options: ProjectOptions, ide
       ...summary,
       ...observation,
       repair: record.owner === owner ? record.repair : undefined,
-      history: record.history,
+      history: record.history.map(({ event, at }) => ({ event, at })),
       canRepair: !!settings?.repair && !!settings.reconcile && record.owner === owner && !record.readOnly && record.rounds < 3 && phase === 'active',
       windowMs: record.windowMs,
       readOnly: record.readOnly,
