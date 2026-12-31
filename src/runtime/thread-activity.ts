@@ -43,6 +43,7 @@ function observeThread(t, id, status) {
           signal,
         ).catch(() => null);
         const outcome = result?.activityId === id ? result.outcome : null;
+        if (outcome === 'stopped' || outcome === 'completed') t.reader?.finish(id);
         stop.textContent =
           outcome === 'stopped'
             ? tr('Host confirmed stop. Earlier changes may remain.', 'Đã dừng. Thay đổi trước đó có thể vẫn còn.')

@@ -7,10 +7,17 @@ async function questionActivity(t, id, status) {
   let cursor = 0,
     retries = 0,
     interrupted=false,
+    settled=false,
     connection,
     wake;
   const reader = {
+    finish(activityId) {
+      if (id !== activityId) return;
+      settled = true;
+      setWorking(t, false);
+    },
     detach() {
+      setWorking(t, false);
       interrupted=true;
       activity.disconnect();
       connection?.abort();
@@ -67,6 +74,9 @@ async function questionActivity(t, id, status) {
             if (ev.activityId !== id || !Number.isSafeInteger(ev.sequence)) throw Error();
             if (ev.sequence <= cursor) continue;
             if (ev.sequence !== cursor + 1) throw Error();
+            const observed = ['started', 'progress'].includes(ev.kind)
+              && ev.stage !== 'specialist_interrupted' && ev.details?.outcome !== 'failure';
+            setWorking(t, observed && !settled);
             activity.event(ev);
             recovery.remove();
             cursor = ev.sequence;
@@ -77,6 +87,7 @@ async function questionActivity(t, id, status) {
       } catch {
         if (streamSignal.aborted) continue;
       } finally {
+        setWorking(t, false);
         activity.disconnect();
       }
       interrupted=true;
