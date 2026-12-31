@@ -1,4 +1,5 @@
 /** Unified Chat offers one combined push and draft decision. Never infer publication approval from prose. */
+import { CORRECTION_UI } from './task-pr-repair-ui.ts';
 export const PUBLICATION_UI = String.raw`
 function draftIntent(text){
   if(!/\b(?:pr|pull request)\b/iu.test(text))return;
@@ -25,10 +26,10 @@ function publicationQuestion(panel,taskId,instruction,post,current){
         line.after(watch);
         watch.textContent=tr('Watching draft checks…','Đang theo dõi kiểm tra PR…');
         let timer;
-        async function refresh(intent='watch',binding){
+        async function refresh(intent='watch',binding,permissions={}){
           clearTimeout(timer);
           if(!watch.isConnected||!current())return;
-          const state=await post('publication',{intent,taskId,binding}).catch(()=>({status:'unavailable'}));
+          const state=await post('publication',{intent,taskId,binding,...permissions}).catch(()=>({status:'unavailable'}));
           if(!watch.isConnected||!current())return;
           if(state.status==='stale')return refresh();
           const labels={
@@ -98,7 +99,8 @@ function publicationQuestion(panel,taskId,instruction,post,current){
               void refresh(intent,state.binding);
             }));
           }
-          if(state.status==='handoff')control('Follow up on PR','Theo dõi lại PR','watch-follow-up');
+          ${CORRECTION_UI}
+ if(state.status==='handoff')control('Follow up on PR','Theo dõi lại PR','watch-follow-up');
           else if(['stopped','expired','approval','rejected'].includes(state.status))control('Resume monitoring','Tiếp tục theo dõi','watch-resume');
           else {
             if(state.readOnly){

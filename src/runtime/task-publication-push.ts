@@ -22,6 +22,23 @@ async function dispose(folder: string) {
   await rm(folder, { recursive: true, force: true, maxRetries: 2 });
 }
 export async function createHead(input: Push, localTransport?: Transport, cleanup = dispose): Promise<PushOutcome> {
+  return push(input, '', localTransport, cleanup);
+}
+/** Update only the existing expected parent. Reject merges and unrelated commits before opening the transport. */
+export async function advanceHead(input: Push & { expected: string }, localTransport?: Transport): Promise<PushOutcome> {
+  ensure(/^[a-f0-9]{40}$/u.test(input.expected) && /^[a-f0-9]{40}$/u.test(input.commit));
+  const { stdout } = await run('git', ['--no-replace-objects', '--git-dir=' + input.common, 'cat-file', 'commit', input.commit], { env: githubEnvironment(), windowsHide: true, timeout: 10000 });
+  ensure(
+    stdout
+      .split('\n\n')[0]
+      ?.split('\n')
+      .filter(line => line.startsWith('parent '))
+      .join() ===
+      'parent ' + input.expected,
+  );
+  return push(input, input.expected, localTransport, dispose);
+}
+async function push(input: Push, expected: string, localTransport: Transport | undefined, cleanup: typeof dispose): Promise<PushOutcome> {
   const { common, head, commit, repository } = input;
   const url = 'https://github.com/' + repository + '.git';
   const remote = localTransport ? localTransport(url) : url;
@@ -54,7 +71,7 @@ export async function createHead(input: Push, localTransport?: Transport, cleanu
       '--no-verify',
       '--no-follow-tags',
       '--recurse-submodules=no',
-      '--force-with-lease=' + ref + ':',
+      '--force-with-lease=' + ref + ':' + expected,
       '--',
       remote,
       commit + ':' + ref,
@@ -71,7 +88,7 @@ export async function createHead(input: Push, localTransport?: Transport, cleanu
       return 'unknown';
     });
     if (typeof result === 'string') return result;
-    return result.stdout.split(/\r?\n/u).some(row => row.startsWith('*\t' + commit + ':' + ref + '\t')) ? 'created' : 'unknown';
+    return result.stdout.split(/\r?\n/u).some(row => row.startsWith((expected ? ' ' : '*') + '\t' + commit + ':' + ref + '\t')) ? 'created' : 'unknown';
   } finally {
     // A temporary directory cleanup failure cannot change a confirmed remote outcome.
     await cleanup(cwd).catch(() => process.emitWarning('Studio could not remove the temporary publication directory.', { code: 'STUDIO_PUBLICATION_CLEANUP' }));

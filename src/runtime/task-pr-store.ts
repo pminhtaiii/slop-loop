@@ -24,6 +24,18 @@ export interface WatchRecord {
   phase: 'active' | 'stopped' | 'expired' | 'ended' | 'handoff' | 'approval' | 'rejected' | 'ambiguous';
   followUp: boolean;
   readOnly: boolean;
+  repair?: Record<string, unknown>;
+  successor?: {
+    commit: string;
+    parent: string;
+    tree: string;
+    evidence: string;
+    passed: number;
+    reviews: { role: string; status: string }[];
+    replies: boolean;
+    resolutions: boolean;
+    findings: { id: string; version: string; thread?: string; file: string; reason: string }[];
+  };
   rounds: number;
   history: { event: string; at: number; head?: string }[];
   operation?: { kind: 'push' | 'reply' | 'resolve' | 'ready'; id: string; head: string; status: 'pending' | 'confirmed' | 'ambiguous' };
@@ -79,6 +91,47 @@ async function read(root: string, name: string): Promise<WatchRecord | undefined
       ['active', 'stopped', 'expired', 'ended', 'handoff', 'approval', 'rejected', 'ambiguous'].includes(String(record.phase)),
   );
   timing({ windowMs: record.windowMs });
+  if (record.repair !== undefined) {
+    const approval = record.repair;
+    ensure(
+      record.phase === 'approval' &&
+        isObj(approval) &&
+        ['repair', 'commit', 'push'].includes(String(approval.stage)) &&
+        typeof approval.token === 'string' &&
+        Array.isArray(approval.files) &&
+        Array.isArray(approval.groups) &&
+        Array.isArray(approval.checks),
+    );
+  }
+  if (record.successor !== undefined) {
+    const s = record.successor;
+    ensure(
+      isObj(s) &&
+        [s.commit, s.parent, s.tree].every(x => typeof x === 'string' && /^[a-f0-9]{40}$/u.test(x)) &&
+        typeof s.evidence === 'string' &&
+        /^[a-f0-9]{64}$/u.test(s.evidence) &&
+        typeof s.passed === 'number' &&
+        Number.isSafeInteger(s.passed) &&
+        s.passed > 0 &&
+        typeof s.replies === 'boolean' &&
+        typeof s.resolutions === 'boolean' &&
+        (!s.resolutions || s.replies),
+    );
+    const reviews = s.reviews;
+    ensure(Array.isArray(reviews) && reviews.length === 2 && ['standards', 'spec'].every(role => reviews.some(r => isObj(r) && r.role === role && r.status === 'pass')));
+    ensure(
+      Array.isArray(s.findings) &&
+        s.findings.every(
+          (f: unknown) =>
+            isObj(f) &&
+            typeof f.id === 'string' &&
+            typeof f.version === 'string' &&
+            typeof f.file === 'string' &&
+            typeof f.reason === 'string' &&
+            (f.thread === undefined || typeof f.thread === 'string'),
+        ),
+    );
+  }
   if (record.operation !== undefined) {
     const op = record.operation;
     ensure(
@@ -102,7 +155,11 @@ export async function restore(directory: string, accept: (identity: PullIdentity
     if (previous && (await accept(previous.identity))) attach(previous.identity);
   }
 }
-export async function transition(directory: string, identity: PullIdentity, change: (record: WatchRecord | undefined) => Promise<WatchRecord | undefined>): Promise<WatchRecord | undefined> {
+export async function transition(
+  directory: string,
+  identity: PullIdentity,
+  change: (record: WatchRecord | undefined, checkpoint: (record: WatchRecord) => Promise<void>) => Promise<WatchRecord | undefined>,
+): Promise<WatchRecord | undefined> {
   const root = resolve(directory);
   await directoryId(root);
   const name = watchName(identity);
@@ -112,18 +169,21 @@ export async function transition(directory: string, identity: PullIdentity, chan
     async () => {
       const previous = await read(root, name);
       ensure(!previous || digest(previous.identity) === digest(identity));
-      const record = await change(previous);
-      if (!record) return previous;
-      record.binding = randomUUID();
-      const temp = path + '.' + randomUUID();
-      const data = JSON.stringify({ ...record, checksum: digest(record) });
-      ensure(Buffer.byteLength(data) <= limit);
-      await writeFile(temp, data, { flag: 'wx', mode: 0o600 });
-      try {
-        await rename(temp, path);
-      } finally {
-        await unlink(temp).catch(() => undefined);
+      async function checkpoint(record: WatchRecord) {
+        record.binding = randomUUID();
+        const temp = path + '.' + randomUUID();
+        const data = JSON.stringify({ ...record, checksum: digest(record) });
+        ensure(Buffer.byteLength(data) <= limit);
+        await writeFile(temp, data, { flag: 'wx', mode: 0o600 });
+        try {
+          await rename(temp, path);
+        } finally {
+          await unlink(temp).catch(() => undefined);
+        }
       }
+      const record = await change(previous, checkpoint);
+      if (!record) return previous;
+      await checkpoint(record);
       return record;
     },
     100,

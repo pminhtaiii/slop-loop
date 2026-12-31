@@ -59,6 +59,14 @@ export async function publication({
 }): Promise<Record<string, unknown>> {
   const { intent, binding } = body;
   const location = await taskLocation(options.directory, project, caller, { taskId });
+  if (intent === 'repair-preview' || intent === 'repair-approve' || intent === 'repair-commit' || intent === 'repair-push' || intent === 'repair-decline') {
+    ensure(
+      only(body, intent === 'repair-approve' ? ['selection', 'taskId', 'intent', 'binding', 'replies', 'resolutions'] : ['selection', 'taskId', 'intent', 'binding']) &&
+        typeof binding === 'string' &&
+        [body.replies, body.resolutions].every(v => v === undefined || typeof v === 'boolean'),
+    );
+    return watchStatus(library, location, { repair: intent, binding, current, project, location, replies: body.replies === true, resolutions: body.resolutions === true });
+  }
   if (intent === 'disposition') {
     const { resolution } = body;
     ensure(

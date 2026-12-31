@@ -4,6 +4,7 @@ import type { GitHubTarget } from './task-publication-destination.ts';
 import { containsCredential } from './project-source.ts';
 import { ensure } from './task-state.ts';
 import type { Diagnosis } from './task-pr-investigate.ts';
+import type { RepairHost } from './task-pr-repair.ts';
 
 export interface CheckPolicy {
   readonly name: string;
@@ -24,6 +25,7 @@ export interface OwnerPolicy {
 }
 
 export interface WatchOptions {
+  readonly repair?: RepairHost;
   readonly monitorOnly?: boolean;
   /** Resolve previously verified, read-only code and requirements evidence locally. No provider or action authority. */
   readonly diagnose?: Diagnosis;

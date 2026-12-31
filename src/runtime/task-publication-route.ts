@@ -6,7 +6,9 @@ import { publication } from './task-publication-control.ts';
 
 export async function publicationRoute(req: IncomingMessage, res: ServerResponse, library: ProjectLibrary, options: ProjectOptions): Promise<void> {
   const body = await readBody(req);
-  ensure(req.method === 'POST' && !Array.isArray(body) && only(body, ['selection', 'taskId', 'intent', 'remote', 'base', 'head', 'title', 'description', 'binding', 'resolution']));
+  ensure(
+    req.method === 'POST' && !Array.isArray(body) && only(body, ['selection', 'taskId', 'intent', 'remote', 'base', 'head', 'title', 'description', 'binding', 'resolution', 'replies', 'resolutions']),
+  );
   const { selection } = body;
   const caller = req.headers['x-studio-caller'] ?? '';
   const taskId = idOf(body.taskId);

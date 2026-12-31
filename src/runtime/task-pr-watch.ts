@@ -8,6 +8,7 @@ import { assess } from './task-pr-checks.ts';
 import { githubHost } from './task-publication-cli.ts';
 import { fresh, restore, transition, watchName, type WatchRecord } from './task-pr-store.ts';
 import { investigate, expired, type Decision } from './task-pr-investigate.ts';
+import { repair, type RepairCommand, type RepairSession } from './task-pr-repair.ts';
 
 interface Command {
   intent: 'watch-stop' | 'watch-resume' | 'watch-follow-up';
@@ -15,7 +16,7 @@ interface Command {
 }
 interface Watch {
   readonly identity: PullIdentity;
-  read(command?: Command | Decision): Promise<Record<string, unknown>>;
+  read(command?: Command | Decision | RepairCommand): Promise<Record<string, unknown>>;
   close(): Promise<void>;
 }
 const watches = new WeakMap<ProjectLibrary, Map<string, Watch>>();
@@ -50,6 +51,7 @@ export function startWatch(library: ProjectLibrary, options: ProjectOptions, ide
   const summary = { intervalMs, windowMs, url: identity.url };
   let closed = false;
   let unavailable = false;
+  const prepared: RepairSession = {};
   let cancel: (() => void) | undefined;
   let pending: Promise<void> | undefined;
   function binding(record: WatchRecord) {
@@ -61,6 +63,9 @@ export function startWatch(library: ProjectLibrary, options: ProjectOptions, ide
     return {
       ...summary,
       ...observation,
+      repair: record.owner === owner ? record.repair : undefined,
+      history: record.history,
+      canRepair: !!settings?.repair && !!settings.reconcile && record.owner === owner && !record.readOnly && record.rounds < 3 && phase === 'active',
       windowMs: record.windowMs,
       readOnly: record.readOnly,
       binding: binding(record),
@@ -96,7 +101,7 @@ export function startWatch(library: ProjectLibrary, options: ProjectOptions, ide
         const operation = record.operation;
         if (operation?.status === 'pending' && data.status !== 'superseded') {
           const outcome = await settings?.reconcile?.(identity, operation);
-          operation.status = outcome === 'confirmed' ? 'confirmed' : 'ambiguous';
+          operation.status = outcome === 'confirmed' && (operation.kind !== 'push' || (data.status === 'complete' && data.head === operation.head)) ? 'confirmed' : 'ambiguous';
           note(operation.status);
         }
       }
@@ -118,10 +123,10 @@ export function startWatch(library: ProjectLibrary, options: ProjectOptions, ide
     if (previous.head !== next.head || previous.baseTip !== next.baseTip || previous.status !== next.status) note(String(next.status));
     record.observation = next;
   }
-  async function update(action: 'initial' | 'poll' | Command | Decision): Promise<Record<string, unknown>> {
+  async function update(action: 'initial' | 'poll' | Command | Decision | RepairCommand): Promise<Record<string, unknown>> {
     let stale = false;
     try {
-      const saved = await transition(options.directory, identity, async previous => {
+      const saved = await transition(options.directory, identity, async (previous, checkpoint) => {
         if (closed) return;
         const record = previous;
         if (!record) return;
@@ -129,6 +134,19 @@ export function startWatch(library: ProjectLibrary, options: ProjectOptions, ide
         if (action === 'initial' && record.phase !== 'active') return;
         if (action === 'initial' && restarting) record.readOnly = true;
         if (typeof action !== 'string') {
+          if ('repair' in action) {
+            if (
+              binding(record) !== action.binding ||
+              record.owner !== owner ||
+              record.readOnly ||
+              (action.repair === 'repair-preview' ? record.phase !== 'active' : record.phase !== 'approval' || !record.repair)
+            ) {
+              stale = true;
+              return;
+            }
+            await repair(record, action, options, observe, checkpoint, prepared, () => !closed);
+            return record;
+          }
           if ('resolution' in action) {
             if (record.phase !== 'active' || record.readOnly || record.owner !== owner) {
               stale = true;
@@ -153,6 +171,8 @@ export function startWatch(library: ProjectLibrary, options: ProjectOptions, ide
             stale = true;
             return;
           }
+          delete prepared.candidate;
+          delete record.repair;
           record.history.push({ event: intent, at: now() });
           record.readOnly = true;
           if (intent === 'watch-stop') {
@@ -231,7 +251,7 @@ export async function closeWatches(library: ProjectLibrary): Promise<void> {
   await Promise.all([...(active?.values() ?? [])].map(w => w.close()));
 }
 
-export async function watchStatus(library: ProjectLibrary, location: TaskLocation, command?: Command | Decision): Promise<Record<string, unknown>> {
+export async function watchStatus(library: ProjectLibrary, location: TaskLocation, command?: Command | Decision | RepairCommand): Promise<Record<string, unknown>> {
   await restoring.get(library);
   const matches = [...(watches.get(library)?.values() ?? [])].filter(({ identity }) => identity.owner === location.owner && identity.taskId === location.taskId);
   return matches.at(-1)?.read(command) ?? { status: 'unavailable' };
