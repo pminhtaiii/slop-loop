@@ -28,7 +28,7 @@ test('overlapping jobs contribute independent costs, queue and failure times', (
   assert.equal(baseline.firstFailureSeconds, 110);
   assert.equal(baseline.runnerMinutes, 3.5);
   assert.equal(shadow.wallSeconds, 150);
-  assert.equal(shadow.runnerMinutes, 4);
+  assert.equal(shadow.runnerMinutes, 3);
   assert.equal(actual.runnerMinutes, 4.5);
   assert.equal(jobs[0].queueSeconds, 3);
 });
@@ -63,8 +63,9 @@ test('duplicate jobs, absent starts and skipped applicable journeys cannot quali
     [sample.jobs[0], job('e2e-core', 90, 90, 'skipped'), ...sample.jobs.slice(2)],
   ]) {
     const result = measure({ ...sample, jobs });
-    assert.equal(result.shadow.latencySeconds, null);
-    assert.equal(result.shadow.complete, false);
+    assert.equal(result.baseline.latencySeconds, null);
+    assert.equal(result.baseline.complete, false);
+    assert.equal(result.shadow.complete, jobs[1].conclusion !== 'skipped');
   }
 });
 test('one head per enrollment, including unsuccessful work, across unequal cohorts', async () => {
@@ -96,6 +97,22 @@ test('hosted collection keeps pinned runs, excludes metadata edits and refuses s
   assert.equal(data.jobs[0].link, 'https://github.com/example/project/actions/runs/7/attempts/1');
   assert.deepEqual(data.excluded, [8]);
   assert.deepEqual(data.errors, []);
+  assert(!data.shared.includes('build'));
+  const separate = measure({
+    ...data,
+    shadow: ['shadow-build', 'pilot'],
+    jobs: [
+      ...data.shared.map(name => job(name, 10, 70)),
+      job('build', 10, 190, 'failure'),
+      job('runtime-tests', 190, 190, 'skipped'),
+      job('shadow-build', 10, 40),
+      job('pilot', 40, 100),
+    ],
+  });
+  assert.equal(separate.shadow.latencySeconds, 100);
+  assert.equal(separate.shadow.runnerMinutes, data.shared.length + 1.5);
+  assert.equal(separate.baseline.failed, true);
+  assert.equal(separate.actual.runnerMinutes, data.shared.length + 4.5);
   for (const read of [
     get([{ ...run, head_sha: 'b'.repeat(40) }]),
     get([run, run]),

@@ -17,7 +17,7 @@ const baseline = {
   shadow: [],
 };
 const journeys = ['e2e-core', 'e2e-integration', 'e2e-additional', 'e2e-skips'];
-const standard = [...POLICIES['ci-v5'].required, 'build', 'contributor-tooling-tests', 'e2e-policy', ...['answers', 'recovery', 'repair', 'restart', 'revision'].map(name => 'assurance-' + name)];
+const standard = [...POLICIES['ci-v5'].required, 'contributor-tooling-tests', 'e2e-policy', ...['answers', 'recovery', 'repair', 'restart', 'revision'].map(name => 'assurance-' + name)];
 
 async function github(path) {
   const { stdout } = await promisify(execFile)('gh', ['api', '--method', 'GET', '--paginate', '--slurp', path], { timeout: 120000, maxBuffer: 16 * 1024 * 1024 });
@@ -28,7 +28,7 @@ async function github(path) {
 export async function collect(input, read = github) {
   const { repo, pr, head, event, cohort, runs, studio, shadow } = input;
   const shared = [...standard, ...studio, ...(input.journeys ? journeys : [])];
-  const names = [...shared, 'runtime-tests', ...shadow];
+  const names = [...shared, 'build', 'runtime-tests', ...shadow];
   if (
     !/^[\w.-]+\/[\w.-]+$/.test(repo) ||
     !Number.isSafeInteger(pr) ||

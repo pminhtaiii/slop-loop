@@ -18,9 +18,9 @@ env:
   RUNTIME_SHADOW_SELECTION: ${{ contains(github.event.pull_request.labels.*.name, 'runtime-shadow-selection') }}
 
 jobs:
-  shadow-build:
+  shadow-policy:
     outputs:
-      workers: ${{ steps.plan.outputs.workers }}
+      mode: ${{ steps.base.outputs.mode }}
     if: >
       (github.event.action != 'labeled' || github.event.label.name == 'runtime-shadow' || github.event.label.name == 'runtime-shadow-selection') &&
       (contains(github.event.pull_request.labels.*.name, 'runtime-shadow') || contains(github.event.pull_request.labels.*.name, 'runtime-shadow-selection'))
@@ -39,6 +39,26 @@ jobs:
           node-version: '24'
       - &candidate
         run: test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+      - id: base
+        run: |
+          selector="$(mktemp -d "$RUNNER_TEMP/policy.XXXXXXXX")/runtime-route.mjs"
+          mode=full
+          if git --no-replace-objects show "$BASE_SHA:scripts/ci/runtime-route.mjs" > "$selector" &&
+             decision="$(node "$selector")" && [[ "$decision" == smoke ]]; then
+            mode=smoke
+          fi
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+
+  shadow-build:
+    needs: shadow-policy
+    outputs:
+      workers: ${{ steps.plan.outputs.workers }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - *checkout
+      - *node
+      - *candidate
       - &pnpm
         uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
         with:
@@ -49,7 +69,15 @@ jobs:
       - run: node --test dist/tests/runtime/integration/question-index-platform.test.js
       - run: node scripts/ci/artifact-identity.mjs write
       - id: plan
+        env:
+          SHADOW_BASE_MODE: ${{ needs.shadow-policy.outputs.mode }}
         run: node scripts/ci/runtime-worker.mjs plan
+      - name: Require base authorization before scheduling a single worker
+        env:
+          BASE_MODE: ${{ needs.shadow-policy.outputs.mode }}
+          MATRIX: ${{ steps.plan.outputs.workers }}
+        run: |
+          [[ "$MATRIX" == '[0,1,2]' || ( "$BASE_MODE" == smoke && "$MATRIX" == '[0]' ) ]]
       - uses: actions/upload-artifact@v4
         with:
           name: shadow-build-${{ github.run_attempt }}
@@ -63,7 +91,7 @@ jobs:
           retention-days: 7
 
   shadow-worker:
-    needs: shadow-build
+    needs: [shadow-policy, shadow-build]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -83,6 +111,7 @@ jobs:
       - run: node scripts/ci/runtime-worker.mjs "$WORKER_INDEX"
         env:
           WORKER_INDEX: ${{ matrix.worker }}
+          SHADOW_BASE_MODE: ${{ needs.shadow-policy.outputs.mode }}
           SHADOW_WORKERS: ${{ needs.shadow-build.outputs.workers }}
       - if: always()
         uses: actions/upload-artifact@v4
@@ -93,7 +122,7 @@ jobs:
           retention-days: 7
 
   shadow-result:
-    needs: [shadow-build, shadow-worker]
+    needs: [shadow-policy, shadow-build, shadow-worker]
     if: always() && needs.shadow-build.result != 'skipped'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -109,6 +138,7 @@ jobs:
       - run: node scripts/ci/runtime-receipts.mjs
         env:
           WORKERS_RESULT: ${{ needs.shadow-worker.result }}
+          SHADOW_BASE_MODE: ${{ needs.shadow-policy.outputs.mode }}
           BUILD_RESULT: ${{ needs.shadow-build.result }}
           SHADOW_WORKERS: ${{ needs.shadow-build.outputs.workers }}
       - uses: actions/upload-artifact@v4

@@ -8,6 +8,7 @@ import { runtimeRoute } from '../../scripts/ci/runtime-route.mjs';
 import { runtimeTestFiles } from '../../scripts/ci/test-selection.mjs';
 import { relevant, protectedChanges } from '../../scripts/ci/e2e-policy.mjs';
 import { runtimeTestArgs } from '../../scripts/ci/run-runtime-tests.mjs';
+import * as worker from '../../scripts/ci/runtime-worker.mjs';
 
 const prose = 'docs/studio-docker-performance.md';
 const policy = 'scripts/ci/runtime-route.mjs';
@@ -37,6 +38,25 @@ function fixture(t) {
   const route = (changes = {}, inventory = files) => runtimeRoute(inventory, { cwd, env: { ...env, ...changes } });
   return { git, commit, route, write, cwd, env };
 }
+
+test('base selector vetoes a candidate that always requests smoke', t => {
+  const { write, commit, cwd, env, route } = fixture(t);
+  const directory = mkdtempSync(join(tmpdir(), 'base-selector-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const trusted = join(directory, 'base.mjs');
+  writeFileSync(trusted, execFileSync('git', ['show', env.BASE_SHA + ':' + policy], { cwd }));
+  const classify = () => execFileSync(process.execPath, [trusted], { cwd, env: { ...process.env, ...env }, encoding: 'utf8' }).trim();
+  const reduced = route();
+  assert.equal(classify(), 'smoke');
+  assert.equal(worker.confirmRoute(files, reduced, 'smoke').mode, 'smoke');
+  write(policy, 'export function runtimeRoute(){return ' + JSON.stringify(reduced) + '}');
+  env.HEAD_SHA = commit();
+  assert.equal(classify(), 'full');
+  for (const decision of [classify(), undefined, 'invalid']) {
+    assert.deepEqual(worker.confirmRoute(files, reduced, decision).selected, files);
+  }
+  assert.equal(worker.confirmRoute(files, route(), 'smoke').mode, 'full');
+});
 
 test('only the opted-in prose PR selects bootstrap and discloses all omissions', t => {
   const { route } = fixture(t);

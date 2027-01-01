@@ -8,6 +8,8 @@ Inspect `shadow-report-<attempt>-<index>` for assignments, completed child entry
 
 ## Compare an enrolled full run
 
+For each assignment the verifier independently compares successful child entry points and the distinct emitted paths in JUnit with the assigned list. Absolute runner prefixes are removed at `dist/tests/runtime/`. A missing, extra or swapped file fails that worker even when the combined case counts match.
+
 Verify the two successful workflow runs share repository, PR, event head, base, merge and build inputs. Record both run IDs and attempts. Download the same-head full reference's `runtime-build-ubuntu-latest` identity file and `runtime-results-ubuntu-latest` and the pilot's `shadow-summary-<attempt>`. In a checkout of that head with Node 24 and Python 3, run
 
 ```sh

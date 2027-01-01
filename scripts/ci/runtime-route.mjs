@@ -39,3 +39,6 @@ export function runtimeRoute(files, { env = process.env, cwd = process.cwd() } =
   if (selected.length !== 1) throw Error('Expected exactly one emitted bootstrap test for smoke');
   return { mode: 'smoke', selected, omitted: files.filter(file => file !== bootstrap), reason: 'Reviewed prose only: ' + document };
 }
+
+// Before installation the base job assesses eligibility only. Consumers verify the actual inventory.
+if (import.meta.main) console.log(runtimeRoute([bootstrap]).mode);

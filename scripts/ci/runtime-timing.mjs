@@ -41,7 +41,10 @@ function project(jobs, expected, errors) {
 
 /** Project one enrolled head. Job names are unique per attempt across the event. */
 export function measure(sample) {
-  const { repo, pr, head, cohort, shared, shadow, errors = [], excluded = [] } = sample;
+  const { repo, pr, head, cohort, shadow, errors = [], excluded = [] } = sample;
+  // Older enrollments recorded the baseline build among shared checks.
+  const shared = sample.shared.filter(name => name !== 'build');
+  const baseline = [...shared, 'build', 'runtime-tests'];
   const event = sample.event ?? sample.created?.toSorted()[0];
   const jobs = sample.jobs.map(job => ({
     ...job,
@@ -65,9 +68,9 @@ export function measure(sample) {
     jobs,
     excluded,
     errors,
-    baseline: route([...shared, 'runtime-tests']),
+    baseline: route(baseline),
     shadow: shadow.length ? route([...shared, ...shadow]) : null,
-    actual: route([...shared, 'runtime-tests', ...shadow]),
+    actual: route([...baseline, ...shadow]),
   };
 }
 

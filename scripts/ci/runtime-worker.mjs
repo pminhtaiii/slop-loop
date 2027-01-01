@@ -3,24 +3,31 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { globSync, mkdirSync, readFileSync, writeFileSync, appendFileSync } from 'node:fs';
-import { relative } from 'node:path';
+import { relative, resolve } from 'node:path';
 import { verifyIdentity, IDENTITY_FILE } from './artifact-identity.mjs';
 import { runtimeTestArgs } from './run-runtime-tests.mjs';
 import { runtimeTestFiles } from './test-selection.mjs';
 import { partitions } from './runtime-partitions.mjs';
+import { runtimeRoute } from './runtime-route.mjs';
 
 export async function verifiedPlan() {
   const identity = verifyIdentity({ root: process.cwd() });
   const manifest = createHash('sha256').update(readFileSync(IDENTITY_FILE)).digest('hex');
   const files = runtimeTestFiles(globSync('tests/runtime/**/*.test.*'), globSync('dist/tests/runtime/**/*.test.js'));
-  const route = process.env.GITHUB_EVENT_NAME === 'pull_request' ? (await import('./runtime-route.mjs')).runtimeRoute(files) : { mode: 'full', selected: files, omitted: [], reason: 'Outside PR' };
+  const route = confirmRoute(files, runtimeRoute(files), process.env.SHADOW_BASE_MODE);
+  return { identity, manifest, ...route };
+}
+
+/** A candidate can request smoke only when the independent event-base job agrees. */
+export function confirmRoute(files, route, baseMode) {
   assert.deepEqual([...route.selected, ...route.omitted].sort(), files);
   if (route.mode === 'full') assert.deepEqual(route.selected, files);
   else {
     assert.equal(route.mode, 'smoke');
     assert.deepEqual(route.selected, ['dist/tests/runtime/bootstrap.test.js']);
+    if (baseMode !== 'smoke') return { mode: 'full', selected: files, omitted: [], reason: 'No matching base authorization for smoke' };
   }
-  return { identity, manifest, ...route };
+  return route;
 }
 
 // Node isolates files in separate child processes. Record their actual entry
@@ -51,7 +58,7 @@ export function runWorker(plan, index) {
   mkdirSync('shadow-output');
   const prefix = 'shadow-output/worker-' + index;
   const report = prefix + '.xml';
-  const events = prefix + '.jsonl';
+  const events = resolve(prefix + '.jsonl');
   let status = 0;
   let completed = [];
   if (files.length) {

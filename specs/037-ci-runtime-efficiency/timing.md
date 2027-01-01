@@ -26,6 +26,8 @@ E2E core, integration, additional and skips were skipped. No journey pass is cla
 
 ## Recording a pilot
 
+The baseline owns `build` and `runtime-tests`. Include `shadow-policy`, `shadow-build`, each scheduled `shadow-worker (index)` and `shadow-result` in the experimental job list. Each projection counts only its own build. Actual usage includes both.
+
 Pass a UTF-8 JSON array as the first file argument. Each object follows the example below. Record consecutive heads using the reviewed classifier and independently verify the expected Studio jobs, E2E applicability and event run IDs before collection. Include all applicable runs, even cancelled ones. The CLI reports other run IDs for review. A pin selects the original event because later PR edits can share its SHA. GitHub may omit merged PR associations. In that case the current PR head, branch and repository must match. Historical heads with no verifiable association remain unavailable.
 
 ```json

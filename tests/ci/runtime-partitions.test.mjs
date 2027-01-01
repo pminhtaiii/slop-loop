@@ -9,6 +9,21 @@ test('longest first with median for new files, path and worker tie breaks', () =
 
 import { verifyReports } from '../../scripts/ci/runtime-receipts.mjs';
 
+test('swapping valid XML and hashes across workers cannot preserve per-worker coverage', () => {
+  const selected = ['a', 'b', 'c'].map(name => 'dist/tests/runtime/unit/' + name + '.test.js');
+  const plan = { mode: 'full', selected };
+  const reports = partitions(selected).map((files, index) => {
+    const xml = '<testsuites><testcase file="/runner/' + files[0] + '" name="ok"/></testsuites>';
+    const reportHash = createHash('sha256').update(xml).digest('hex');
+    return { xml, receipt: { ...plan, index, files, completed: files, status: 0, reportHash } };
+  });
+  assert.equal(verifyReports(plan, reports, 'success').cases.length, 3);
+  const [a, b] = reports;
+  [a.xml, b.xml] = [b.xml, a.xml];
+  [a.receipt.reportHash, b.receipt.reportHash] = [b.receipt.reportHash, a.receipt.reportHash];
+  assert.throws(() => verifyReports(plan, reports, 'success'), /worker 0/);
+});
+
 test('empty inventory fails, missing or corrupt timings distribute by path and index', () => {
   assert.throws(() => partitions([]));
   assert.throws(() => partitions(['x', 'x']));
@@ -91,7 +106,7 @@ test('an emitted file runs in an isolated child and records its individual skip'
   t.after(() => rmSync(root, { recursive: true, force: true }));
   for (const path of ['tests/runtime', 'dist/tests/runtime']) mkdirSync(join(root, path), { recursive: true });
   writeFileSync(join(root, 'tests/runtime/sample.test.ts'), '');
-  writeFileSync(join(root, 'dist/tests/runtime/sample.test.js'), "const test=require('node:test');test('one',()=>{});test.skip('two',()=>{});");
+  writeFileSync(join(root, 'dist/tests/runtime/sample.test.js'), "const test=require('node:test');test('one',()=>process.chdir('dist'));test.skip('two',()=>{});");
   const env = {
     ...process.env,
     GITHUB_EVENT_NAME: 'local',

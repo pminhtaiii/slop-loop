@@ -18,15 +18,19 @@ root=ET.fromstring(sys.stdin.buffer.read())
 assert root.tag=="testsuites"
 cases=[]
 skips=[]
+files=set()
 for item in root.iter():
     assert item.tag in ("testsuites","testsuite","testcase","skipped")
     if item.tag=="testcase":
         path=item.attrib["file"].replace(chr(92),"/")
-        name=path.split("/dist/tests/runtime/")[-1]+" :: "+item.attrib["name"]
+        marker="dist/tests/runtime/"
+        if "/"+marker in path: path=marker+path.rsplit("/"+marker,1)[1]
+        files.add(path)
+        name=(path[len(marker):] if path.startswith(marker) else path)+" :: "+item.attrib["name"]
         assert name
         cases.append(name)
         if item.find("skipped") is not None: skips.append(name)
-print(json.dumps(dict(cases=cases,skips=skips)))
+print(json.dumps(dict(cases=cases,skips=skips,files=list(files))))
 `,
     ],
     { input: xml, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, windowsHide: true },
@@ -52,6 +56,7 @@ export function verifyReports(plan, reports, result) {
       }
       const parsed = junit(xml);
       assert(parsed.cases.length, 'unexpected empty report');
+      assert.deepEqual(parsed.files.sort(), files.toSorted(), 'JUnit files differ from assignment');
       cases.push(...parsed.cases);
       skips.push(...parsed.skips);
     } catch (error) {
