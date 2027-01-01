@@ -48,7 +48,7 @@ jobs:
           fi
           echo "head=$HEAD_SHA base=${BASE_SHA:-none} merge=${MERGE_SHA:-none} os=${{ runner.os }}" >> "$GITHUB_STEP_SUMMARY"
       - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+        run: node scripts/ci/setup.mjs
       - name: Lint repository JavaScript and TypeScript
         run: pnpm run lint
       - name: Check formatting
@@ -79,7 +79,7 @@ jobs:
           fi
           echo "head=$HEAD_SHA base=${BASE_SHA:-none} merge=${MERGE_SHA:-none} os=${{ runner.os }}" >> "$GITHUB_STEP_SUMMARY"
       - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+        run: node scripts/ci/setup.mjs
       - name: Typecheck repository JavaScript and TypeScript
         run: pnpm run typecheck
 
@@ -111,7 +111,7 @@ jobs:
           fi
           echo "head=$HEAD_SHA base=${BASE_SHA:-none} merge=${MERGE_SHA:-none} os=${{ runner.os }}" >> "$GITHUB_STEP_SUMMARY"
       - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+        run: node scripts/ci/setup.mjs
       - name: Check context consistency
         run: node scripts/ci/check-context.mjs
       - name: Check tracked files
@@ -172,7 +172,7 @@ jobs:
           fi
           echo "head=$HEAD_SHA base=${BASE_SHA:-none} merge=${MERGE_SHA:-none} os=${{ runner.os }}" >> "$GITHUB_STEP_SUMMARY"
       - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+        run: node scripts/ci/setup.mjs
       # The complete contributor selector runs here independently of the build lane.
       - name: Test contributor helpers
         run: pnpm run test:contributors
