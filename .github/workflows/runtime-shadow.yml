@@ -1,0 +1,119 @@
+name: Runtime shadow
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, labeled]
+
+permissions:
+  contents: read
+
+env:
+  HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+  BASE_SHA: ${{ github.event.pull_request.base.sha }}
+  MERGE_SHA: ${{ github.sha }}
+  REPOSITORY_ID: ${{ github.repository_id }}
+  RUN_ID: ${{ github.run_id }}
+  RUN_ATTEMPT: ${{ github.run_attempt }}
+  RUNNER_OS_LABEL: ubuntu-latest
+  RUNTIME_SHADOW_SELECTION: ${{ contains(github.event.pull_request.labels.*.name, 'runtime-shadow-selection') }}
+
+jobs:
+  shadow-build:
+    outputs:
+      workers: ${{ steps.plan.outputs.workers }}
+    if: >
+      (github.event.action != 'labeled' || github.event.label.name == 'runtime-shadow' || github.event.label.name == 'runtime-shadow-selection') &&
+      (contains(github.event.pull_request.labels.*.name, 'runtime-shadow') || contains(github.event.pull_request.labels.*.name, 'runtime-shadow-selection'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - &checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.HEAD_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+      - &node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - &candidate
+        run: test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+      - &pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
+        with:
+          run_install: false
+      - &install
+        run: pnpm install --frozen-lockfile
+      - run: node scripts/ci/check-runtime.mjs --clean-build-only
+      - run: node --test dist/tests/runtime/integration/question-index-platform.test.js
+      - run: node scripts/ci/artifact-identity.mjs write
+      - id: plan
+        run: node scripts/ci/runtime-worker.mjs plan
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shadow-build-${{ github.run_attempt }}
+          path: |
+            artifact-identity.json
+            tests/runtime
+            dist/tests/runtime
+            dist/src
+            dist/eval
+          if-no-files-found: error
+          retention-days: 7
+
+  shadow-worker:
+    needs: shadow-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        worker: ${{ fromJSON(needs.shadow-build.outputs.workers) }}
+    steps:
+      - *checkout
+      - *node
+      - *candidate
+      - *pnpm
+      - *install
+      - &download
+        uses: actions/download-artifact@v4
+        with:
+          name: shadow-build-${{ github.run_attempt }}
+      - run: node scripts/ci/runtime-worker.mjs "$WORKER_INDEX"
+        env:
+          WORKER_INDEX: ${{ matrix.worker }}
+          SHADOW_WORKERS: ${{ needs.shadow-build.outputs.workers }}
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shadow-report-${{ github.run_attempt }}-${{ matrix.worker }}
+          path: shadow-output
+          if-no-files-found: error
+          retention-days: 7
+
+  shadow-result:
+    needs: [shadow-build, shadow-worker]
+    if: always() && needs.shadow-build.result != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - *node
+      - *candidate
+      - *download
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: shadow-report-${{ github.run_attempt }}-*
+          path: shadow-input
+      - run: node scripts/ci/runtime-receipts.mjs
+        env:
+          WORKERS_RESULT: ${{ needs.shadow-worker.result }}
+          BUILD_RESULT: ${{ needs.shadow-build.result }}
+          SHADOW_WORKERS: ${{ needs.shadow-build.outputs.workers }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shadow-summary-${{ github.run_attempt }}
+          path: shadow-summary.json
+          if-no-files-found: error
+          retention-days: 7
