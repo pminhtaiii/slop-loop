@@ -23,7 +23,7 @@ for (const source of ['remaining', 'session', 'parent'] as const) {
       prices: { owner: { input: 1000000, output: 2000000 } },
     });
     const bound = { input: 1, output: 1 };
-    const pending = budget.dispatch('owner', bound, parent.signal, () => new Promise<never>(() => {}));
+    const pending = budget.dispatch('owner', bound, parent.signal, () => Promise.withResolvers<never>().promise);
     const controller = { session, remaining, parent }[source];
     controller.abort();
     await assert.rejects(pending, source === 'parent' ? /pilot cancelled/ : /pilot deadline/);
