@@ -34,8 +34,19 @@ if (process.env.RUNTIME_EXECUTIONS && process.env.NODE_TEST_CONTEXT && process.a
   });
 }
 
+export function assignments(plan) {
+  return plan.mode === 'smoke' ? [plan.selected] : partitions(plan.selected);
+}
+
+/** The build proposes the matrix. Every consumer must independently agree. */
+export function workerMatrix(plan, declared) {
+  const workers = assignments(plan).map((_, index) => index);
+  if (declared !== undefined) assert.equal(declared, JSON.stringify(workers), 'worker matrix disagrees with verified plan');
+  return workers;
+}
+
 export function runWorker(plan, index) {
-  const files = partitions(plan.selected)[index];
+  const files = assignments(plan)[index];
   assert(files, 'unknown worker');
   mkdirSync('shadow-output');
   const prefix = 'shadow-output/worker-' + index;
@@ -65,5 +76,10 @@ if (import.meta.main) {
   const plan = await verifiedPlan();
   if (process.env.GITHUB_STEP_SUMMARY)
     appendFileSync(process.env.GITHUB_STEP_SUMMARY, plan.mode + ' — ' + plan.reason + '\n\nSelected ' + plan.selected.length + ', omitted ' + plan.omitted.length + '. Lists in worker receipt.\n');
-  runWorker(plan, Number(process.argv[2]));
+  if (process.argv[2] === 'plan') {
+    appendFileSync(process.env.GITHUB_OUTPUT, 'workers=' + JSON.stringify(workerMatrix(plan)) + '\n');
+  } else {
+    workerMatrix(plan, process.env.SHADOW_WORKERS ?? '');
+    runWorker(plan, Number(process.argv[2]));
+  }
 }

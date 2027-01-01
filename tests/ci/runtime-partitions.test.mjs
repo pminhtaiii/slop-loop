@@ -117,6 +117,10 @@ test('an emitted file runs in an isolated child and records its individual skip'
   env.RUN_ATTEMPT = '2';
   assert.match(cli(worker, '0').stderr, /does not match this run/);
   writeIdentity({ root, env });
+  env.GITHUB_OUTPUT = join(root, 'build-output');
+  succeeds(worker, 'plan');
+  assert.equal(readFileSync(env.GITHUB_OUTPUT, 'utf8').trim(), 'workers=[0,1,2]');
+  env.SHADOW_WORKERS = '[0,1,2]';
   mkdirSync(join(root, 'shadow-input'));
   for (const index of ['0', '1', '2']) {
     succeeds(worker, index);
@@ -128,4 +132,20 @@ test('an emitted file runs in an isolated child and records its individual skip'
   assert.deepEqual(summary.skips, ['sample.test.js :: two']);
   succeeds('--test', '--test-reporter=junit', '--test-reporter-destination=reference.xml', ...summary.selected);
   succeeds(verifier, 'compare', 'shadow-summary.json', 'reference.xml', env.HEAD_SHA, 'artifact-identity.json');
+});
+
+import { workerMatrix } from '../../scripts/ci/runtime-worker.mjs';
+
+test('verified full plans schedule three jobs and smoke schedules exactly one', () => {
+  const plan = { identity: { head: 'h', runAttempt: 2 }, mode: 'smoke', selected: ['bootstrap'], omitted: ['rest'] };
+  const xml = '<testsuites><testcase file="bootstrap" name="ready"/></testsuites>';
+  const reportHash = createHash('sha256').update(xml).digest('hex');
+  const reports = [{ xml, receipt: { ...plan, index: 0, files: plan.selected, completed: plan.selected, status: 0, reportHash } }];
+  assert.deepEqual(workerMatrix(plan), [0]);
+  assert.deepEqual(workerMatrix({ ...plan, mode: 'full', selected: ['bootstrap', 'rest'], omitted: [] }), [0, 1, 2]);
+  assert.deepEqual(verifyReports(plan, reports, 'success').cases, ['bootstrap :: ready']);
+  assert.throws(() => verifyReports(plan, [...reports, ...reports], 'success'));
+  assert.throws(() => workerMatrix(plan, '[0,1,2]'), /matrix/);
+  assert.throws(() => workerMatrix({ ...plan, mode: 'full' }, '[0]'), /matrix/);
+  assert.throws(() => workerMatrix(plan, ''), /matrix/);
 });

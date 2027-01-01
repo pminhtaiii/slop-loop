@@ -19,6 +19,8 @@ env:
 
 jobs:
   shadow-build:
+    outputs:
+      workers: ${{ steps.plan.outputs.workers }}
     if: >
       (github.event.action != 'labeled' || github.event.label.name == 'runtime-shadow' || github.event.label.name == 'runtime-shadow-selection') &&
       (contains(github.event.pull_request.labels.*.name, 'runtime-shadow') || contains(github.event.pull_request.labels.*.name, 'runtime-shadow-selection'))
@@ -46,6 +48,8 @@ jobs:
       - run: node scripts/ci/check-runtime.mjs --clean-build-only
       - run: node --test dist/tests/runtime/integration/question-index-platform.test.js
       - run: node scripts/ci/artifact-identity.mjs write
+      - id: plan
+        run: node scripts/ci/runtime-worker.mjs plan
       - uses: actions/upload-artifact@v4
         with:
           name: shadow-build-${{ github.run_attempt }}
@@ -65,7 +69,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        worker: [0, 1, 2]
+        worker: ${{ fromJSON(needs.shadow-build.outputs.workers) }}
     steps:
       - *checkout
       - *node
@@ -76,7 +80,10 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: shadow-build-${{ github.run_attempt }}
-      - run: node scripts/ci/runtime-worker.mjs ${{ matrix.worker }}
+      - run: node scripts/ci/runtime-worker.mjs "$WORKER_INDEX"
+        env:
+          WORKER_INDEX: ${{ matrix.worker }}
+          SHADOW_WORKERS: ${{ needs.shadow-build.outputs.workers }}
       - if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -103,6 +110,7 @@ jobs:
         env:
           WORKERS_RESULT: ${{ needs.shadow-worker.result }}
           BUILD_RESULT: ${{ needs.shadow-build.result }}
+          SHADOW_WORKERS: ${{ needs.shadow-build.outputs.workers }}
       - uses: actions/upload-artifact@v4
         with:
           name: shadow-summary-${{ github.run_attempt }}

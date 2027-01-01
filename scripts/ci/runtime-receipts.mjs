@@ -3,8 +3,7 @@ import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { partitions } from './runtime-partitions.mjs';
-import { verifiedPlan } from './runtime-worker.mjs';
+import { assignments, verifiedPlan, workerMatrix } from './runtime-worker.mjs';
 
 // Node has no built-in XML parser. Ubuntu runners provide Python's standard library.
 function junit(xml) {
@@ -38,8 +37,8 @@ print(json.dumps(dict(cases=cases,skips=skips)))
 
 /** Recompute all assignments, including empties. Refuse partial reruns and failed siblings. */
 export function verifyReports(plan, reports, result) {
-  const groups = partitions(plan.selected);
-  assert.equal(reports.length, groups.length, 'expected exactly three worker receipts');
+  const groups = assignments(plan);
+  assert.equal(reports.length, groups.length, 'unexpected worker receipt count');
   const cases = [],
     skips = [];
   for (const [index, files] of groups.entries()) {
@@ -86,8 +85,8 @@ if (import.meta.main) {
   } else {
     assert.equal(process.env.BUILD_RESULT, 'success');
     const plan = await verifiedPlan();
-    const reports = [0, 1, 2].map(readReport);
-    assert.equal(readdirSync('shadow-input').length, 3);
+    const reports = workerMatrix(plan, process.env.SHADOW_WORKERS ?? '').map(readReport);
+    assert.equal(readdirSync('shadow-input').length, reports.length);
     const results = verifyReports(plan, reports, process.env.WORKERS_RESULT);
     writeFileSync('shadow-summary.json', JSON.stringify({ ...plan, ...results }));
     console.log(plan.mode, plan.reason, results.cases.length, 'cases', results.skips.length, 'skips');
