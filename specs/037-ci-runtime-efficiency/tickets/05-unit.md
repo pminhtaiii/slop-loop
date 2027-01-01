@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** in-progress
 
 - [ ] Inventory cases by behavior and input partition in the ten unit files with highest summed case time in a pinned full report. Identify browser and integration behavior regardless of directory and exclude it from edits.
 - [ ] For each proposed consolidation, map old inputs, assertions, edge cases and failure messages to retained checks. Preserve distinct permissions, errors, boundaries and recovery cases. Compare an introduced fault for each behavior before and after using isolated fixtures.
