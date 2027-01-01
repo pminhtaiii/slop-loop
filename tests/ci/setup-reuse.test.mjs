@@ -12,12 +12,12 @@ test('every candidate job shares the frozen install after verifying the checkout
     const workflow = read('.github/workflows/' + lane + '-checks.yml');
     const jobs = workflow
       .split('\njobs:\n')[1]
-      .split(/^  [a-z-]+:$/m)
+      .split(/^ {2}[a-z-]+:$/m)
       .slice(1);
     assert.equal(jobs.length, lane === 'contributor' ? 4 : 2);
     for (const job of jobs) {
       assert.match(job, /node-version: '24'/);
-      assert.match(job, /git rev-parse HEAD[\s\S]*exit 1[\s\S]*\n      - name: Install dependencies\n        run: node scripts\/ci\/setup\.mjs\n/);
+      assert.match(job, /git rev-parse HEAD[\s\S]*exit 1[\s\S]*\n {6}- name: Install dependencies\n {8}run: node scripts\/ci\/setup\.mjs\n/);
       assert.doesNotMatch(job, /actions\/cache@|pnpm install/);
     }
   }
