@@ -1,5 +1,6 @@
 import { globSync, realpathSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
+import { availableParallelism } from 'node:os';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runtimeTestFiles } from './test-selection.mjs';
@@ -11,7 +12,9 @@ const DEFAULT_RESULTS_FILE = 'runtime-test-results.xml';
 export function runtimeTestArgs(files, resultsFile = process.env.TEST_RESULTS_FILE || DEFAULT_RESULTS_FILE) {
   // Machine-readable results (with per-test elapsed times) sit beside the human reporter, so a
   // failing lane still leaves evidence.
-  return ['--test', '--test-reporter=spec', '--test-reporter-destination=stdout', '--test-reporter=junit', `--test-reporter-destination=${resultsFile}`, ...files];
+  // The dedicated CI runner can use every available CPU. Keep Node's default on developer machines.
+  const parallelism = process.env.GITHUB_ACTIONS === 'true' ? [`--test-concurrency=${availableParallelism()}`] : [];
+  return ['--test', ...parallelism, '--test-reporter=spec', '--test-reporter-destination=stdout', '--test-reporter=junit', `--test-reporter-destination=${resultsFile}`, ...files];
 }
 
 export function runRuntimeTests() {
