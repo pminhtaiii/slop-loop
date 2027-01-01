@@ -2,7 +2,7 @@ import { phrases } from '../foundation/specialist-preview.ts';
 export const threadPreview = String.raw`
 function specialistDraft(t, id) {
   const vocabulary = ${JSON.stringify(phrases)};
-  const draft = el('p'),
+  const draft = el('p', '', 'talk'),
     body = el('span');
   draft.dataset.preview = 'specialist';
   let assignment,
@@ -95,11 +95,7 @@ function specialistDraft(t, id) {
       revision = data.revision;
       body.textContent = text;
       if (!draft.parentNode) {
-        draft.replaceChildren(
-          el('strong', role[0].toUpperCase() + role.slice(1)),
-          tr(' · Draft · ', ' · Bản nháp · '),
-          body,
-        );
+        draft.replaceChildren(el('small', tr('Draft', 'Bản nháp')), ' · ', body);
         append(t, draft);
       }
     },

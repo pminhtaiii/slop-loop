@@ -10,7 +10,6 @@ ${threadIntake}
 ${threadStream}
 function answer(t, snap, revision) {
   const card = append(t, el('section'));
-  card.append(el('strong', tr('Assistant', 'Trợ lý')));
   if (snap.clarification) {
     card.append(el('p', snap.clarification.question, 'talk'));
     return;

@@ -100,7 +100,8 @@ function open({ prices, maxMicroUsd, maxCalls, maxMs }: PilotAuthorization) {
     if (remaining <= 0) throw Error('pilot deadline');
     const stop = AbortSignal.any([signal, parent, AbortSignal.timeout(Math.min(maxMs, remaining))]);
     const failed = Promise.withResolvers<never>();
-    const cancel = () => failed.reject(Error(signal.aborted ? 'pilot deadline' : 'pilot cancelled'));
+    // Either the session timer or the remaining wall-clock budget can expire first.
+    const cancel = () => failed.reject(Error(parent.aborted ? 'pilot cancelled' : 'pilot deadline'));
     stop.addEventListener('abort', cancel, { once: true });
     try {
       const result = await Promise.race([failed.promise, send(stop)]);

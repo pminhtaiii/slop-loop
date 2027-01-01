@@ -1,0 +1,38 @@
+name: Studio unified chat
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/studio-unified-chat.yml'
+      - 'src/runtime/thread-*.ts'
+      - 'tests/runtime/integration/studio36-*.browser.mjs'
+      - 'tests/runtime/integration/thread-*.browser.mjs'
+      - 'tests/runtime/integration/parallel-activity*'
+
+permissions:
+  contents: read
+
+jobs:
+  chrome:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        journey: [studio36-1, studio36-2, studio36-3, studio36-4, thread-activity, thread-preview, thread-journey, parallel-activity]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          run_install: false
+      - run: pnpm install --frozen-lockfile
+      - name: Exercise the authenticated thread with controlled events
+        run: |
+          git rev-parse HEAD
+          node tests/runtime/integration/${{ matrix.journey }}.browser.mjs

@@ -7,10 +7,17 @@ async function questionActivity(t, id, status) {
   let cursor = 0,
     retries = 0,
     interrupted=false,
+    settled=false,
     connection,
     wake;
   const reader = {
+    finish(activityId) {
+      if (id !== activityId) return;
+      settled = true;
+      setWorking(t, false);
+    },
     detach() {
+      setWorking(t, false);
       interrupted=true;
       activity.disconnect();
       connection?.abort();
@@ -66,8 +73,15 @@ async function questionActivity(t, id, status) {
             const ev = JSON.parse(data.slice(5));
             if (ev.activityId !== id || !Number.isSafeInteger(ev.sequence)) throw Error();
             if (ev.sequence <= cursor) continue;
-            if (ev.sequence !== cursor + 1) throw Error();
-            activity.event(ev);
+            if (ev.sequence !== cursor + 1) {
+              activity.gap();
+              throw Error();
+            }
+            const observed = ['started', 'progress'].includes(ev.kind)
+              && ev.stage !== 'specialist_interrupted' && ev.details?.outcome !== 'failure';
+            const working = observed && !settled;
+            setWorking(t, working);
+            activity.event(ev, working);
             recovery.remove();
             cursor = ev.sequence;
             retries = 0;
@@ -77,6 +91,7 @@ async function questionActivity(t, id, status) {
       } catch {
         if (streamSignal.aborted) continue;
       } finally {
+        setWorking(t, false);
         activity.disconnect();
       }
       interrupted=true;
@@ -86,6 +101,7 @@ async function questionActivity(t, id, status) {
       await new Promise((resolve) => setTimeout(resolve, 300 * retries));
     }
     if (!signal.aborted) {
+      activity.gap();
       recovery.textContent = tr(
         'Partial history. The activity is no longer available.',
         'Lịch sử chưa đầy đủ. Không còn dữ liệu hoạt động.',

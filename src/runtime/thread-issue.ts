@@ -1,6 +1,15 @@
 // A link selects the registered issue reader. The host alone owns start and action authority.
 export const threadIssue = String.raw`
 async function issuePost(t, body, headers = {}, onBlocked) {
+  if (headers['x-studio-read']) return sendIssue(t, body, headers, onBlocked);
+  setWorking(t, true);
+  try {
+    return await sendIssue(t, body, headers, onBlocked);
+  } finally {
+    setWorking(t, false);
+  }
+}
+async function sendIssue(t, body, headers, onBlocked) {
   const response = await fetch('/api/conversations/issues', {
     method: 'POST',
     headers: {
@@ -182,7 +191,7 @@ async function issueAction(t, action, reopened, actionFeedback) {
       card.append(previous);
     }
     if (!result.actionOnly) issue.plan = { action: result.action, details: result.details };
-  } else card.append(el('strong', tr('Assistant', 'Trợ lý')));
+  }
   if (!result.scope) card.append(el('p', result.message));
   if (plan && result.scope) {
     const { targets, checks, consequences } = result.scope;
