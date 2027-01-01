@@ -4,7 +4,7 @@
 
 The user agreed to the CI priorities and requested one-pass planning, specification and ticket creation. This delegates the breakdown and its normal origin publication. Existing PR checks, high-level Studio journeys and focused component checks are the agreed verification boundaries. The five-minute median, sample floor and first prose-only allowlist are proposed operational definitions for review.
 
-Planning only. Ticket readiness records prerequisites. Implementation, rollout, changes to the existing single-job and full-inventory contract, and any relaxation of current requirements need separate approval. Feature 006 and Studio assurance decisions remain in force. Any future protected E2E edit needs explicit advance permission naming files and behavior, plus human sign-off where applicable.
+The user subsequently requested implementation of tickets 01–07 and explicitly approved an opt-in, non-gating shadow pilot on real PRs, including additional Ubuntu runner usage. Ticket dependencies still apply. Keep the full single-runner result authoritative. Activation, changes to the existing single-job and full-inventory contract, and any relaxation of current requirements need separate approval. Feature 006 and Studio assurance decisions remain in force. Any future protected E2E edit needs explicit advance permission naming files and behavior, plus human sign-off where applicable.
 
 ## Rollout constraints
 
