@@ -101,13 +101,7 @@ test('hosted collection keeps pinned runs, excludes metadata edits and refuses s
   const separate = measure({
     ...data,
     shadow: ['shadow-build', 'pilot'],
-    jobs: [
-      ...data.shared.map(name => job(name, 10, 70)),
-      job('build', 10, 190, 'failure'),
-      job('runtime-tests', 190, 190, 'skipped'),
-      job('shadow-build', 10, 40),
-      job('pilot', 40, 100),
-    ],
+    jobs: [...data.shared.map(name => job(name, 10, 70)), job('build', 10, 190, 'failure'), job('runtime-tests', 190, 190, 'skipped'), job('shadow-build', 10, 40), job('pilot', 40, 100)],
   });
   assert.equal(separate.shadow.latencySeconds, 100);
   assert.equal(separate.shadow.runnerMinutes, data.shared.length + 1.5);
