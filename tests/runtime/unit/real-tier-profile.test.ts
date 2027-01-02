@@ -148,14 +148,24 @@ test('never serializes the digest key', () => {
   assert.equal(JSON.stringify(refused).includes(sentinel), false);
 });
 
+function assertPortsHidden(json: string, endpoints: readonly string[]): void {
+  for (const endpoint of endpoints) {
+    const { port } = new URL(endpoint);
+    // Check host:port and standalone JSON port values, not substrings of unrelated fields.
+    assert.equal(json.includes(`:${port}`), false);
+    assert.equal(json.includes(JSON.stringify(port)), false);
+  }
+}
+
 test('serialization, digest input and enumerable keys carry only the digest and the scheme', () => {
-  const value = loaded(load(profileOf()));
+  // Port digits may legitimately occur in a campaign ID, temporary path or digest.
+  const value = loaded(load(profileOf({ campaignId: 'campaign-8080' })));
   const json = JSON.stringify(value);
 
   assert.equal(json.includes(KEY), false);
   assert.equal(json.includes('192.0.2.10'), false);
   assert.equal(json.includes('/v1/messages'), false);
-  assert.equal(json.includes('8080'), false);
+  assertPortsHidden(json, [HTTPS, HTTP]);
   assert.ok(json.includes(value.endpoint.endpointDigest));
   assert.ok(json.includes('"scheme":"https"'));
   assert.equal(Object.keys(value).includes('credential'), false);
@@ -327,13 +337,14 @@ test('a malformed profile gives a bounded reason with no file content or endpoin
 
 test('accepts tunnel private endpoints, keeping their bytes out of serialization, the digest and errors', () => {
   const second = 'https://tunnel.invalid:8443/v1/messages';
-  const value = loaded(load(profileOf({ privacy: { additionalPrivateEndpoints: [TUNNEL, second, TUNNEL_INVALID] } })));
+  const value = loaded(load(profileOf({ campaignId: 'campaign-9443', privacy: { additionalPrivateEndpoints: [TUNNEL, second, TUNNEL_INVALID] } })));
 
   assert.deepEqual(value.privacy.additionalPrivateEndpoints, [TUNNEL, second, TUNNEL_INVALID]);
   assert.ok(Object.isFrozen(value.privacy));
   assert.equal(Object.keys(value).includes('privacy'), false);
   const json = JSON.stringify(value);
-  for (const needle of ['192.0.2.20', '9443', 'tunnel.invalid', '/v1/messages']) assert.equal(json.includes(needle), false, needle);
+  for (const needle of ['192.0.2.20', 'tunnel.invalid', '/v1/messages']) assert.equal(json.includes(needle), false, needle);
+  assertPortsHidden(json, value.privacy.additionalPrivateEndpoints);
   assert.deepEqual(loaded(load(profileOf({ privacy: { additionalPrivateEndpoints: [] } }))).privacy.additionalPrivateEndpoints, []);
 
   const refused = load(profileOf({ privacy: { additionalPrivateEndpoints: [TUNNEL], campaignId: 'x'.repeat(5000) } }));
