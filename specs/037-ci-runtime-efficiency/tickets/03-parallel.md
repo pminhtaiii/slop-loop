@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** in-progress
 
 - [ ] Prove deterministic, balanced assignment by the specified weight rule for skewed, tied, new, missing and corrupt timings. Test 0, 1, 2 and many files. Compare the exact disjoint union with the independently verified full inventory.
 - [ ] Launch three Ubuntu jobs using one verified build, with independent reports and no early cancellation of siblings on a test failure. Compare file execution, cases and skips against the full single-runner reference on the same head.

@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** in-progress
 
 - [ ] Demonstrate an explicitly reviewed inert document edit with base-owned selection and a real nonempty smoke run. List the allowed path, consumer review, mode, selected and omitted files and counts. Prove the reduced result cannot satisfy a full request.
 - [ ] For mixed edits, policy edits, renames across boundaries, symlinks, unexpected bytes, incomplete history, empty diff, changed modes, main, manual and local runs, prove full selection. Refuse invalid candidate or artifact identity. No untrusted input may choose the reduced mode.

@@ -4,8 +4,8 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] A known overlapping job timeline yields the specified wall time, first failure, queue time and summed runner-minutes. Include build, runtime, applicable Studio and contributor results with run links.
-- [ ] Replay cancelled, duplicate, stale-head, missing, timed-out and retried results. Show incomplete evidence and failed attempts separately. Do not count skips as success or mix metadata-only reruns into the original event.
-- [ ] Produce the cohort statistics in Testing Decisions from recorded fixtures and a read-only hosted sample. Verify paired projections, actual cost and per-head rates with unequal sample sizes and attempts, shared jobs and a cancelled head. Label short samples and unavailable timestamps. Report missing API access without silently assigning zero.
+- [x] A known overlapping job timeline yields the specified wall time, first failure, queue time and summed runner-minutes. Include build, runtime, applicable Studio and contributor results with run links.
+- [x] Replay cancelled, duplicate, stale-head, missing, timed-out and retried results. Show incomplete evidence and failed attempts separately. Do not count skips as success or mix metadata-only reruns into the original event.
+- [x] Produce the cohort statistics in Testing Decisions from recorded fixtures and a read-only hosted sample. Verify paired projections, actual cost and per-head rates with unequal sample sizes and attempts, shared jobs and a cancelled head. Label short samples and unavailable timestamps. Report missing API access without silently assigning zero.

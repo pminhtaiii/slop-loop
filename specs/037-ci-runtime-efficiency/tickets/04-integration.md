@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** in-progress
 
 - [ ] Rank the ten most expensive integration files from at least three successful full JUnit reports. Show per-file median summed case time, missing samples and an isolated wall-time profile of the chosen file. Separate setup from assertions.
 - [ ] For one repeated setup, compare at least five paired runs under equivalent conditions. Retain only a lower median wall time with identical scenarios, assertions and skip outcomes. If no safe saving exists, publish the negative result and leave behavior unchanged.
