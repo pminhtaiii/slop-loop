@@ -33,7 +33,8 @@ try {
         () =>
           !document.querySelector('#thread').innerText.includes('Checking request') &&
           !document.querySelector('#thread').innerText.includes('Following isolated repair') &&
-          document.querySelector('#thread').innerText.includes('Fix subtraction'),
+          document.querySelector('#thread').innerText.includes('Fix subtraction') &&
+          document.querySelector('#thread').innerText.includes('Correct subtraction'),
       );
       assert.match(await page.locator('#thread').innerText(), /Correct subtraction/);
       const expected = [1, width === 1280 ? 2 : 1, 1];
